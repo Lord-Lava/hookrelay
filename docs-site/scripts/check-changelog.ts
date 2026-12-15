@@ -4,9 +4,9 @@
 //
 // Every documented release tag has an entry: in a release build, each tag vX.Y.Z of the repository
 // from FIRST_DOCUMENTED (v0.3.1, D-DD24) up to the build's release needs
-// src/content/docs/changelog/vX.Y.Z.md. An unreleased preview (every pull request and push to main)
-// only warns about a tag without its entry: the documentation gates must never block product work
-// (D-DD25), and that tag's own documentation build fails instead. A release build keeps no entry of a
+// src/content/docs/changelog/vX.Y.Z.md (.mdx when it uses a component). An unreleased preview
+// (every pull request and push to main) only warns about a tag without its entry: the documentation
+// gates must never block product work (D-DD25), and that tag's own documentation build fails instead. A release build keeps no entry of a
 // release that was never tagged (an entry written for a version that the next release did not take),
 // and when its docs commit is later than the tag (an erratum, Section 8.3) the release's changelog
 // must not differ from the tag's: the index and every entry the build keeps are unchanged and none is
@@ -143,7 +143,7 @@ export function check(inputs: ChangelogInputs): string[] {
   }
   // A preview only warns (missingEntries); a release build fails.
   if (inputs.release !== null) {
-    for (const tag of missingEntries(inputs)) add(`the documented release ${tag} has no entry (src/content/docs/changelog/${tag}.md)`);
+    for (const tag of missingEntries(inputs)) add(`the documented release ${tag} has no entry (src/content/docs/changelog/${tag}.md or .mdx)`);
     for (const file of (inputs.erratumChangelogChanges ?? []).filter((changed) => changesReleaseChangelog(changed, inputs))) {
       add(`an erratum never changes the changelog, but the docs commit changed ${file} since ${inputs.release}`);
     }
@@ -206,7 +206,7 @@ export function main(argv: string[] = process.argv.slice(2)): number {
   const problems = check(inputs);
   if (release === null) {
     for (const tag of missingEntries(inputs)) {
-      console.warn(`changelog: warning: the release ${tag} has no entry (src/content/docs/changelog/${tag}.md); its documentation build fails until the next release adds it`);
+      console.warn(`changelog: warning: the release ${tag} has no entry (src/content/docs/changelog/${tag}.md or .mdx); its documentation build fails until the next release adds it`);
     }
   }
   console.log(`changelog: ${entries.length} entries, ${documentedTags(tags, release).length} documented tags up to ${release ?? 'the newest tag'}`);

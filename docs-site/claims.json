@@ -195,7 +195,7 @@
       },
       "pages": [
         "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx",
-        "docs-site/src/content/docs/changelog/v0.3.2.md"
+        "docs-site/src/content/docs/changelog/v0.3.2.mdx"
       ]
     },
     {
@@ -424,7 +424,7 @@
       "pages": [
         "docs-site/src/content/docs/concepts/endpoints-and-subscriptions.mdx",
         "docs-site/src/content/docs/guides/rotate-signing-secret.mdx",
-        "docs-site/src/content/docs/changelog/v0.3.2.md"
+        "docs-site/src/content/docs/changelog/v0.3.2.mdx"
       ]
     },
     {
@@ -602,7 +602,7 @@
       },
       "pages": [
         "docs-site/src/content/docs/concepts/events-and-idempotency.mdx",
-        "docs-site/src/content/docs/changelog/v0.3.2.md"
+        "docs-site/src/content/docs/changelog/v0.3.2.mdx"
       ]
     },
     {
@@ -621,7 +621,7 @@
       },
       "pages": [
         "docs-site/src/content/docs/concepts/events-and-idempotency.mdx",
-        "docs-site/src/content/docs/changelog/v0.3.2.md"
+        "docs-site/src/content/docs/changelog/v0.3.2.mdx"
       ]
     },
     {
@@ -773,7 +773,7 @@
       "pages": [
         "docs-site/src/content/docs/concepts/delivery-lifecycle.mdx",
         "docs-site/src/content/docs/concepts/endpoints-and-subscriptions.mdx",
-        "docs-site/src/content/docs/changelog/v0.3.2.md"
+        "docs-site/src/content/docs/changelog/v0.3.2.mdx"
       ]
     },
     {
@@ -942,7 +942,7 @@
       },
       "pages": [
         "docs-site/src/content/docs/api/versioning.mdx",
-        "docs-site/src/content/docs/changelog/v0.4.0.md"
+        "docs-site/src/content/docs/changelog/v0.4.0.mdx"
       ],
       "since": "0.4.0"
     },
