@@ -4,13 +4,16 @@
 // which playwright-core launches with a local debugging port; nothing is downloaded or uploaded.
 // The is-crawlable audit is skipped because every page is noindex until the name is final (plan
 // MW-D22); every other audit counts. A run that fails at runtime is repeated at most twice.
+// The pages with motion (DESKTOP_ROUTES) are audited a second time with Lighthouse's desktop
+// configuration, where Figure 1 is in view at load and plays during the measurement (MW.3).
 //
 // Usage: node scripts/lighthouse.ts [--self-test]
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createNetServer } from 'node:net';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import lighthouse from 'lighthouse';
+import lighthouse, { type Config } from 'lighthouse';
+import desktopConfig from 'lighthouse/core/config/desktop-config.js';
 import { chromium } from 'playwright-core';
 import { lighthouseProblems, MINIMUM_SCORES, type LighthouseResult } from './lib/lighthouse-budget.ts';
 import { serve } from './serve.ts';
@@ -18,6 +21,7 @@ import { serve } from './serve.ts';
 const SITE = path.resolve(import.meta.dirname, '..');
 const OUT = path.join(SITE, 'build', 'lighthouse');
 export const ROUTES = ['/', '/how-it-works/', '/playground/', '/security/', '/early-access/', '/design-partners/', '/faq/', '/privacy/', '/terms/', '/404.html'];
+export const DESKTOP_ROUTES = ['/', '/how-it-works/', '/playground/'];
 
 async function freePort(): Promise<number> {
   const server = createNetServer();
@@ -39,7 +43,7 @@ function overBudgetFixture(directory: string): void {
     + 'const end = Date.now() + 2000; let n = 0; while (Date.now() < end) { n += 1; }\ndocument.getElementById("out").textContent = String(n + filler.length);\n');
 }
 
-async function audit(dist: string, routes: readonly string[]): Promise<{ problems: string[]; summary: object[] }> {
+async function audit(dist: string, routes: readonly string[], config?: Config, suffix = ''): Promise<{ problems: string[]; summary: object[] }> {
   const server = serve(dist, 0);
   await new Promise<void>((resolve) => (server.listening ? resolve() : server.once('listening', () => resolve())));
   const address = server.address();
@@ -55,22 +59,22 @@ async function audit(dist: string, routes: readonly string[]): Promise<{ problem
       for (let attempt = 1; attempt <= 3; attempt += 1) {
         try {
           result = (await lighthouse(`${origin}${route}`, { port, output: 'json', logLevel: 'error',
-            onlyCategories: Object.keys(MINIMUM_SCORES), skipAudits: ['is-crawlable'] }))?.lhr as unknown as LighthouseResult;
+            onlyCategories: Object.keys(MINIMUM_SCORES), skipAudits: ['is-crawlable'] }, config))?.lhr as unknown as LighthouseResult;
         } catch (error) {
           result = { runtimeError: { code: 'LIGHTHOUSE_ERROR', message: String(error) }, categories: {}, audits: {} };
         }
         if (!result?.runtimeError) break;
         console.log(`RETRY ${route}: attempt ${attempt} failed (${result.runtimeError.code})`);
       }
-      const verdict = lighthouseProblems(route, result!);
+      const verdict = lighthouseProblems(`${route}${suffix}`, result!);
       problems.push(...verdict);
       const name = route === '/' ? 'index' : route.replace(/^\/|\/$/g, '').replace(/\//g, '_');
-      writeFileSync(path.join(OUT, `${name}.json`), `${JSON.stringify(result, null, 2)}\n`);
+      writeFileSync(path.join(OUT, `${name}${suffix}.json`), `${JSON.stringify(result, null, 2)}\n`);
       const scores = Object.fromEntries(Object.keys(MINIMUM_SCORES).map((category) => [category, result!.categories[category]?.score ?? null]));
       const metrics = Object.fromEntries(['largest-contentful-paint', 'cumulative-layout-shift', 'total-blocking-time', 'total-byte-weight']
         .map((key) => [key, result!.audits[key]?.numericValue ?? null]));
-      summary.push({ route, scores, metrics, problems: verdict });
-      console.log(`${verdict.length === 0 ? 'PASS' : 'FAIL'} ${route} ${JSON.stringify(scores)} ${JSON.stringify(metrics)}`);
+      summary.push({ route: `${route}${suffix}`, scores, metrics, problems: verdict });
+      console.log(`${verdict.length === 0 ? 'PASS' : 'FAIL'} ${route}${suffix} ${JSON.stringify(scores)} ${JSON.stringify(metrics)}`);
     }
   } finally {
     await browser.close();
@@ -91,7 +95,10 @@ async function main(): Promise<number> {
     console.log(caught ? 'lighthouse self-test: the over-budget page failed, as it must' : 'lighthouse self-test: the over-budget page passed');
     return caught ? 0 : 1;
   }
-  const { problems, summary } = await audit(path.join(SITE, 'dist'), ROUTES);
+  const mobile = await audit(path.join(SITE, 'dist'), ROUTES);
+  const desktop = await audit(path.join(SITE, 'dist'), DESKTOP_ROUTES, desktopConfig, '-desktop');
+  const problems = [...mobile.problems, ...desktop.problems];
+  const summary = [...mobile.summary, ...desktop.summary];
   writeFileSync(path.join(OUT, 'summary.json'), `${JSON.stringify({ skippedAudits: ['is-crawlable'], pages: summary }, null, 2)}\n`);
   if (problems.length > 0) console.error(problems.join('\n'));
   return problems.length === 0 ? 0 : 1;

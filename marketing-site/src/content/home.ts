@@ -28,7 +28,7 @@ export const lifecycle = {
       'Endpoint C fails permanently and is dead-lettered in cycle 0. You replay it with a request, which starts cycle 1, and in this example cycle 1 succeeds.',
     'accepted-is-durable', 'subscription-fanout', 'attempt-resigned', 'retried-outcomes', 'retry-intervals', 'dead-letter-when',
     'replay-new-cycle', 'cycles'),
-  caption: fact('Illustrative final frame of documented behaviour, not a product screen. Endpoints may receive their deliveries in any order, '
+  caption: fact('Illustrative simulation of documented behaviour, not a product screen. Endpoints may receive their deliveries in any order, '
     + 'and a 202 does not mean any endpoint has been called.', 'no-ordering', 'accepted-is-durable'),
   steps: [
     fact('Your app sends one event, with an idempotency key.', 'idempotency-window'),
@@ -44,6 +44,16 @@ export const lifecycle = {
     'replay-new-cycle', 'replay-conditions', 'same-webhook-id', 'cycles'),
   ],
   transcriptToggle: ui('Show the steps as text'),
+  compression: fact('The animation compresses time: real retries wait about 10 s, 1 min, 5 min and longer.', 'retry-intervals'),
+  player: {
+    group: ui('Playback of Figure 1'),
+    pause: ui('Pause'),
+    previous: ui('Previous step'),
+    next: ui('Next step'),
+    restart: ui('Play from the start'),
+    // Short names of the six steps on the progress track (the transcript has the full sentences).
+    steps: [ui('Send'), ui('Commit'), ui('202'), ui('Fan-out'), ui('Attempts'), ui('Replay')],
+  },
   labels: {
     yourSystem: ui('Your system'),
     productRegion: ui(product),
@@ -73,6 +83,7 @@ export const lifecycle = {
     delivered: ui('Delivered'),
     deadLettered: ui('Dead-lettered'),
     retryScheduled: ui('Retry scheduled'),
+    manualReplay: fact('Manual replay', 'replay-new-cycle'),
     deadCycle0: fact('Dead-lettered, cycle 0', 'dead-letter-when', 'cycles'),
     replayCycle1: fact('you replay: cycle 1', 'replay-new-cycle', 'cycles'),
     cycle1Delivered: fact('Delivered, cycle 1', 'replay-new-cycle', 'cycles'),

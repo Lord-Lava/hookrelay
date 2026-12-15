@@ -11,6 +11,8 @@
     "docs-site/samples/python/verify.py",
     "docs-site/samples/go/verify.go",
     "docs-site/samples/java/WebhookVerifier.java",
-    "docs-site/samples/shell/verify.sh"
+    "docs-site/samples/shell/verify.sh",
+    "docs/openapi.yaml",
+    "backend/src/main/resources/application.yml"
   ]
 }

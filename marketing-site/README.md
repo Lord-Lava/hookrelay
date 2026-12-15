@@ -61,6 +61,14 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
   `securityTxt.contactApproved` in `src/config/site.ts` is false. The maintainer sets it once the
   reporting route is decided (decisions 168 and 173).
 - **Rebrand.** `npm run rebrand` builds a sentinel-brand copy and fails on any old spelling in it.
+- **Simulation** (MW.3). `src/sim/` is a pure TypeScript delivery engine (no DOM, network or clock;
+  seeded) that runs the policy of `src/sim/policy.generated.json`. `node scripts/gen-sim-policy.ts`
+  generates that file from `contract/` (the retry, transport and replay settings of the released
+  `application.yml`, the state machine and error codes of `docs/openapi.yaml`, and the claims) and
+  fails unless the configuration and the published claims agree; `--check` (in `npm run gates`)
+  fails when the committed file differs. Figure 1's animation is the engine's run of S1,
+  choreographed at build time (`src/sim/choreography.ts`); the build fails if the drawing and the
+  run disagree. `scripts/record-in-container.sh OUT_DIR scripts/record-hero.ts` records the hero.
 - **Figures** illustrate documented behaviour, are labelled "Illustrative" and are never product
   screens. The homepage shows a technical figure (Figure 4, a delivery record) where the dashboard
   capture will go in MW.7; dashboard captures are dark-first (decision 105).

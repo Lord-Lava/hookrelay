@@ -31,6 +31,12 @@
     },
     "docs-site/samples/shell/verify.sh": {
       "sha256": "a4ec8a1864036fae7773618a78ffd21f28825cb654e5a9edef961bf0e8b8a962"
+    },
+    "docs/openapi.yaml": {
+      "sha256": "400ece6114c5bd667197396a5591bcc90f72fbb1d22627938b2f4e75ed46df57"
+    },
+    "backend/src/main/resources/application.yml": {
+      "sha256": "ef7270f0d61a76e85b4f53beeadf1ecb7a91bade8c854062a8d75f0d514cba60"
     }
   }
 }
