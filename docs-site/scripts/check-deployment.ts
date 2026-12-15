@@ -55,6 +55,12 @@ export interface DeploymentInputs {
 
 /** A path that the uploaded tree certainly does not have, for the not-found answer. */
 export const MISSING_PATH = '/check-deployment-missing-page/';
+/**
+ * The Cache-Control that Cloudflare Pages sends on a not-found answer whatever _headers sets
+ * (docs-deploy run 49562291141, five attempts): stricter than the page value, so it is accepted
+ * there and nowhere else.
+ */
+export const NOT_FOUND_CACHE_CONTROL = 'no-store';
 const HASH_SOURCE = /^'sha256-[A-Za-z0-9+/=_-]+'$/;
 const REDIRECTS = [301, 302, 307, 308];
 
@@ -116,15 +122,17 @@ function tokens(value: string): string {
 /**
  * The problems of one response's headers: every header that the uploaded _headers sets for this host
  * and path, with exactly that value; and, whatever the upload says, every header of Section 9 with
- * its value (Cache-Control: one of the two reviewed values) and a policy that keeps Section 9.
+ * its value (Cache-Control: one of the two reviewed values) and a policy that keeps Section 9. A
+ * not-found answer may instead carry NOT_FOUND_CACHE_CONTROL, which Cloudflare Pages imposes there.
  */
 export function headerProblems(label: string, host: string, pathname: string, served: Map<string, string[]>, rules: HeaderRule[],
-  noindexEverywhere: boolean): string[] {
+  noindexEverywhere: boolean, notFound = false): string[] {
   const problems: string[] = [];
   const expected = headersFor(rules, pathname, host);
   const required = new Map(Object.entries(PAGE_HEADERS).filter(([name]) => name !== 'Cache-Control').map(([name, value]) => [name.toLowerCase(), value]));
   for (const name of new Set([...expected.keys(), ...required.keys(), 'content-security-policy', 'cache-control'])) {
     const values = served.get(name) ?? [];
+    if (notFound && name === 'cache-control' && values.length === 1 && values[0] === NOT_FOUND_CACHE_CONTROL) continue;
     const want = expected.get(name) ?? required.get(name);
     if (values.length === 0) problems.push(`${label}: header ${name} is missing`);
     else if (values.length > 1) problems.push(`${label}: header ${name} is sent ${values.length} times`);
@@ -189,7 +197,7 @@ export async function check(inputs: DeploymentInputs): Promise<string[]> {
       const extra = [...scripts(response.body.toString('utf8'))].filter((tag) => !built.has(tag));
       problems.push(`${label}: the served bytes differ from the uploaded file${extra.length > 0 ? `; injected script ${clean(extra.join(' '))}` : ''}`);
     }
-    problems.push(...headerProblems(label, origin.hostname, request.pathname, response.headers, rules, noindexEverywhere));
+    problems.push(...headerProblems(label, origin.hostname, request.pathname, response.headers, rules, noindexEverywhere, request.status === 404));
     if (request.pathname === '/release.json' || request.pathname === '/versions.json') served.set(request.pathname, response.body);
   });
   // A served file that is not JSON is a problem of the deployment, not a crash of the check.
