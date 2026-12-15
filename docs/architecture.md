@@ -6855,12 +6855,18 @@ and can break stored data.
    deterministic, a committed output that differs from a fresh build fails CI, and every contrast
    pair is checked in both themes. The dashboard adopts the shared colour tokens and typefaces in a
    separate, independently reviewed dashboard pull request before the marketing screenshots are
-   captured (MW-Q24, decided 2026-12-16): the typefaces are Atkinson Hyperlegible Next and
-   JetBrains Mono, adopted after verifying their coverage, licence, loading and bundle-size impact;
-   it preserves dark-first, light and system themes, the semantic status colours, density,
-   accessibility and performance budgets, and leaves navigation, workflows and functionality
-   unchanged; no brand value is hard-coded in new components. The documentation site adopts the
-   colours first and the typefaces only after a measured budget check.
+   captured (MW-Q24, decided 2026-12-16). Its source is the MW.1 registry; it adopts the marketing
+   site's carbon-and-paper palette with its cyanotype accent and the typefaces Atkinson
+   Hyperlegible Next and JetBrains Mono, after verifying their coverage, licence, loading and
+   bundle-size impact. It preserves dark-first, light and system themes, the semantic colours of
+   delivery success, failure, retries and warnings, information density, readability and
+   usability, accessibility and contrast, responsive behaviour and the performance budgets, and
+   leaves navigation, workflows and functionality unchanged. The existing dashboard regression,
+   accessibility and end-to-end tests pass; no brand value is hard-coded in new components, so the
+   change stays compatible with the rebrand; the DD.3 deterministic screenshots are recaptured
+   after the pull request is approved. It blocks neither MW.3 nor MW.4 and does not disrupt
+   Phase 9 qualification. The documentation site adopts the colours first and the typefaces only
+   after a measured budget check.
 3. **Five categories of brand-bearing identifiers**, each with its own rule:
    - *Internal implementation identifiers* (the `com.hookrelay` package, the `hookrelay.*`
      configuration tree and `HOOKRELAY_*` variables, meter and alert names, systemd units and host
