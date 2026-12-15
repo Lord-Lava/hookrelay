@@ -6405,8 +6405,9 @@ authorized; R11 keeps an upgrade a configuration change should one be approved. 
 ## ADR-042: Marketing site and private-beta waitlist
 
 **Status.** Proposed (2026-12-16), drafted by step MW.0b of the marketing programme. The maintainer
-accepted the architecture in principle on 2026-12-15 and directed on 2026-12-16 that this ADR record
-it, together with the two security exceptions of this ADR, for the maintainer's final acceptance.
+set the architecture defaults on 2026-12-15 and accepted the architecture in principle on
+2026-12-16, directing that this ADR record it, together with the two security exceptions of this
+ADR, for the maintainer's final acceptance.
 It becomes Accepted only by that decision, and step MW.4 (the waitlist Worker) does not start
 before it; steps MW.1 to MW.3 (brand registry, static site, interactive figures) do not wait for
 it. Accepting it approves no spend, legal text, domain registration, name or launch: each keeps its
@@ -6486,7 +6487,9 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
    and would let anyone revoke another person's links. Mail sent after a bump carries the new
    epoch; links in mail sent before it, including the re-join's own confirmation mail, stop
    working. Confirmation and manage tokens travel in the URL fragment, which the page removes from
-   the address bar before it sends the token in a `POST` body.
+   the address bar before it sends the token in a `POST` body. A forwarded mail carries the manage
+   link, and whoever holds it can unsubscribe or erase that entry; the mail copy says not to forward
+   it, and the recipient can join again.
 7. **Lifecycle.** Mandatory double opt-in: a submission creates a PENDING entry; the confirmation
    page confirms by a `POST` from a button, never on a `GET`, because link scanners prefetch;
    UNSUBSCRIBED by the manage link or the RFC 8058 one-click route; erasure from any state; a hard
@@ -6512,11 +6515,11 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
    duplicate mail stays possible after a crash, and either link works. Budgets per address, network
    prefix, IP and in total, and a send budget over a rolling 24 hours and a rolling 31 days, counted
    at send time, with a share reserved for confirmation mail. Two mail kinds: `confirm` and
-   `beta_update` (queued by hand by the maintainer; never a personal mailbox, never automated). Every
-   mail carries `List-Unsubscribe`, `List-Unsubscribe-Post` and a manage link; plain text plus
-   minimal HTML, with no remote image, tracking pixel or click tracking. Only the chosen provider's
-   adapter and a capture transport exist, and the capture transport refuses to run on the
-   production origin.
+   `beta_update` (queued by hand by the maintainer through the outbox, never sent from a personal
+   mailbox, never automated). Every mail carries `List-Unsubscribe`, `List-Unsubscribe-Post` and a
+   manage link; plain text plus minimal HTML, with no remote image, tracking pixel or click
+   tracking. Only the chosen provider's adapter and a capture transport exist, and the capture
+   transport refuses to run on the production origin.
 10. **Withdrawal ledger and restore.** A mandatory hash-only ledger (`erased`, `unsubscribed`,
     `suppressed`; the address hash and its version only) outlives the entries it withdraws. Every
     Time Travel restore runs a procedure under maintenance mode (a Worker secret, never a D1 row,
@@ -6550,6 +6553,8 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
   | Ledger rows `suppressed` | 12 months |
   | Funnel aggregates | 24 months |
   | Worker logs | at most 7 days; no personal data written by the Worker |
+  | D1 Time Travel | 7 days (Workers Free) or 30 days (Workers Paid); erased data survives in Cloudflare's history for this window, disclosed in the privacy notice (PRIV-8); a restore follows decision 10 |
+  | Exports | deleted after use; never committed or mailed (PRIV-7) |
 
   Requirements: every period is configurable; a scheduled cleanup enforces it; sending or opening
   a mail never extends it; an unsubscribe stops further mail at once, whatever the cleanup
@@ -6560,12 +6565,13 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
   states the policy as implemented. The final policy has legal review in MW.8 before the public
   launch; that review does not block MW.4.
 - **Consent proof (MW-Q16).** The hash-only ledger only: no pseudonymised proof of consent or
-  withdrawal is kept after an erasure or an unsubscribe, until counsel advises otherwise. A consent
-  record holds the notice version and the hash of the exact consent sentence, the form version,
-  the purposes (the design-partner purpose only when its checkbox was ticked), and the times of
-  `submitted`, `confirmation_sent` (with the mail template version and the provider's message id)
-  and `confirmed`; no raw IP address and no user agent. The build fails when the consent text or a
-  mail template no longer hashes to its registered version.
+  withdrawal outlives the entry (an erasure removes it at once; an UNSUBSCRIBED entry's goes with
+  the entry after its 30 days); only the hash-only ledger remains, until counsel advises otherwise.
+  A consent record holds the notice version and the hash of the exact consent sentence, the form
+  version, the purposes (the design-partner purpose only when its checkbox was ticked), and the
+  times of `submitted`, `confirmation_sent` (with the mail template version and the provider's
+  message id) and `confirmed`; no raw IP address and no user agent. The build fails when the
+  consent text or a mail template no longer hashes to its registered version.
 - **D1 location (MW-Q19).** The production database uses the `apac` location hint, disclosed in the
   privacy notice without any residency claim. The location cannot change without migrating the
   data.
@@ -6702,7 +6708,7 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
 | 2 | A Workers Scripts Edit token deploys code that reads D1 and the key rings through the bindings, including the preview job's token reaching the production Worker if tokens cannot be scoped per script | One protected environment with a required reviewer, `workflow_dispatch` only, step allowlist, isolation test, token expiry and rotation; encryption does not help here (deployed code reads both) and protects exports, Time Travel snapshots and leaked D1 credentials instead | A reviewer who approves a malicious change; per-script scoping is verified in MW.5 | SEC-11, SEC-14, SEC-17 |
 | 3 | Turnstile or Cloudflare compromise on the form routes | Exception A | Exception A | SEC-1 to SEC-3, SEC-16 |
 | 4 | List-bombing and mail-quota exhaustion | Double opt-in; per-address, per-prefix, per-IP and global caps; rolling send budgets counted at send time with a reserved share for confirmation mail; the monthly cap; the Workers spending limit | A determined attacker can delay legitimate confirmation mail until the budget window frees | MW.4's budget tests (`givenFourthConfirmationForSameAddressToday_whenSubmitting_thenAcceptedWithoutMail`, `givenGlobalSendBudgetReached_whenSubmitting_thenStoredAndMailDeferred`, `givenMonthlyCapReached_whenDispatching_thenNoSendBeyondCap`) and MW.6's breaker rehearsal |
-| 5 | Token leakage through request logs, mail headers or forwarded mail | Exception B; the epoch bump at a re-join and on the maintainer's revocation (decision 6) | Exception B | SEC-5, SEC-8, SEC-10, SEC-16 |
+| 5 | Token leakage through request logs, mail headers or forwarded mail | Exception B; the epoch bump at a re-join and on the maintainer's revocation (decision 6) | Exception B; a forwarded mail's manage link lets its holder unsubscribe or erase that entry (decision 6) | SEC-5, SEC-8, SEC-10, SEC-16 |
 | 6 | Personal data on the public preview | Test-domain addresses only, daily purge, capture transport only, no real mail binding, own D1 and key rings | None known while the checks pass | SEC-18 |
 | 7 | Same-site exposure after the rebrand | Separate registrable domains for the marketing site and the product (MW-Q21); no marketing record under the product's domain | A future decision to share a domain needs a new same-site analysis (ADR-039) | SEC-15, SEC-19 |
 | 8 | A restore undoing withdrawals or resending mail | The withdrawal ledger and the maintenance-mode restore procedure (decision 10), rehearsed on the preview by someone other than its author | Mail already in flight at an erasure can still be delivered once (disclosed) | PRIV-9 |
@@ -6742,7 +6748,7 @@ ledger's retention; PRIV-9 a restore never undoes a withdrawal or resends mail.
 | Purpose-bound tokens and epoch revocation (6) | SEC-10 | MW.4 (including exception B's re-join, no-bump-on-submission and revocation tests) |
 | Double opt-in and consent records (7, MW-Q16) | PRIV-1 (mechanism), PRIV-4, PRIV-5 | MW.4; PRIV-1 text in MW.8 |
 | Mail outbox, budgets and templates (9) | PRIV-6, SEC-20 | MW.4 (outbox, budgets), MW.6 (provider, templates, bounce path) |
-| Retention (MW-Q15) | PRIV-2, PRIV-8 | MW.4 (mechanism, configurable values), MW.8 (decided values, notice) |
+| Retention (MW-Q15) | PRIV-2, PRIV-8 | MW.4 (mechanism, configurable values, the decided defaults), MW.8 (legal review of the final policy, production `vars` equal to the decided values, the notice) |
 | Unsubscribe and erasure (7) | PRIV-3 | MW.4; one-click at Gmail in MW.6 |
 | Withdrawal ledger and restore (10) | PRIV-9 | MW.4 (tests), MW.5 (drill on the preview) |
 | Secrets and logs (11) | SEC-5, SEC-11 | MW.4, MW.5 |
