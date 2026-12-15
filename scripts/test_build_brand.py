@@ -1,0 +1,270 @@
+"""Unit tests for scripts/build-brand.py: the registry's generated outputs, the token gates and the
+rebrand rehearsal (brand/README.md).
+
+The product name never appears literally here: the fixtures take it from the registry."""
+import copy
+import importlib.util
+import json
+import re
+import sys
+import unittest
+from pathlib import Path
+
+REPOSITORY = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPOSITORY / 'scripts'))
+import brand_registry  # noqa: E402
+
+spec = importlib.util.spec_from_file_location('build_brand', REPOSITORY / 'scripts' / 'build-brand.py')
+build_brand = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(build_brand)
+
+BRAND = brand_registry.load_brand()
+FROZEN = brand_registry.load_frozen()
+TOKENS = brand_registry.load_tokens()
+
+
+class BuildBrandTest(unittest.TestCase):
+
+    # ==================== REGISTRY VALIDATION TESTS ====================
+
+    def test_givenRepositoryRegistry_whenLoaded_thenValid(self):
+        # When
+        brand = brand_registry.load_brand()
+
+        # Then
+        self.assertTrue(brand['provisional'])
+
+    def test_givenInvalidRegistryValues_whenValidated_thenEachRefused(self):
+        schema = brand_registry.read_json(brand_registry.SCHEMA_FILE)
+        cases = {
+            'unknown property': lambda brand: brand.update({'colour': 'blue'}),
+            'missing name': lambda brand: brand.pop('productName'),
+            'quote in the name': lambda brand: brand.update({'productName': 'Bad"Name'}),
+            'upper-case domain': lambda brand: brand.update({'domain': 'Example.COM'}),
+            'host with a dot': lambda brand: brand['hosts'].update({'api': 'api.x'}),
+            'comma in the sender name': lambda brand: brand['senders'].update({'fromName': 'A, B'}),
+            'string for a boolean': lambda brand: brand.update({'provisional': 'yes'}),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                # Given
+                brand = copy.deepcopy(BRAND)
+                change(brand)
+
+                # When
+                problems = brand_registry.validate(brand, schema)
+
+                # Then
+                self.assertTrue(problems, name)
+
+    def test_givenUnsupportedSchemaKeyword_whenValidated_thenRefused(self):
+        # When / Then
+        with self.assertRaises(brand_registry.BrandError):
+            brand_registry.validate('x', {'type': 'string', 'format': 'email'})
+
+    # ==================== OUTPUT TESTS ====================
+
+    def test_givenSameRegistry_whenBuiltTwice_thenIdenticalOutput(self):
+        # When
+        first = build_brand.outputs(BRAND, FROZEN, TOKENS)
+        second = build_brand.outputs(copy.deepcopy(BRAND), copy.deepcopy(FROZEN), copy.deepcopy(TOKENS))
+
+        # Then
+        self.assertEqual(first, second)
+        self.assertEqual(sorted(brand_registry.load_scope()['generated']), sorted(first))
+
+    def test_givenCommittedOutputs_whenChecked_thenCurrent(self):
+        # When
+        stale = build_brand.stale_outputs(REPOSITORY, build_brand.outputs(BRAND, FROZEN, TOKENS))
+
+        # Then
+        self.assertEqual([], stale, 'run python3 scripts/build-brand.py')
+
+    def test_givenEditedOutput_whenChecked_thenReportedStale(self):
+        # Given
+        built = build_brand.outputs(BRAND, FROZEN, TOKENS)
+        edited = dict(built)
+        edited['frontend/src/lib/brand.ts'] = built['frontend/src/lib/brand.ts'] + '// edited\n'
+
+        # When
+        stale = build_brand.stale_outputs(REPOSITORY, edited)
+
+        # Then
+        self.assertEqual(['frontend/src/lib/brand.ts'], stale)
+
+    def test_givenDocsBrandModule_whenGenerated_thenExportShapeUnchanged(self):
+        # When
+        module = build_brand.outputs(BRAND, FROZEN, TOKENS)['docs-site/src/brand.ts']
+
+        # Then: the exports docs-site imports, and the spellings scripts/rebrand-test.ts rewrites
+        exports = re.findall(r'^export (?:const|function) (\w+)', module, re.MULTILINE)
+        self.assertEqual(['brand', 'origins', 'repositoryLinks', 'contacts', 'wireContract', 'applyBrandTokens', 'applyBrand'],
+                         exports)
+        self.assertIn(f"const domain = '{BRAND['domain']}';", module)
+        self.assertIn(f"repository: '{BRAND['github']['repository']}'", module)
+        self.assertLess(module.index('contractSources:'), module.index('export const origins'))
+
+    def test_givenFrozenIdentifiers_whenDocsModuleGenerated_thenWireContractFromRegistry(self):
+        # When
+        module = build_brand.outputs(BRAND, FROZEN, TOKENS)['docs-site/src/brand.ts']
+
+        # Then
+        for identifier in ('api-key-prefix', 'problem-type-namespace', 'api-key-challenge-realm',
+                           'console-challenge-realm', 'signing-secret-prefix'):
+            with self.subTest(identifier):
+                self.assertIn(brand_registry.frozen_value(FROZEN, identifier), module)
+
+    def test_givenRealmTemplate_whenLocalRealmGenerated_thenTemplateWithLocalValues(self):
+        # When
+        local = json.loads(build_brand.outputs(BRAND, FROZEN, TOKENS)['config/keycloak/hookrelay-realm.local.json'])
+
+        # Then
+        self.assertEqual(BRAND['productName'], local['displayName'])
+        self.assertFalse(local['verifyEmail'])
+        dashboard = next(client for client in local['clients'] if client['clientId'] == 'hookrelay-dashboard')
+        self.assertEqual(['http://localhost:3001/auth/callback'], dashboard['redirectUris'])
+        self.assertTrue(dashboard['name'].startswith(BRAND['productName'] + ' '))
+
+    def test_givenBrandJava_whenGenerated_thenProductNameConstant(self):
+        # When
+        java = build_brand.outputs(BRAND, FROZEN, TOKENS)['backend/src/main/java/com/hookrelay/common/Brand.java']
+
+        # Then
+        self.assertIn(f'public static final String PRODUCT_NAME = "{BRAND["productName"]}";', java)
+        self.assertTrue(all(len(line) <= 100 for line in java.splitlines()))
+
+    # ==================== TOKEN GATE TESTS ====================
+
+    def test_givenRepositoryTokens_whenGated_thenEveryPairPassesInBothThemes(self):
+        # When
+        problems = build_brand.token_problems(TOKENS)
+
+        # Then
+        self.assertEqual([], problems)
+
+    def test_givenContrastPairBelowRequirement_whenTokensBuilt_thenFails(self):
+        # Given
+        tokens = copy.deepcopy(TOKENS)
+        tokens['pairs'].append({'foreground': 'color.text.tertiary', 'background': 'color.surface.page', 'minimum': 21,
+                                'use': 'impossible'})
+
+        # When
+        problems = build_brand.token_problems(tokens)
+
+        # Then
+        self.assertEqual(2, len(problems))
+        self.assertTrue(all('impossible' in problem for problem in problems))
+
+    def test_givenUnresolvedAlias_whenTokensBuilt_thenFails(self):
+        # Given
+        tokens = copy.deepcopy(TOKENS)
+        tokens['dark'][('color', 'text', 'primary')]['$value'] = '{color.neutral.12}'
+
+        # When
+        problems = build_brand.token_problems(tokens)
+
+        # Then
+        self.assertTrue(any('color.neutral.12' in problem for problem in problems))
+
+    def test_givenRoleMissingInOneTheme_whenTokensBuilt_thenFails(self):
+        # Given
+        tokens = copy.deepcopy(TOKENS)
+        del tokens['light'][('color', 'grid')]
+
+        # When
+        problems = build_brand.token_problems(tokens)
+
+        # Then
+        self.assertTrue(any('color.grid' in problem for problem in problems))
+
+    def test_givenBrandStringInTokenFile_whenChecked_thenFails(self):
+        # Given
+        texts = {'primitives.tokens.json': json.dumps({'font': {'sans': {'$description': f'{BRAND["productName"]} face'}}})}
+
+        # When
+        problems = build_brand.token_brand_problems(BRAND, texts)
+
+        # Then
+        self.assertEqual(1, len(problems))
+
+    def test_givenRepositoryTokenFiles_whenChecked_thenNoBrandString(self):
+        # When
+        problems = build_brand.token_brand_problems(BRAND)
+
+        # Then
+        self.assertEqual([], problems)
+
+    def test_givenTokensCss_whenGenerated_thenThemeBlocksInMarketingLayout(self):
+        # When
+        css = build_brand.outputs(BRAND, FROZEN, TOKENS)['brand/generated/tokens.css']
+
+        # Then: the block selectors the marketing site's contrast reader expects
+        self.assertRegex(css, r"(?m)^:root \{\n  --hr-neutral-0: #ffffff;")
+        self.assertRegex(css, r"(?m)^:root,\n:root\[data-theme='dark'\] \{\n  color-scheme: dark;")
+        self.assertRegex(css, r"(?m)^:root\[data-theme='light'\] \{\n  color-scheme: light;")
+        self.assertIn('--hr-color-surface-page: var(--hr-neutral-950);', css)
+        self.assertIn('--hr-font-sans: "Atkinson Hyperlegible Next",', css)
+        self.assertIn('--hr-easing-standard: cubic-bezier(0.2, 0, 0, 1);', css)
+        self.assertNotIn('breakpoint', css)
+
+    # ==================== REHEARSAL TESTS ====================
+
+    def test_givenSentinelBrand_whenRehearsed_thenNoOldBrandInAnyOutput(self):
+        # When
+        problems = build_brand.rehearse(BRAND, FROZEN, TOKENS)
+
+        # Then
+        self.assertEqual([], problems)
+
+    def test_givenSentinelBrand_whenBuilt_thenSentinelInEveryBrandBearingOutput(self):
+        # Given
+        sentinel = build_brand.sentinel_brand(BRAND)
+
+        # When
+        built = build_brand.outputs(sentinel, FROZEN, TOKENS)
+
+        # Then
+        for path in ('docs-site/src/brand.ts', 'frontend/src/lib/brand.ts', 'config/keycloak/hookrelay-realm.local.json',
+                     'backend/src/main/java/com/hookrelay/common/Brand.java'):
+            with self.subTest(path):
+                self.assertIn(build_brand.SENTINEL['productName'], built[path])
+
+    def test_givenFrozenIdentifier_whenRebranded_thenUnchanged(self):
+        # Given
+        sentinel = build_brand.sentinel_brand(BRAND)
+
+        # When
+        docs = build_brand.outputs(sentinel, FROZEN, TOKENS)['docs-site/src/brand.ts']
+        realm = json.loads(build_brand.rendered_realm(sentinel))
+
+        # Then
+        for identifier in ('api-key-prefix', 'problem-type-namespace', 'api-key-challenge-realm', 'console-challenge-realm'):
+            with self.subTest(identifier):
+                self.assertIn(brand_registry.frozen_value(FROZEN, identifier), docs)
+        self.assertEqual('hookrelay', realm['realm'])
+        self.assertIn('hookrelay-dashboard', [client['clientId'] for client in realm['clients']])
+        self.assertEqual(build_brand.SENTINEL['productName'], realm['displayName'])
+
+    def test_givenSentinelBrand_whenTokensBuilt_thenTokenOutputsUnchanged(self):
+        # When
+        current = build_brand.outputs(BRAND, FROZEN, TOKENS)
+        rebranded = build_brand.outputs(build_brand.sentinel_brand(BRAND), FROZEN, TOKENS)
+
+        # Then
+        self.assertEqual(current['brand/generated/tokens.css'], rebranded['brand/generated/tokens.css'])
+        self.assertEqual(current['brand/generated/tokens.json'], rebranded['brand/generated/tokens.json'])
+
+    def test_givenRegistryFieldTheSentinelMisses_whenRehearsed_thenFails(self):
+        # Given: a brand value the sentinel swap does not know about
+        brand = copy.deepcopy(BRAND)
+        brand['docs']['siteTitle'] = brand['productName'].lower() + ' docs'
+
+        # When
+        problems = build_brand.rehearse(brand, FROZEN, TOKENS)
+
+        # Then
+        self.assertTrue(problems)
+
+
+if __name__ == '__main__':
+    unittest.main()
