@@ -212,7 +212,7 @@ const choreography = figure1Choreography(run);
             <text class="pill-text pill-text--dead" x="1060" y="266">{l.deadCycle0.text}</text>
           </g>
 
-          <!-- The replay branch starts at C's dead-letter marker; its first mark is the replay marker. -->
+          {/* The replay branch starts at C's dead-letter marker; its first mark is the replay marker. */}
           <path class="route route--replay" data-k="c-replay-route" pathLength="1" d="M900 271 V296 Q900 304 908 304 H1032" />
           <g data-k="c-replay">
             <Glyph kind="replay" x={932} y={304} />
@@ -368,7 +368,7 @@ const choreography = figure1Choreography(run);
         <Glyph kind="dead" x={120} y={446} />
         <text class="t-code detail" x="134" y="474">{l.code410.text}</text>
       </g>
-      <!-- The replay branch starts at C's dead-letter marker; its first mark is the replay marker. -->
+      {/* The replay branch starts at C's dead-letter marker; its first mark is the replay marker. */}
       <path class="route route--replay" data-k="c-replay-route" pathLength="1" d="M120 455 V488 Q120 496 128 496 H348" />
       <g data-k="c-replay">
         <Glyph kind="replay" x={150} y={496} />
@@ -391,11 +391,11 @@ const choreography = figure1Choreography(run);
     </svg>
   </div>
 
-  <!-- Playback controls (plan 8.3): in the markup so their space is reserved and the page never
-       shifts; invisible and inert until the script runs, so there is never a dead button. -->
+  {/* Playback controls (plan 8.3): in the markup so their space is reserved and the page never
+       shifts; invisible and inert until the script runs, so there is never a dead button. */}
   <div class="instrument__controls" data-slot="hero-controls">
     <div class="player" role="group" aria-label={p.group.text} data-player>
-      <!-- Playing or paused: "Pause", a toggle (aria-pressed). At rest: "Play", a plain button. -->
+      {/* Playing or paused: "Pause", a toggle (aria-pressed). At rest: "Play", a plain button. */}
       <button type="button" class="player__button player__button--toggle" data-action="toggle" aria-pressed="false">
         <span class="player__face player__face--pause">
           <svg class="player__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 3h2.5v10H4.5zM9 3h2.5v10H9z" /></svg>
@@ -406,17 +406,17 @@ const choreography = figure1Choreography(run);
           <span>{p.play.text}</span>
         </span>
       </button>
-      <button type="button" class="player__button" data-action="previous">
+      <button type="button" class="player__button" data-action="previous" aria-label={p.previous.text}>
         <svg class="player__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 3.5 5.5 8l5 4.5z" /></svg>
-        <span>{p.previous.text}</span>
+        <span class="player__label">{p.previous.text}</span>
       </button>
-      <button type="button" class="player__button" data-action="next">
-        <span>{p.next.text}</span>
+      <button type="button" class="player__button" data-action="next" aria-label={p.next.text}>
+        <span class="player__label">{p.next.text}</span>
         <svg class="player__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m5.5 3.5 5 4.5-5 4.5z" /></svg>
       </button>
-      <button type="button" class="player__button" data-action="restart">
+      <button type="button" class="player__button" data-action="restart" aria-label={p.restart.text}>
         <svg class="player__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3a5 5 0 1 1-4.6 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /><path d="M2.2 2.6 3.4 6.4l3.6-1.3z" /></svg>
-        <span>{p.restart.text}</span>
+        <span class="player__label">{p.restart.text}</span>
       </button>
       <ol class="player__track" aria-hidden="true">
         {p.steps.map((step, index) => <li class="player__chip" data-chip={index + 1}><span class="player__chip-number">{chrome.numerals[index]!.text}</span>{' '}{step.text}</li>)}
@@ -539,15 +539,11 @@ const choreography = figure1Choreography(run);
     fill: currentColor;
   }
 
-  /* Text labels collapse to icons on narrow screens; the accessible name stays the visible text. */
-  @media (max-width: 37.49em) {
-    .player__button:not(.player__button--toggle) span {
-      position: absolute;
-      inline-size: 1px;
-      block-size: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
+  /* On narrow pages the step and restart buttons show their icon only; their name (aria-label)
+     is the same text the wide layout shows, so nothing is clipped and nothing is lost. */
+  @container page (max-width: 37.49rem) {
+    .player__label {
+      display: none;
     }
   }
 
@@ -568,8 +564,6 @@ const choreography = figure1Choreography(run);
     padding-block-start: var(--hr-space-2);
     border-block-start: 2px solid var(--hr-color-border-subtle);
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
     transition: color var(--hr-duration-fast) var(--hr-easing-standard), border-color var(--hr-duration-fast) var(--hr-easing-standard);
   }
 
@@ -587,7 +581,9 @@ const choreography = figure1Choreography(run);
     color: var(--hr-color-text-primary);
   }
 
-  @media (min-width: 64em) {
+  /* The step track needs the width of a desktop page; narrower pages (and enlarged text) keep the
+     transcript's aria-current and the step buttons instead, never a clipped label. */
+  @container page (min-width: 75rem) {
     .player__track {
       display: flex;
     }

@@ -70,7 +70,6 @@ class HeroLifecycle extends HTMLElement {
   private shownStep = -1;
   private frame = 0;
   private reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  private wide = matchMedia('(min-width: 56.25em)');
   private toggle: HTMLButtonElement | null = null;
   private previous: HTMLButtonElement | null = null;
   private next: HTMLButtonElement | null = null;
@@ -94,7 +93,16 @@ class HeroLifecycle extends HTMLElement {
     this.previous?.addEventListener('click', () => this.step(-1));
     this.next?.addEventListener('click', () => this.step(1));
     this.querySelector('[data-action="restart"]')?.addEventListener('click', () => this.restart());
-    this.wide.addEventListener('change', () => this.relayout());
+    // The compositions switch on a container query (the page's width in rem, so enlarged text
+    // counts too): rebuild when the composition shown changes.
+    let shown = this.visibleSvg();
+    new ResizeObserver(() => {
+      const now = this.visibleSvg();
+      if (now !== shown) {
+        shown = now;
+        this.relayout();
+      }
+    }).observe(this);
     // Reduced motion switched on while the figure plays: stop at the rest frame at once.
     this.reduced.addEventListener('change', () => {
       if (!this.reduced.matches) return;
@@ -121,7 +129,7 @@ class HeroLifecycle extends HTMLElement {
     // Wide screens play once a third of the figure shows; narrow ones once it is (almost) fully
     // in view, or as much of it as the viewport can hold (plan 8.4).
     const viewport = entry.rootBounds?.height ?? innerHeight;
-    const needed = this.wide.matches ? 0.35 : Math.min(0.9, (0.9 * viewport) / Math.max(1, entry.boundingClientRect.height));
+    const needed = this.visibleSvg()?.classList.contains('fig--wide') ? 0.35 : Math.min(0.9, (0.9 * viewport) / Math.max(1, entry.boundingClientRect.height));
     this.inView = entry.intersectionRatio >= needed;
     if (entry.intersectionRatio < 0.15 && this.state === 'playing') {
       this.pause();
