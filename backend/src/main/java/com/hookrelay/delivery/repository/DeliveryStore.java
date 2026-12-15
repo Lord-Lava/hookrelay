@@ -81,7 +81,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  * clock_timestamp()}, and Java fences compare against {@code clock_timestamp()} read in the same
  * transaction. The only exception is the read-only diagnostic {@link #listDue}, which compares
  * against the instant its caller passes. A retry time computed by the JVM that lies in the past is
- * clamped to the database clock and logged at WARN when it is more than five seconds behind.
+ * clamped to the database clock and logged at WARN when it is more than five seconds behind. An
+ * attempt's {@code completed_at} and a cycle's {@code terminal_at} are never written before their
+ * {@code started_at} ({@code GREATEST(now, started_at)}): {@code clock_timestamp()} follows the
+ * server's wall clock, which can step back while an attempt runs, and the tables' checks ({@code
+ * ck_attempt_completion}, {@code terminal_at >= started_at} of {@code delivery_cycles}) would
+ * otherwise reject the attempt's result.
  *
  * <p>Canonical lock order: {@code endpoint_dispatch_controls} rows (ascending {@code endpoint_id})
  * → {@code endpoints} → {@code deliveries} → {@code delivery_attempts} → {@code delivery_cycles}.
@@ -393,7 +398,8 @@ public class DeliveryStore {
   private static final String RECOVERY_ATTEMPTS =
       """
       UPDATE delivery_attempts a
-      SET outcome = 'UNKNOWN', error_code = 'LEASE_EXPIRED', completed_at = clock_timestamp()
+      SET outcome = 'UNKNOWN', error_code = 'LEASE_EXPIRED',
+          completed_at = GREATEST(clock_timestamp(), a.started_at)
       FROM unnest(?::uuid[], ?::uuid[], ?::uuid[]) AS u(project_id, delivery_id, lease_token)
       WHERE a.project_id = u.project_id AND a.delivery_id = u.delivery_id
         AND a.lease_token = u.lease_token AND a.outcome = 'STARTED'
@@ -432,7 +438,7 @@ public class DeliveryStore {
   private static final String RECOVERY_CLOSE_CYCLES =
       """
       UPDATE delivery_cycles c
-      SET terminal_status = 'DEAD_LETTERED', terminal_at = u.terminal_at
+      SET terminal_status = 'DEAD_LETTERED', terminal_at = GREATEST(u.terminal_at, c.started_at)
       FROM unnest(?::uuid[], ?::uuid[], ?::integer[], ?::timestamptz[])
              AS u(project_id, delivery_id, cycle_number, terminal_at)
       WHERE c.project_id = u.project_id AND c.delivery_id = u.delivery_id
@@ -470,7 +476,7 @@ public class DeliveryStore {
         RETURNING d.project_id, d.id, d.cycle_number, d.terminal_at, d.last_error_code
       ), closed AS (
         UPDATE delivery_cycles c
-        SET terminal_status = 'DEAD_LETTERED', terminal_at = expired.terminal_at
+        SET terminal_status = 'DEAD_LETTERED', terminal_at = GREATEST(expired.terminal_at, c.started_at)
         FROM expired
         WHERE c.project_id = expired.project_id AND c.delivery_id = expired.id
           AND c.cycle_number = expired.cycle_number AND c.terminal_status IS NULL
@@ -1266,7 +1272,8 @@ public class DeliveryStore {
       int changed =
           jdbc.update(
               """
-              UPDATE delivery_attempts SET outcome=?, http_status=?, duration_ms=?, error_code=?, completed_at=?
+              UPDATE delivery_attempts SET outcome=?, http_status=?, duration_ms=?, error_code=?,
+                completed_at=GREATEST(?, started_at)
               WHERE project_id=? AND delivery_id=? AND id=? AND lease_token=? AND outcome='STARTED'
               """,
               outcome.name(),
@@ -1324,7 +1331,8 @@ public class DeliveryStore {
           || d.leaseExpiresAt().isAfter(now)) return false;
       jdbc.update(
           """
-          UPDATE delivery_attempts SET outcome='UNKNOWN', completed_at=?, error_code='LEASE_EXPIRED'
+          UPDATE delivery_attempts SET outcome='UNKNOWN', completed_at=GREATEST(?, started_at),
+            error_code='LEASE_EXPIRED'
           WHERE project_id=? AND delivery_id=? AND lease_token=? AND outcome='STARTED'
           """,
           Timestamp.from(now),
@@ -1451,7 +1459,8 @@ public class DeliveryStore {
       Instant now = now();
       jdbc.update(
           """
-          UPDATE delivery_attempts SET outcome='ABORTED',completed_at=?,error_code=?
+          UPDATE delivery_attempts SET outcome='ABORTED',completed_at=GREATEST(?, started_at),
+            error_code=?
           WHERE project_id=? AND delivery_id=? AND outcome='STARTED'
           """,
           Timestamp.from(now),
@@ -2115,10 +2124,12 @@ public class DeliveryStore {
             fence,
             fence);
     if (changed != 1) throw new IllegalStateException("Delivery transition was fenced");
+    // The cycle's end is never before its start (its check); the delivery's own terminal_at has no
+    // such check and stays the database clock, so after a clock step it can lie a moment earlier.
     if (next.terminal())
       jdbc.update(
           """
-          UPDATE delivery_cycles SET terminal_status=?,terminal_at=?
+          UPDATE delivery_cycles SET terminal_status=?,terminal_at=GREATEST(?, started_at)
           WHERE project_id=? AND delivery_id=? AND cycle_number=? AND terminal_status IS NULL
           """,
           next.name(),

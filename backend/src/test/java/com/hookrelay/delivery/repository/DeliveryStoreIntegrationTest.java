@@ -2265,6 +2265,169 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
 
   // ==================== CLOCK SKEW TESTS ====================
 
+  /** The store calls that write a started attempt's {@code completed_at}. */
+  enum AttemptCompletion {
+    FINISH_ATTEMPT,
+    CANCEL,
+    RECOVER_EXPIRED,
+    RECOVER_EXPIRED_LEASES_BATCH
+  }
+
+  @ParameterizedTest
+  @EnumSource(AttemptCompletion.class)
+  void givenDatabaseClockSteppedBackAfterStart_whenAttemptCompleted_thenCompletionNotBeforeStart(
+      AttemptCompletion completion) {
+    // Given: a started attempt whose start lies one second after the database clock, as when the
+    // wall clock that clock_timestamp() reads steps back while the request runs
+    Delivery claimed = claim(create().id());
+    var attempt =
+        deliveries
+            .startAttempt(project, claimed.id(), claimed.leaseToken(), Duration.ZERO)
+            .attempt()
+            .orElseThrow();
+    jdbc.update(
+        """
+        UPDATE delivery_attempts SET started_at = clock_timestamp() + interval '1 second'
+        WHERE project_id=? AND id=?
+        """,
+        project,
+        attempt.id());
+    if (completion == AttemptCompletion.RECOVER_EXPIRED
+        || completion == AttemptCompletion.RECOVER_EXPIRED_LEASES_BATCH) {
+      jdbc.update(
+          """
+          UPDATE deliveries SET lease_expires_at = clock_timestamp() - interval '1 second'
+          WHERE project_id=? AND id=?
+          """,
+          project,
+          claimed.id());
+    }
+
+    // When
+    boolean completed =
+        switch (completion) {
+          case FINISH_ATTEMPT ->
+              deliveries.finishAttempt(
+                  project,
+                  claimed.id(),
+                  claimed.leaseToken(),
+                  attempt.id(),
+                  AttemptOutcome.RETRYABLE_FAILURE,
+                  503,
+                  3,
+                  "HTTP_5XX",
+                  Instant.now().plusSeconds(10));
+          case CANCEL -> deliveries.cancel(project, claimed.id(), "CANCELLED");
+          case RECOVER_EXPIRED ->
+              deliveries.recoverExpired(project, claimed.id(), claimed.leaseToken());
+          case RECOVER_EXPIRED_LEASES_BATCH -> deliveries.recoverExpiredLeases(10).rows() == 1;
+        };
+
+    // Then: the attempt is completed at its start instead of failing ck_attempt_completion
+    assertThat(completed).isTrue();
+    Map<String, Object> row =
+        jdbc.queryForMap(
+            "SELECT outcome, started_at, completed_at FROM delivery_attempts WHERE id=?",
+            attempt.id());
+    assertThat(row.get("outcome")).isNotEqualTo("STARTED");
+    assertThat(row.get("completed_at")).isEqualTo(row.get("started_at"));
+  }
+
+  /** The store calls that end a cycle that has just started. */
+  enum CycleEnd {
+    FINISH_ATTEMPT_DELIVERED,
+    CANCEL,
+    RECOVER_EXPIRED_LEASES_BATCH_EXHAUSTED,
+    EXPIRE_HORIZONS_BATCH
+  }
+
+  @ParameterizedTest
+  @EnumSource(CycleEnd.class)
+  void givenDatabaseClockSteppedBackAfterCycleStart_whenCycleEnds_thenTerminalNotBeforeStart(
+      CycleEnd end) {
+    // Given: a cycle that started one second after the database clock, as when the wall clock
+    // steps back right after a fresh cycle started; its attempt too, when it has one
+    UUID id = create().id();
+    Delivery claimed = null;
+    UUID attemptId = null;
+    if (end == CycleEnd.EXPIRE_HORIZONS_BATCH) {
+      jdbc.update(
+          """
+          UPDATE deliveries SET cycle_started_at = clock_timestamp() - interval '2 seconds',
+            next_attempt_at = clock_timestamp() - interval '2 seconds',
+            cycle_deadline = clock_timestamp() - interval '1 second'
+          WHERE project_id=? AND id=?
+          """,
+          project,
+          id);
+    } else {
+      claimed = claim(id);
+      attemptId =
+          deliveries
+              .startAttempt(project, id, claimed.leaseToken(), Duration.ZERO)
+              .attempt()
+              .orElseThrow()
+              .id();
+      jdbc.update(
+          """
+          UPDATE delivery_attempts SET started_at = clock_timestamp() + interval '1 second'
+          WHERE project_id=? AND id=?
+          """,
+          project,
+          attemptId);
+    }
+    jdbc.update(
+        """
+        UPDATE delivery_cycles SET started_at = clock_timestamp() + interval '1 second'
+        WHERE project_id=? AND delivery_id=?
+        """,
+        project,
+        id);
+    if (end == CycleEnd.RECOVER_EXPIRED_LEASES_BATCH_EXHAUSTED) {
+      jdbc.update(
+          """
+          UPDATE deliveries SET max_attempts = 1,
+            lease_expires_at = clock_timestamp() - interval '1 second'
+          WHERE project_id=? AND id=?
+          """,
+          project,
+          id);
+    }
+
+    // When
+    boolean ended =
+        switch (end) {
+          case FINISH_ATTEMPT_DELIVERED ->
+              deliveries.finishAttempt(
+                  project,
+                  id,
+                  claimed.leaseToken(),
+                  attemptId,
+                  AttemptOutcome.SUCCEEDED,
+                  200,
+                  3,
+                  null,
+                  null);
+          case CANCEL -> deliveries.cancel(project, id, "CANCELLED");
+          case RECOVER_EXPIRED_LEASES_BATCH_EXHAUSTED ->
+              deliveries.recoverExpiredLeases(10).rows() == 1;
+          case EXPIRE_HORIZONS_BATCH -> deliveries.expireHorizons(10).rows() == 1;
+        };
+
+    // Then: the cycle ends at its start instead of failing its terminal_at check
+    assertThat(ended).isTrue();
+    Map<String, Object> cycle =
+        jdbc.queryForMap(
+            """
+            SELECT terminal_status, started_at, terminal_at FROM delivery_cycles
+            WHERE project_id=? AND delivery_id=?
+            """,
+            project,
+            id);
+    assertThat(cycle.get("terminal_status")).isNotNull();
+    assertThat(cycle.get("terminal_at")).isEqualTo(cycle.get("started_at"));
+  }
+
   @Test
   void givenJvmClockBehindDatabase_whenFinishAttemptRetryable_thenDueTimeClampedNotThrown() {
     // Given: a started attempt and a retry time from a JVM clock 8 s behind PostgreSQL
