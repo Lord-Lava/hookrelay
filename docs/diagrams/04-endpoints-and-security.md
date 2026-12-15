@@ -71,7 +71,7 @@ these operations cannot deadlock with it, and a running attempt is never interru
 
 ```mermaid
 flowchart LR
-    control["1 endpoint_dispatch_controls row<br/>FOR UPDATE"] --> endpointRow["2 endpoints row<br/>FOR UPDATE"] --> deliveryRows["3 deliveries rows<br/>FOR UPDATE SKIP LOCKED"] --> attempts["4 delivery_attempts"] --> cycles["5 delivery_cycles"]
+    control["1 endpoint_dispatch_controls row<br/>FOR UPDATE"] --> endpointRow["2 endpoints row<br/>FOR NO KEY UPDATE"] --> deliveryRows["3 deliveries rows<br/>FOR UPDATE SKIP LOCKED"] --> attempts["4 delivery_attempts"] --> cycles["5 delivery_cycles"]
     urlChange["PATCH with a new URL"] --> control
     deletion["DELETE endpoint<br/>lock_timeout 5s, statement_timeout 10s"] --> control
     otherEdits["PATCH description or enabled,<br/>enable, disable, rotate-secret,<br/>subscription PUT and DELETE"] --> endpointRow
@@ -117,7 +117,7 @@ flowchart TB
     columns --> decrypt["decrypt: key chosen by key_version,<br/>format 1 without AAD, format 2 with AAD"]
     ring --> decrypt
     decrypt --> users["delivery worker signing,<br/>replay preflight"]
-    reencrypt["SIGNING_REENCRYPT_ON_STARTUP<br/>SigningSecretReencryptionRunner"] -->|"batches of 100 by id, FOR UPDATE SKIP LOCKED,<br/>format 1 or retired key to current key and format 2,<br/>UPDATE fenced on the exact old ciphertext"| columns
+    reencrypt["SIGNING_REENCRYPT_ON_STARTUP<br/>SigningSecretReencryptionRunner"] -->|"batches of 100 by id, FOR NO KEY UPDATE SKIP LOCKED,<br/>format 1 or retired key to current key and format 2,<br/>UPDATE fenced on the exact old ciphertext"| columns
     verify["SIGNING_VERIFY_ON_STARTUP<br/>SigningSecretVerificationRunner"] -.->|"read only: decrypt every active endpoint, log failures"| columns
 
     classDef store fill:#f5d76e,stroke:#b8a046,color:#000000

@@ -602,7 +602,8 @@ transaction; it returns `204` once that transaction commits.
 
 - **Lock order.** The same as a URL change and the ADR-017 canonical order: the endpoint's
   `endpoint_dispatch_controls` row `FOR UPDATE` (created first when the endpoint has never been
-  fanned out), then the `endpoints` row `FOR UPDATE` (`404` when it is missing or already deleted),
+  fanned out), then the `endpoints` row `FOR NO KEY UPDATE` (`FOR UPDATE` until the ADR-019
+  amendment of 2026-12-15; `404` when it is missing or already deleted),
   then delivery rows with `FOR UPDATE SKIP LOCKED`. A claim that holds the control row finishes
   first (milliseconds); claims that start while the deletion holds it skip the endpoint. A URL
   change and a deletion of one endpoint serialise on the control row. A replay holds the
