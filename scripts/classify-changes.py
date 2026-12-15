@@ -3,8 +3,9 @@
 
 Reads the changed paths (one per line, as git diff --name-only --no-renames prints them) from
 standard input and prints, per path, why it does or does not keep the change documentation-only,
-then "docs_site=...", "docs_quickstart=..." and, last, "docs_only=..." (each true or false). With
---output FILE the three result lines are also appended to FILE (the job's $GITHUB_OUTPUT).
+then "docs_site=...", "docs_quickstart=...", "frontend_or_docs_site_only=...", "docs_site_only=..."
+and, last, "docs_only=..." (each true or false). With --output FILE the five result lines are also
+appended to FILE (the job's $GITHUB_OUTPUT).
 
 A path is documentation-only when no build, test, image, smoke test or scanner reads it, so the
 checks that do read it are the documentation checks alone, which every run executes
@@ -47,7 +48,27 @@ the dashboard's labels and routes, the backend, the stack's deployment files and
 and for a documentation-only change that touches one of QUICKSTART_INPUTS (the quickstart page and
 the samples are the documentation-only ones; the list also names the run's other inputs). Such a
 change is documentation-only for the backend's jobs and still runs the scripted quickstart, on the
-images job's images. Standard library only.
+images job's images.
+
+Two narrower classes skip a few jobs of a change that is not documentation-only (docs/testing.md,
+"Dashboard-only and documentation-site-only pull requests"). Each holds only when every changed path
+is documentation-only (as above) or under the named directories, so any other path, a renamed file's
+old path included, and an empty list run those jobs:
+
+  - frontend_or_docs_site_only: every path is documentation-only or under frontend/ or docs-site/.
+    No Gradle task and no backend test reads those directories (scripts/test_classify_changes.py
+    scans backend/ for such a path), so the test-shard jobs are skipped; the Gradle warm-up, the
+    images (the dashboard image and the scripted quickstart need them), CodeQL, the dependency
+    scans and every other job still run.
+  - docs_site_only: every path is documentation-only or under docs-site/. Additionally the dashboard
+    job and the jobs that run the stack's images against the dashboard and the deployment files
+    (frontend, frontend-e2e, image-smoke, image-topology) are skipped: none of their scripts, the
+    dashboard's sources or the deployment, Postman and configuration files reads docs-site/, and no
+    image is built from it (the same test checks both). images, image-scans (with the repository's
+    secret scan), the docs-site gates and the scripted quickstart still run.
+
+Every documentation-only change is of both classes, and every docs_site_only change is
+frontend_or_docs_site_only. Standard library only.
 """
 import argparse
 import json
@@ -59,6 +80,8 @@ GRADLE_TEST_INPUTS = frozenset(
     {'docs/receiving-webhooks.md', 'docs/observability.md', 'docs/identity-operations.md'})
 GRADLE_TEST_INPUT_DIRECTORIES = ('docs/runbooks/',)
 DOCS_SITE_CONTENT_DIRECTORIES = ('docs-site/src/content/', 'docs-site/samples/')
+DASHBOARD_DIRECTORY = 'frontend/'
+DOCS_SITE_DIRECTORY = 'docs-site/'
 QUICKSTART_INPUTS = (
     'docs-site/src/content/docs/quickstart.mdx', 'docs-site/samples/', 'docs/openapi.yaml', 'docs/receiving-webhooks.md',
     'docs-site/src/brand.ts', 'docs-site/src/reference/', 'docs-site/src/components/', 'docs-site/astro.config.mjs',
@@ -123,15 +146,35 @@ def docs_quickstart_needed(paths, documentation_only):
                                          for path in (path.strip() for path in paths) if path for entry in QUICKSTART_INPUTS)
 
 
+def _only_under(paths, directories):
+    """Whether there is a changed path and every one is documentation-only or under directories."""
+    paths = [path.strip() for path in paths if path.strip()]
+    return bool(paths) and all(classify(path)[0] or path.startswith(directories) for path in paths)
+
+
+def frontend_or_docs_site_only(paths, documentation_only):
+    """Whether no changed path is one that the Gradle build or a backend test reads: every one is
+    documentation-only or under frontend/ or docs-site/ (the test-shard jobs are skipped)."""
+    return documentation_only or _only_under(paths, (DASHBOARD_DIRECTORY, DOCS_SITE_DIRECTORY))
+
+
+def docs_site_only(paths, documentation_only):
+    """Whether every changed path is documentation-only or under docs-site/ (the test shards, the
+    dashboard job and the jobs that run the dashboard and the deployment on the images are skipped)."""
+    return documentation_only or _only_under(paths, (DOCS_SITE_DIRECTORY,))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('--output', type=Path, help='file to append the three results to')
+    parser.add_argument('--output', type=Path, help='file to append the five results to')
     args = parser.parse_args(argv)
     paths = sys.stdin.read().splitlines()
     documentation_only, lines = decide(paths)
     text = {True: 'true', False: 'false'}
     results = [f'docs_site={text[docs_site_needed(paths, documentation_only)]}',
                f'docs_quickstart={text[docs_quickstart_needed(paths, documentation_only)]}',
+               f'frontend_or_docs_site_only={text[frontend_or_docs_site_only(paths, documentation_only)]}',
+               f'docs_site_only={text[docs_site_only(paths, documentation_only)]}',
                f'docs_only={text[documentation_only]}']
     for line in lines + results:
         print(line)

@@ -706,7 +706,9 @@ record can be checked against the artifacts: the three shards' totals add up to 
 Branch protection requires `build`, `dependencies` and `static-analysis`. `build` is an aggregator:
 it needs every part below, runs even when one of them failed (`always()`), and fails unless each
 of them succeeded and the shards' results pass the check above. A cancelled or skipped part fails
-it too, except for a documentation-only pull request. The parts:
+it too, except for a documentation-only pull request and the jobs that the dashboard-only and
+documentation-site-only classes skip ([below](#dashboard-only-and-documentation-site-only-pull-requests)).
+The parts:
 
 - `changes`, `gradle-dependencies` (see [Caches](#caches)), `checks` and the three shard jobs.
 - `sbom`: the application SBOM (`cyclonedxBom`) on a runner of its own, at the same time as
@@ -777,7 +779,38 @@ shard, `images`, `image-smoke`, `image-topology`, `image-scans`, `frontend`, `fr
 conditions, which GitHub reports as successful for a required check, and `checks` runs only the documentation
 checks and the script tests (which read the real documents); `build` then requires exactly that.
 Every other path, an empty or failed classification, and every other event (`push` to `main`,
-`schedule`, `workflow_dispatch`, and `workflow_call` from Release) run every job.
+`schedule`, `workflow_dispatch`, and `workflow_call` from Release) run every job, except for the
+narrower classes below, which skip a few jobs of a pull request that is not documentation-only.
+
+### Dashboard-only and documentation-site-only pull requests
+
+Two narrower classes of `scripts/classify-changes.py` (outputs of the `changes` job, again only on
+`pull_request`) skip the jobs that provably read none of a change's paths, for a change that is not
+documentation-only. A path counts towards a class only when it is documentation-only (above) or lies
+under the class's directories; any other path, the old path of a renamed file included, an empty
+list and a failed classification leave the class false, and every other event sets both to false.
+
+- `frontend_or_docs_site_only`: every changed path is documentation-only or under `frontend/` or
+  `docs-site/` (a dashboard change, a Dependabot update of either lock file, a change of the site's
+  components or checks). The three shard jobs are skipped, and with them `build`'s results check:
+  no Gradle task and no backend test reads either directory. `gradle-dependencies`, `checks`,
+  `images` and every job on its images, both CodeQL jobs, `dependencies` and `osv-lockfile` run.
+- `docs_site_only`: every changed path is documentation-only or under `docs-site/`. Also skipped:
+  `frontend`, `frontend-e2e`, `image-smoke` and `image-topology`. None of their scripts (and none of
+  the repository scripts those load), the dashboard's sources or the deployment, Postman and
+  configuration files reads `docs-site/`, and no image is built from it. `images`, `image-scans`
+  (whose secret scan reads the whole repository), the docs-site gates and `docs-site-quickstart` run.
+
+Every documentation-only change is of both classes and every `docs_site_only` change is
+`frontend_or_docs_site_only`. `build` requires exactly the skips of the change's class and success
+for everything else, so a job skipped without its class, or one that failed or was cancelled, fails
+it. The safety of both classes is tested, not assumed: `scripts/test_classify_changes.py` scans
+`backend/` (its tracked sources, resources, build scripts and Dockerfile, outside Java and Kotlin
+comments) for a path to `frontend/` or `docs-site/`, and the skipped jobs' scripts, the scripts and
+modules they name or import, `frontend/`, `deploy/`, `postman/`, `config/` and the repository
+root's other files for a path to `docs-site/` (a mention in a comment counts), and it checks that
+the images job's build step does not name the site. A change that makes one of those read the other directory fails those
+tests; widen the class's rule in the classifier or stop the read before they pass again.
 
 ### Caches
 

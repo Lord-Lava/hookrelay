@@ -47,6 +47,19 @@ name: Verify
 # pull request, and docs-site-quickstart runs on its images. Nightly runs the scripted quickstart and
 # the dashboard tour's screenshots every night against main.
 #
+# Dashboard-only and documentation-site-only pull requests (scripts/classify-changes.py; docs/testing.md):
+# also only on pull_request, two narrower classes of a change that is not documentation-only skip
+# the jobs that provably read none of its paths. frontend_or_docs_site_only (every changed path is
+# documentation-only or under frontend/ or docs-site/) skips the three test shards, since no Gradle
+# task or backend test reads those directories, and with them build's results check. docs_site_only
+# (every changed path is documentation-only or under docs-site/) also skips frontend, frontend-e2e,
+# image-smoke and image-topology, none of which reads docs-site/ or runs an image built from it.
+# Everything else still runs: gradle-dependencies, checks, images, image-scans (with the repository's
+# secret scan), the docs-site gates, docs-site-quickstart, both CodeQL jobs, dependencies and
+# osv-lockfile. scripts/test_classify_changes.py scans backend/ and the skipped jobs' scripts and
+# inputs for such a path, so a later read fails the tests rather than skipping a job unsafely. Both
+# classes are false on every other event and whenever the classification fails.
+#
 # Gradle dependency cache: only ~/.gradle/caches/modules-2 (downloaded modules and their metadata),
 # keyed by the lockfiles, the catalog and the verification metadata. The gradle-dependencies job
 # downloads every dependency of the build (./gradlew resolveDependencies) and saves the cache when
@@ -95,6 +108,8 @@ jobs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
       docs_site: ${{ steps.classify.outputs.docs_site }}
       docs_quickstart: ${{ steps.classify.outputs.docs_quickstart }}
+      frontend_or_docs_site_only: ${{ steps.classify.outputs.frontend_or_docs_site_only }}
+      docs_site_only: ${{ steps.classify.outputs.docs_site_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -111,6 +126,7 @@ jobs:
           every_job() {
             echo "$1: every job runs."
             printf 'docs_only=false\ndocs_site=true\ndocs_quickstart=true\n' >> "$GITHUB_OUTPUT"
+            printf 'frontend_or_docs_site_only=false\ndocs_site_only=false\n' >> "$GITHUB_OUTPUT"
           }
           if [ "$EVENT_NAME" != pull_request ]; then
             every_job "Event $EVENT_NAME"
@@ -315,8 +331,10 @@ jobs:
           (cd backend && ./gradlew --no-daemon --version)
           scripts/gradle-ci.sh gradle-checks spotlessCheck verifyImportHygiene
   test-shard-1:
+    # Skipped for a documentation-only pull request and for one that changes only frontend/,
+    # docs-site/ and documentation (frontend_or_docs_site_only; see the header comment).
     needs: [changes, gradle-dependencies]
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.frontend_or_docs_site_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -367,8 +385,10 @@ jobs:
           path: backend/build/reports/
           retention-days: 14
   test-shard-2:
+    # Skipped for a documentation-only pull request and for one that changes only frontend/,
+    # docs-site/ and documentation (frontend_or_docs_site_only; see the header comment).
     needs: [changes, gradle-dependencies]
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.frontend_or_docs_site_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -419,8 +439,10 @@ jobs:
           path: backend/build/reports/
           retention-days: 14
   test-shard-3:
+    # Skipped for a documentation-only pull request and for one that changes only frontend/,
+    # docs-site/ and documentation (frontend_or_docs_site_only; see the header comment).
     needs: [changes, gradle-dependencies]
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.frontend_or_docs_site_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -643,7 +665,7 @@ jobs:
     # checked). In parallel with image-topology, image-scans and frontend-e2e. Newman's JUnit XML goes
     # to the artifact image-smoke-reports.
     needs: [changes, images]
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.images.result == 'success' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.docs_site_only != 'true' && needs.images.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -685,7 +707,7 @@ jobs:
     # image-scans and frontend-e2e. The static checks run once, as the first part of the live step
     # (verify-compose-prod.py --live runs them before it starts the stack and stops on a failure).
     needs: [changes, images]
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.images.result == 'success' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.docs_site_only != 'true' && needs.images.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -878,9 +900,10 @@ jobs:
     # from frontend/.nvmrc and npm is the one it bundles; engine-strict in frontend/.npmrc makes
     # npm ci refuse any other Node.js or npm version. Lifecycle scripts never run; packages come only
     # from https://registry.npmjs.org/ (frontend/.npmrc, scripts/check-frontend.py). No npm cache is
-    # restored. Skipped for documentation-only pull requests like every build job.
+    # restored. Skipped for documentation-only pull requests like every build job, and for pull
+    # requests of docs-site/ only (docs_site_only; see the header comment).
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.docs_site_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -947,7 +970,7 @@ jobs:
     # lifecycle scripts. In parallel with image-smoke, image-topology and image-scans; required through
     # build, which needs every browser-and-shard leg to succeed (fail-fast is off, so one leg's failure does not cancel another's run).
     needs: [changes, images]
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.images.result == 'success' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.docs_site_only != 'true' && needs.images.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -1130,7 +1153,9 @@ jobs:
     # static-analysis-typescript, docs-site and, when docs_quickstart asks for it outside Release,
     # docs-site-quickstart succeeded (images too then, for a documentation-only change; for a
     # documentation-only pull request: when changes and checks succeeded and the others were skipped
-    # by their conditions), and when the shards' results match the plan. frontend-e2e is a matrix:
+    # by their conditions; for the dashboard-only and documentation-site-only classes, when exactly
+    # the jobs of the class were skipped and every other part succeeded), and when the shards'
+    # results match the plan (whenever the shards ran). frontend-e2e is a matrix:
     # its result is success only when every browser-and-shard job succeeded. always() lets it fail
     # instead of being skipped when a part fails or is cancelled. A failed gradle-dependencies job
     # does not skip the jobs after it (!cancelled()); they resolve on their own, and build still
@@ -1164,10 +1189,18 @@ jobs:
           DOCS_SITE_NEEDED: ${{ needs.changes.outputs.docs_site }}
           DOCS_SITE_QUICKSTART: ${{ needs.docs-site-quickstart.result }}
           DOCS_QUICKSTART_NEEDED: ${{ needs.changes.outputs.docs_quickstart }}
+          FRONTEND_OR_DOCS_SITE_ONLY: ${{ needs.changes.outputs.frontend_or_docs_site_only }}
+          DOCS_SITE_ONLY: ${{ needs.changes.outputs.docs_site_only }}
           CALLED_FROM: ${{ github.workflow }}
         run: |
           set -uo pipefail
           if [ "$DOCS_ONLY" = true ]; then expected=skipped; else expected=success; fi
+          # The narrower classes of the changes job, with the jobs' own conditions: the test shards
+          # are skipped for a change of frontend/ and docs-site/ only, the dashboard and stack jobs
+          # for a change of docs-site/ only (documentation aside). Anything else, an empty class
+          # included, requires them to have succeeded.
+          if [ "$DOCS_ONLY" = true ] || [ "$FRONTEND_OR_DOCS_SITE_ONLY" = true ]; then shards=skipped; else shards=success; fi
+          if [ "$DOCS_ONLY" = true ] || [ "$DOCS_SITE_ONLY" = true ]; then stack=skipped; else stack=success; fi
           # CodeQL runs for site content too; the docs-site gates never run under Release (D-DD25).
           if [ "$DOCS_ONLY" != true ] || [ "$DOCS_SITE_NEEDED" = true ]; then codeql=success; else codeql=skipped; fi
           if [ "$CALLED_FROM" != Release ] && [ "$DOCS_SITE_NEEDED" = true ]; then docs_site=success; else docs_site=skipped; fi
@@ -1177,11 +1210,11 @@ jobs:
           status=0
           for part in "changes $CHANGES success" "gradle-dependencies $GRADLE_DEPENDENCIES $expected" \
             "checks $CHECKS success" \
-            "test-shard-1 $TEST_SHARD_1 $expected" "test-shard-2 $TEST_SHARD_2 $expected" \
-            "test-shard-3 $TEST_SHARD_3 $expected" "sbom $SBOM $expected" "images $IMAGES $images" \
-            "image-smoke $IMAGE_SMOKE $expected" "image-topology $IMAGE_TOPOLOGY $expected" \
+            "test-shard-1 $TEST_SHARD_1 $shards" "test-shard-2 $TEST_SHARD_2 $shards" \
+            "test-shard-3 $TEST_SHARD_3 $shards" "sbom $SBOM $expected" "images $IMAGES $images" \
+            "image-smoke $IMAGE_SMOKE $stack" "image-topology $IMAGE_TOPOLOGY $stack" \
             "image-scans $IMAGE_SCANS $expected" \
-            "frontend $FRONTEND $expected" "frontend-e2e $FRONTEND_E2E $expected" \
+            "frontend $FRONTEND $stack" "frontend-e2e $FRONTEND_E2E $stack" \
             "static-analysis-typescript $STATIC_ANALYSIS_TYPESCRIPT $codeql" "docs-site $DOCS_SITE $docs_site" \
             "docs-site-quickstart $DOCS_SITE_QUICKSTART $quickstart"; do
             read -r name result wanted <<< "$part"
@@ -1193,12 +1226,12 @@ jobs:
             fi
           done
           exit "$status"
-      - if: needs.changes.outputs.docs_only != 'true'
+      - if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.frontend_or_docs_site_only != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check that the shards ran every test class exactly once and the test totals reach their floors
-        if: needs.changes.outputs.docs_only != 'true'
+        if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.frontend_or_docs_site_only != 'true'
         shell: bash
         env:
           TEST_SHARD_1: ${{ needs.test-shard-1.outputs.summary }}
