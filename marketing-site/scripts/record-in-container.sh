@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Records the review walkthrough (scripts/record.ts, or another recording script such as
-# scripts/record-hero.ts) in the digest-pinned Playwright image, offline.
+# scripts/record-hero.ts or scripts/record-mw3.ts) in the digest-pinned Playwright image, offline.
 # Usage (from marketing-site/, after npm ci --ignore-scripts and npm run build):
-#   scripts/record-in-container.sh OUT_DIR [scripts/record-hero.ts]
+#   scripts/record-in-container.sh OUT_DIR [scripts/record-hero.ts | scripts/record-mw3.ts]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 image="$(sed -n "s/^image='\(.*\)'$/\1/p" scripts/e2e-in-container.sh)"
 out="${1:?usage: record-in-container.sh OUT_DIR [SCRIPT]}"
 script="${2:-scripts/record.ts}"
 case "$script" in
-  scripts/record.ts|scripts/record-hero.ts) ;;
+  scripts/record.ts|scripts/record-hero.ts|scripts/record-mw3.ts) ;;
   *) echo "record-in-container: unknown recording script $script" >&2; exit 2 ;;
 esac
 mkdir -p "$out"
