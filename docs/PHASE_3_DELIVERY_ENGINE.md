@@ -864,9 +864,10 @@ dispatcher and workers and every scheduler loop alike.
   `DatabaseUnavailability` classifies the lost-connection SQLSTATEs (`08000`, `08001`, `08003`,
   `08004`, `08006`; not `08P01` protocol violation, `08007` transaction resolution unknown, or
   pgjdbc's `08S01`, which reports an oversized result, an unexpected end-of-stream message or a
-  failed network-timeout change and repeats on retry), and a failed rollback after a temporary
-  failure, as temporary, so HTTP requests get the 503 above. Background loops log the failure and
-  retry on their next run.
+  failed network-timeout change and repeats on retry), the server-shutdown SQLSTATEs (`57P01`,
+  `57P02`, `57P03`: a stopping, crash-resetting or starting server ended or refused the session,
+  defect R9.2-GD2-DB-TRANSITION), and a failed rollback after a temporary failure, as temporary, so
+  HTTP requests get the 503 above. Background loops log the failure and retry on their next run.
 - A connection lost during `COMMIT` stays a 500: the rollback after the failed commit fails on the
   closed connection, and Spring raises a `TransactionSystemException` without an application
   exception ("Commit exception overridden by rollback exception"), which is not temporary, because

@@ -36,6 +36,15 @@ import org.springframework.transaction.TransactionSystemException;
  *       08007} (transaction resolution unknown), whose outcome a client cannot assume. The fan-out
  *       consumer pauses on the whole class {@code 08}, which is safe there because a redelivered
  *       notification is deduplicated by its fan-out row;
+ *   <li>the same two exceptions caused by an {@link SQLException} whose SQLSTATE is a server
+ *       shutdown ({@link #SERVER_SHUTDOWN_STATES}): the server ended the session or refused it
+ *       because it is stopping, restarting after a crash or starting up. A fast shutdown ({@code
+ *       docker compose stop postgres}) ends every session with {@code 57P01} at once, so each
+ *       pooled connection's next statement fails with it (defect R9.2-GD2-DB-TRANSITION); HikariCP
+ *       evicts the connection on all three states. Spring translates them into a {@link
+ *       DataAccessResourceFailureException} by their class {@code 57}, as it does other class
+ *       {@code 57} states, so the three are matched exactly: {@code 57P04} (database dropped), for
+ *       example, is not temporary. The fan-out consumer pauses on the same set;
  *   <li>a {@link TransactionSystemException} whose application exception is one of the above: the
  *       rollback after that failure failed too, because the connection is gone (HikariCP's closed
  *       connection answers {@code Connection is closed} without an SQLSTATE), and the rollback
@@ -43,14 +52,20 @@ import org.springframework.transaction.TransactionSystemException;
  *       transaction of a lost connection.
  * </ul>
  *
- * <p>A connection lost during {@code COMMIT} is not temporary: Spring's rollback after the failed
- * commit fails on the closed connection and raises a {@link TransactionSystemException} without an
- * application exception, which stays a 500, because the commit may have been applied. So a 503
- * means that nothing of the failed transaction was committed. It does not mean that nothing of the
- * request was: a request that runs several transactions can be answered 503 after an earlier one
- * committed (account deletion's first transaction, as with R3.4's pool-timeout 503). And a
- * statement outside a transaction (autocommit) whose reply is lost after the server applied it is a
- * 503 although its effect persists. On HTTP paths those are bookkeeping writes that a retry
+ * <p>A connection lost or a session ended during {@code COMMIT} is not temporary: Spring's rollback
+ * after the failed commit fails on the closed connection and raises a {@link
+ * TransactionSystemException} without an application exception, which stays a 500, because the
+ * commit may have been applied. That 500 rests on the rollback failing: had it succeeded, Spring
+ * would rethrow the commit's own failure, which {@link #CONNECTION_LOST_STATES} or {@link
+ * #SERVER_SHUTDOWN_STATES} would classify as temporary. So every state in those sets must be one on
+ * which HikariCP 7.0.2 evicts the connection (class {@code 08} and {@code 57P01} to {@code 57P03}),
+ * and a pool {@code exception-override-class-name} or another pool would need this reviewed again;
+ * {@code DatabaseShutdownIntegrationTest} and {@code DatabaseSocketTimeoutIntegrationTest} pin the
+ * 500. So a 503 means that nothing of the failed transaction was committed. It does not mean that
+ * nothing of the request was: a request that runs several transactions can be answered 503 after an
+ * earlier one committed (account deletion's first transaction, as with R3.4's pool-timeout 503).
+ * And a statement outside a transaction (autocommit) whose reply is lost after the server applied
+ * it is a 503 although its effect persists. On HTTP paths those are bookkeeping writes that a retry
  * repeats: the machine API's rate-limit counter ({@code ProjectRateLimiter}), the console's
  * charge-on-attempt quota charges ({@code ConsoleActionLimiter}), the replay quota charge ({@code
  * ReplayAdmissionLimiter}) and the console user upsert ({@code UserProvisioningService.resolve},
@@ -78,6 +93,17 @@ public final class DatabaseUnavailability {
    */
   static final Set<String> CONNECTION_LOST_STATES =
       Set.of("08000", "08001", "08003", "08004", "08006");
+
+  /**
+   * Server-shutdown SQLSTATEs (class {@code 57}, operator intervention): {@code 57P01}
+   * admin_shutdown (a fast or immediate shutdown, or {@code pg_terminate_backend}), {@code 57P02}
+   * crash_shutdown (the server is resetting after another process crashed) and {@code 57P03}
+   * cannot_connect_now (the server is starting up, shutting down or in recovery). Each ends or
+   * refuses the session, so the failed transaction committed nothing unless the failure was the
+   * {@code COMMIT}'s own (see the class comment). Shared with the fan-out consumer's
+   * classification.
+   */
+  public static final Set<String> SERVER_SHUTDOWN_STATES = Set.of("57P01", "57P02", "57P03");
 
   /** Bounds the cause walk, so a cyclic cause chain cannot loop forever. */
   private static final int MAX_CAUSE_DEPTH = 16;
@@ -109,14 +135,17 @@ public final class DatabaseUnavailability {
   private static boolean hasConnectionLostCause(RuntimeException failure) {
     Throwable cause = failure.getCause();
     for (int depth = 0; cause != null && depth < MAX_CAUSE_DEPTH; depth++) {
-      if (cause instanceof SQLException sql
-          && sql.getSQLState() != null
-          && CONNECTION_LOST_STATES.contains(sql.getSQLState())) {
+      if (cause instanceof SQLException sql && isSessionLost(sql.getSQLState())) {
         return true;
       }
       cause = cause.getCause();
     }
     return false;
+  }
+
+  private static boolean isSessionLost(String sqlState) {
+    return sqlState != null
+        && (CONNECTION_LOST_STATES.contains(sqlState) || SERVER_SHUTDOWN_STATES.contains(sqlState));
   }
 
   private static boolean hasConnectionTimeoutCause(CannotCreateTransactionException failure) {

@@ -1,5 +1,6 @@
 package com.hookrelay.delivery.messaging;
 
+import com.hookrelay.common.DatabaseUnavailability;
 import com.hookrelay.common.logging.LogContext;
 import com.hookrelay.common.metrics.HookRelayMeters;
 import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
@@ -142,9 +143,6 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
 
   /** Lock timeout, deadlock, serialization failure, statement timeout. */
   private static final Set<String> CONTENTION_STATES = Set.of("55P03", "40P01", "40001", "57014");
-
-  /** Administrator, crash and cannot-connect-now shutdowns. */
-  private static final Set<String> INFRASTRUCTURE_STATES = Set.of("57P01", "57P02", "57P03");
 
   /** How a fan-out failure is handled. */
   enum FailureClass {
@@ -402,7 +400,7 @@ public final class FanoutConsumer implements ChannelAwareMessageListener, SmartL
         String state = sql.getSQLState();
         if (state.startsWith("08")
             || state.startsWith("53")
-            || INFRASTRUCTURE_STATES.contains(state)) {
+            || DatabaseUnavailability.SERVER_SHUTDOWN_STATES.contains(state)) {
           return FailureClass.INFRASTRUCTURE;
         }
         if (CONTENTION_STATES.contains(state)) {

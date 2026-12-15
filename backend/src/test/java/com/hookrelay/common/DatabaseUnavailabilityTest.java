@@ -11,6 +11,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -40,6 +41,13 @@ class DatabaseUnavailabilityTest {
   private static final SQLException CONNECTION_CLOSED =
       new SQLException("This connection has been closed.", "08003");
 
+  /**
+   * pgjdbc's failure when the server ends the session in a fast shutdown or {@code
+   * pg_terminate_backend} (defect R9.2-GD2-DB-TRANSITION).
+   */
+  private static final SQLException ADMIN_SHUTDOWN =
+      new SQLException("FATAL: terminating connection due to administrator command", "57P01");
+
   // ==================== CLASSIFICATION TESTS ====================
 
   static Stream<Arguments> temporaryFailures() {
@@ -60,7 +68,35 @@ class DatabaseUnavailabilityTest {
         Arguments.of(new CannotCreateTransactionException("Could not open", SOCKET_TIMEOUT)),
         Arguments.of(
             rollbackFailure(new DataAccessResourceFailureException("I/O error", SOCKET_TIMEOUT))),
-        Arguments.of(rollbackFailure(new CannotAcquireLockException("lock timeout"))));
+        Arguments.of(rollbackFailure(new CannotAcquireLockException("lock timeout"))),
+        Arguments.of(new DataAccessResourceFailureException("terminated", ADMIN_SHUTDOWN)),
+        Arguments.of(
+            rollbackFailure(new DataAccessResourceFailureException("terminated", ADMIN_SHUTDOWN))),
+        Arguments.of(new CannotCreateTransactionException("Could not open", ADMIN_SHUTDOWN)),
+        Arguments.of(
+            new DataAccessResourceFailureException(
+                "wrapped", new IllegalStateException("wrapped", ADMIN_SHUTDOWN))));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"57P01", "57P02", "57P03"})
+  void givenServerShutdownState_whenClassified_thenTemporary(String sqlState) {
+    // Given: a statement failure and its rollback failure, as HikariCP's evicted connection gives
+    SQLException shutdown = new SQLException("server shutdown", sqlState);
+    RuntimeException statement = new DataAccessResourceFailureException("shutdown", shutdown);
+
+    // When
+    boolean statementTemporary = DatabaseUnavailability.isTemporary(statement);
+    boolean rollbackTemporary = DatabaseUnavailability.isTemporary(rollbackFailure(statement));
+    boolean beginTemporary =
+        DatabaseUnavailability.isTemporary(
+            new CannotCreateTransactionException("Could not open", shutdown));
+
+    // Then
+    assertThat(statementTemporary).isTrue();
+    assertThat(rollbackTemporary).isTrue();
+    assertThat(beginTemporary).isTrue();
+    assertThat(DatabaseUnavailability.SERVER_SHUTDOWN_STATES).contains(sqlState);
   }
 
   /**
@@ -111,6 +147,14 @@ class DatabaseUnavailabilityTest {
             new TransactionSystemException(
                 "JDBC rollback failed after a lost commit",
                 new SQLException("Connection is closed"))),
+        Arguments.of(new TransactionSystemException("JDBC commit failed", ADMIN_SHUTDOWN)),
+        Arguments.of(
+            new DataAccessResourceFailureException(
+                "database dropped", new SQLException("x", "57P04"))),
+        Arguments.of(
+            rollbackFailure(
+                new DataAccessResourceFailureException(
+                    "database dropped", new SQLException("x", "57P04")))),
         Arguments.of(
             rollbackFailure(new DataIntegrityViolationException("constraint, then rollback"))),
         Arguments.of(new RecoverableDataAccessException("recoverable")),
