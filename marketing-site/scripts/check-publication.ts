@@ -112,6 +112,7 @@ export const PUBLICATION_FIXTURES: Record<Category, { reported: { text: string; 
       { text: '-----BEGIN RSA PRIVATE KEY-----' }, { text: ['AKIA', 'ABCDEFGHIJKLMNOP'].join('') },
       { text: ['ghp', 'abcdefghijklmnopqrstuvwxyz0123456789AB'].join('_') },
       { text: ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTYifQ', 'abcdefghijkl'].join('.') }, { text: 'hr_live_abc123_def' },
+      { text: ['AIza', 'SyAbCdEfGhIjKlMnOpQrStUvWxYz0123456'].join('') }, { text: ['xoxb', '1234567890-abcdefghij'].join('-') },
       { text: 'whsec_c2VjcmV0c2VjcmV0c2VjcmV0' }, { text: 'password = "abcdefghijklmnop1234"', file: '/a.js' },
       { text: 're_AbCdEfGhIjKlMnOpQrStUvWx' }, { text: 'secret: "q1w2e3r4t5y6u7i8"', file: '/a.json' },
     ],

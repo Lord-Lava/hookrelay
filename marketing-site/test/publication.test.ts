@@ -72,7 +72,7 @@ test('givenCommittedSources_whenScannedForProviderCredentialShapes_thenNoneHasOn
 });
 
 test('givenProviderCredentialFixtures_whenBuiltFromPieces_thenEachStillHasTheFullShape', () => {
-  for (const id of ['jwt', 'aws-access-key', 'github-token']) {
+  for (const id of PROVIDER_CREDENTIAL_RULES) {
     const rule = PUBLICATION_RULES.find((candidate) => candidate.id === id)!;
     const shaped = PUBLICATION_FIXTURES['secret-shape'].reported.some(({ text }) => new RegExp(rule.pattern.source, rule.pattern.flags).test(text));
     assert.equal(shaped, true, `${id}: no fixture of that shape`);
