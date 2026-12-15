@@ -1,5 +1,6 @@
 package com.hookrelay.config;
 
+import com.hookrelay.common.Brand;
 import com.hookrelay.console.ConsoleProperties;
 import com.hookrelay.delivery.application.DeliveryDispatcherProperties;
 import com.hookrelay.notification.application.EmailComposer;
@@ -47,8 +48,11 @@ import org.springframework.transaction.PlatformTransactionManager;
 @EnableConfigurationProperties(NotificationEmailProperties.class)
 public class NotificationConfiguration {
 
-  /** The User-Agent when the build version is unknown (Resend refuses requests without one). */
-  static final String PRODUCT_USER_AGENT = "HookRelay";
+  /**
+   * The User-Agent when the build version is unknown (Resend refuses requests without one): the
+   * product name of the brand registry.
+   */
+  static final String PRODUCT_USER_AGENT = Brand.PRODUCT_NAME;
 
   /**
    * The cipher of email content at rest, under the master keys of {@code hookrelay.signing.*}
@@ -169,7 +173,7 @@ public class NotificationConfiguration {
     return clock.getIfUnique(Clock::systemUTC);
   }
 
-  /** {@code HookRelay/<version>} from the build information, else {@code HookRelay}. */
+  /** {@code <product name>/<version>} from the build information, else the product name. */
   static String userAgent(BuildProperties build) {
     String version = build == null ? null : build.getVersion();
     return version == null || version.isBlank()
