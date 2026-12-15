@@ -5761,7 +5761,9 @@ release tag through a public OpenAPI projection, a reliability-claims register w
 executed samples against the known-answer vectors (five toolchains, offline, in images gated by
 Trivy with reviewed, expiring exceptions only, D-DD30), and allowlist,
 completeness, forbidden-claims, internal-link and publication checks; every check has red-first
-fixtures. Every brand-bearing value is in `docs-site/src/brand.ts`; a lint-step check fails on the
+fixtures. Every brand-bearing value of the site comes from `docs-site/src/brand.ts`, the docs' only
+brand module, which is generated from the cross-surface brand registry `brand/brand.json` (the
+single source, amendment below) with its export shape unchanged; a lint-step check fails on the
 product's name anywhere else in `docs-site/`, text taken from the contract sources passes through
 one substitution step that keeps the wire contracts (`hr_live_`, `urn:hookrelay:problem:*`,
 `whsec_`, `webhook-*`, the `WWW-Authenticate` realms) verbatim, and a rebrand test builds the site
@@ -5856,6 +5858,21 @@ a tampered release asset is refused, though whoever controls the deployment cont
 too; (5) the only job that can write to the repository's releases checks out nothing and runs only
 `gh` on this run's artifact. The nightly check of `release.json` named in (2) is not implemented
 yet; it needs the custom domain and is PROPOSED for after DD.5's acceptance criterion 2.
+
+*Amendment (marketing step MW.1, 2026-12-16): the brand source.* The maintainer decided on
+2026-12-15 (MW-Q04, reading #73 together with #75) that `brand/brand.json` is the single source of
+every brand-bearing value for every surface, and that `docs-site/src/brand.ts` stays the docs'
+only brand module, generated from it with the same exports. "All brand values stay in
+`docs-site/src/brand.ts`" (#75) now reads "the docs read every brand value from one module, which
+the registry generates". `scripts/build-brand.py` writes the module from `brand/brand.json` (names,
+domain, hosts, repository, Pages project, site title and description, contract-source spelling)
+and `brand/frozen-identifiers.json` (the `wireContract` values); the Verify workflow's `checks` job
+fails when the committed module differs from a fresh build. The site's D-DD29 check, its fixtures
+and its rebrand test are unchanged and still read the module; the repository-wide brand check
+(`scripts/check-brand.py`) runs the same matcher, sharing `brand/test-fixtures/brand-matcher.json`
+with the site's unit tests, over every customer-visible tree, `docs-site/` included. A rebrand now
+edits `brand/brand.json` instead of the module; everything else in this ADR stands
+([`brand/README.md`](../brand/README.md)).
 
 ## ADR-040: On-host monitoring in every environment, with email alerting
 
