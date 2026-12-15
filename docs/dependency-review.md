@@ -1892,7 +1892,7 @@ Decision 135 (2026-12-15): this register is authoritative; the detailed marketin
 
 - **npm tree:** no new package. Every entry of `marketing-site/package-lock.json` is an entry this
   register already admitted for `docs-site/` (same version, resolved URL and integrity), enforced by
-  `marketing-site/scripts/check-lock.ts` in the `Marketing site` workflow (decision 134).
+  `marketing-site/scripts/check-lock.ts` in the marketing-site gates that Verify calls (decision 134).
 - **Typefaces (new, shipped):** Atkinson Hyperlegible Next 2.001 (commit
   `7925f50f649b3813257faf2f4c0b381011f434f1` of `googlefonts/atkinson-hyperlegible-next`) and
   JetBrains Mono 2.304 (release `v2.304` of `JetBrains/JetBrainsMono`), both SIL OFL 1.1, subset to

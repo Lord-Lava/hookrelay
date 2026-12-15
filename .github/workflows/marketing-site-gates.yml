@@ -1,39 +1,29 @@
-name: Marketing site
-# The marketing site's gates (MW.2 of the marketing website plan). An independent workflow that runs
-# only when marketing-site/, this file, the docs-site lock file it checks parity against or the
-# shared npm audit gate (frontend/scripts/audit-gate.mjs) change.
-# Nothing here deploys (MW.5 adds a separate deploy workflow); no secret is used, permissions are
-# read-only and every action is pinned by commit SHA.
+name: Marketing site gates
+# The marketing site's gates (step MW.2 of the marketing website plan, Section 12.5), called by
+# verify.yml on pull requests and pushes to main, like docs-site-gates.yml. Never called from Release:
+# verify.yml skips its call when it runs as Release's called workflow, as for the docs gates, so a
+# marketing failure cannot block a product release. No secret is passed in or used (the caller has no
+# `secrets` key), permissions are read-only, every action is pinned by commit SHA and nothing here
+# deploys (MW.5 adds a separate deploy workflow).
 #
 # Jobs: marketing-site installs the locked tree without lifecycle scripts, verifies registry
 # signatures and the tree, checks lock parity with docs-site's admitted entries and the licence
 # allowlist, the npm audit gate (HIGH/CRITICAL), that contract/ equals the files of the release tag
 # in contract-ref.json (MARKETING_CONTRACT_REF), lints (ESLint with its Astro support) and runs the
-# unit tests offline and read-only in the pinned Playwright image, type-checks, builds, and runs the
-# copy-registry, forbidden-phrase, programme-statement, code-provenance, glyph-coverage,
-# publication-scan, link, CSP and manifest gates over the build.
-# marketing-site-e2e serves the build with its _headers and runs axe (both themes), CSP-violation,
-# foreign-request, reflow, keyboard, theme, font and byte-budget checks in Chromium, Firefox and
-# WebKit, then Lighthouse on every page after a self-test that must fail an over-budget page.
+# unit tests offline and read-only in the pinned Playwright image, type-checks, builds, runs the
+# copy-registry, forbidden-phrase, programme-statement, code-provenance (displayed and copied text),
+# glyph-coverage, publication-scan (COPY-4), metadata (security.txt, Open Graph, JSON-LD, robots),
+# ledger, link, CSP and manifest gates over the build, the rebrand rehearsal (a sentinel-brand
+# build with no old spelling left), Trivy's secret scan of the built tree and the CycloneDX lock-file
+# inventory (pinned Trivy; not attested). marketing-site-e2e serves the build with its _headers and
+# runs axe (both themes), CSP-violation, foreign-request, reflow, text-enlargement, zoom, keyboard,
+# theme, font, copy and byte-budget checks in Chromium, Firefox and WebKit (and Firefox with a doubled
+# reader text size), checks that the committed Open Graph image equals a fresh render, then runs
+# Lighthouse on every page after a self-test that must fail an over-budget page.
 on:
-  pull_request:
-    paths:
-      - 'marketing-site/**'
-      - 'docs-site/package-lock.json'
-      - 'frontend/scripts/audit-gate.mjs'
-      - '.github/workflows/marketing-site.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'marketing-site/**'
-      - 'docs-site/package-lock.json'
-      - 'frontend/scripts/audit-gate.mjs'
-      - '.github/workflows/marketing-site.yml'
+  workflow_call:
 permissions:
   contents: read
-concurrency:
-  group: marketing-site-${{ github.ref }}
-  cancel-in-progress: true
 env:
   ASTRO_TELEMETRY_DISABLED: 1
   NPM_CONFIG_USERCONFIG: /dev/null
@@ -77,8 +67,20 @@ jobs:
         run: scripts/run-in-container.sh test
       - name: Build the site (static output and the CSP check of every page)
         run: npm run build
-      - name: Copy registry, forbidden phrases, programme statements, code provenance, glyphs, publication scan, links, CSP, lock and contract manifest gates
+      - name: Copy registry, forbidden phrases, programme statements, code provenance, glyphs, publication scan, metadata, ledger, links, CSP, lock and contract manifest gates
         run: npm run gates
+      - name: Rebrand rehearsal (a sentinel-brand build names the current product nowhere)
+        run: npm run rebrand
+      - name: Secret scan of the built tree (pinned Trivy, secret scanner only)
+        run: ../scripts/marketing-site-secret-scan.sh dist
+      - name: Write the lock-file dependency inventory (CycloneDX, pinned Trivy; not attested)
+        run: ../scripts/marketing-site-sbom.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: marketing-site-reports
+          path: marketing-site/build/reports/
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: marketing-site-dist
@@ -108,8 +110,11 @@ jobs:
         with:
           name: marketing-site-dist
           path: marketing-site/dist
-      - name: Axe in both themes, CSP violations, foreign requests, reflow, keyboard, theme, fonts and budgets in Chromium, Firefox and WebKit
+      - name: Axe in both themes, CSP violations, foreign requests, reflow, text enlargement, zoom, keyboard, theme, fonts, copy and budgets in Chromium, Firefox and WebKit
         run: scripts/e2e-in-container.sh
+      - name: The committed Open Graph image equals a fresh render
+        if: ${{ !cancelled() }}
+        run: scripts/og-in-container.sh --check
       - name: Lighthouse scores and lab metrics on every page (self-test on an over-budget fixture first)
         if: ${{ !cancelled() }}
         run: scripts/lighthouse-in-container.sh

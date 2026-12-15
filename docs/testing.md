@@ -775,6 +775,15 @@ checks and the script tests (which read the real documents); `build` then requir
 Every other path, an empty or failed classification, and every other event (`push` to `main`,
 `schedule`, `workflow_dispatch`, and `workflow_call` from Release) run every job.
 
+Two site classes keep a change documentation-only for those jobs and still run a site's gates: a path
+under `docs-site/src/content/` or `docs-site/samples/` sets `docs_site` (the `docs-site` job), and a
+path under `marketing-site/src/content/` sets `marketing_site` (the `marketing-site` job, which calls
+`marketing-site-gates.yml`, step MW.2 of the marketing website plan); both also run CodeQL. Every full
+run includes both sites' gates, and `build` requires them except under Release. The marketing gates
+also follow their shared inputs (`MARKETING_SITE_INPUTS` in `scripts/classify-changes.py`: the brand
+registry `brand/`, the docs-site lock file, the docs-site internal-reference patterns, the npm audit
+gate, the site's SBOM and secret-scan scripts and its workflow).
+
 ### Caches
 
 The `gradle-dependencies` job runs first (after `changes`, skipped for documentation-only pull

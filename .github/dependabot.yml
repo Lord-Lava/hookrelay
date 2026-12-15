@@ -37,7 +37,7 @@ updates:
   # The marketing site's npm tree (step MW.2 of the marketing website plan). Its lock must keep every
   # entry equal to an entry docs-site has admitted (marketing-site/scripts/check-lock.ts), so a
   # proposal here can merge only after, or together with, the matching docs-site update; it needs the
-  # Marketing site workflow green and, for a package docs-site does not have, an admission row in
+  # marketing-site gates green (Verify) and, for a package docs-site does not have, an admission row in
   # docs/dependency-review.md. Grouping follows the docs-site entry; majors are never grouped.
   - package-ecosystem: npm
     directory: /marketing-site
