@@ -10,33 +10,67 @@ R9.1 hand to staging (S-A1 to S-A5 on the Compose stack and G-A1 to G-A4,
 and how the evidence file `docs/verification/GAME_DAY_<date>.md` is written from the
 [template](../verification/game-day-template.md).
 
-**Status (2026-12-15): game day 2 failed; a further run is pending.** Game day 2 ran on 2026-12-14
-and 15 with v0.3.2 and failed: criteria 1, 3 and 5 failed, criterion 7 was not measured, and
-criteria 9 and 13 were not met ([GAME_DAY_2026-12-14.md](../verification/GAME_DAY_2026-12-14.md)).
-The run was operated by a delegated assistant, so P4 is not met. The next run's candidate is still
-to be chosen.
-The first game day ran on 2026-12-13 with v0.3.0 and did not
-qualify ([GAME_DAY_2026-12-13.md](../verification/GAME_DAY_2026-12-13.md)). Game day 2's candidate was
-**v0.3.2** (`071beb8c`, the merge of pull request #120, with the fixes of R9.2-D5, D7, D8 and D9), and
-its N-1, the rollback release of GD-6, was **v0.3.1** (`63afdb1b`). Its preconditions, each to be
-recorded in its evidence file before slot 1, are listed below. Game day 2's record shows 2, 3 and 4
-met (the release published at 17:53 UTC, its four digest assets and signatures verified by the
-runner's section 6; section 13 ALL PASS at 21:28:34 UTC and the recheck at
-21:29:23 UTC; the stop-path rehearsal at 21:30:53 to 21:31:05 UTC); it does not show the maintainer's
-confirmation of precondition 1, and the maintainer did not operate the run:
+**Status (2026-12-15): game day 2 failed; game day 3 is pre-registered.** Game day 2 ran on
+2026-12-14 and 15 with v0.3.2 and failed: criteria 1, 3 and 5 failed, criterion 7 was not measured,
+and criteria 9 and 13 were not met ([GAME_DAY_2026-12-14.md](../verification/GAME_DAY_2026-12-14.md)).
+The run was operated by a delegated assistant, so P4 as it stood then was not met. The first game
+day ran on 2026-12-13 with v0.3.0 and did not qualify
+([GAME_DAY_2026-12-13.md](../verification/GAME_DAY_2026-12-13.md)). **Both records keep their
+verdicts.** The maintainer's amendments of 2026-12-15 (P4, P7 and C3 in section 2, the delegated
+operator in section 1 and GD-4's written authorisation in section 7) apply from game day 3 on; they
+change nothing in either record, and no criterion of either day is re-judged under them.
 
-1. The maintainer confirms the runner's release table against the pushed tag
-   ([staging-deployment.md, The release table](staging-deployment.md#the-release-table)):
-   `git rev-parse 'v0.3.2^{commit}'` prints the table's v0.3.2 entry.
-2. v0.3.2's GitHub release is published with its four digest assets, and the release run of its tag
-   push succeeded (staging-deployment.md, section 3; both seen on 2026-12-14, published 17:53 UTC).
-3. The staging host, deployed with v0.3.0, is upgraded with `scripts/deploy-staging.sh --upgrade`,
-   and `scripts/deploy-staging.sh --recheck 13` then prints `SECTION 13: ALL PASS`
-   ([Upgrading a deployed host](staging-deployment.md#upgrading-a-deployed-host)). Until that passed,
-   section 13 was not verified on staging (its 2026-12-13 checkpoint was written without its
-   assertions).
-4. The offline rehearsal of the stop path (GD-1, before slot 3) passes on the receiver with v0.3.2's
+**Game day 3 (maintainer, 2026-12-15).** The candidate is **v0.4.1**, the release planned to carry
+the game-day-2 fixes: the database `503` for a stopping database (pull request #136, merged on
+2026-12-15), and the fixes for the dashboard and Keycloak during an identity outage, the outbox after
+a broker outage, endpoint changes and fan-out, and retry timing (in review on 2026-12-15). Its
+[release notes](../release-notes/v0.4.1.md) list what the tag contains. Its N-1, the rollback
+release of GD-6, is **v0.4.0** (`f890e6fa`, the merge of pull request #133, published on 2026-12-15 at 09:11:41
+UTC). No v0.3.x release follows the email merge, so the staging host leaves v0.3.2 for v0.4.x, and
+v0.4.x refuses a console without email (CFG-21; staging's console is enabled). v0.4.1 is not yet
+tagged (2026-12-15). Its preconditions, each recorded in its evidence file before slot 1:
+
+1. **The release table.** The runner deploys only the releases of its pinned table
+   ([staging-deployment.md, The release table](staging-deployment.md#the-release-table)), which
+   ends at v0.3.2, and takes as N-1 only the entry right before the candidate. Once v0.4.1 is
+   tagged, one reviewed change adds two entries after v0.3.2, in this order, to `RELEASE_TABLE` of
+   `scripts/deploy-staging.sh`, to the comment above it and to the table of staging-deployment.md:
+   v0.4.0 at `f890e6faef2fa1ca288ef735437facb7d923c0c1` (the commit its annotated tag points to)
+   and v0.4.1 at the commit its annotated tag points to. The same change makes the runner's
+   environment build and `--upgrade` write the email settings of
+   [EMAIL_PLAN.md](../EMAIL_PLAN.md) E7 step 4 and staging's share (the runner writes no
+   `HOOKRELAY_EMAIL_*` key today, and v0.4.0's
+   [mandatory upgrade steps](../release-notes/v0.4.0.md) require them). The reply-to address is a
+   real mailbox: the runner takes it from its environment or the private store, like
+   `HR_ACME_EMAIL`, never from a literal in this repository. Then the maintainer
+   confirms both entries against the pushed tags: `git rev-parse 'v0.4.0^{commit}'` and
+   `git rev-parse 'v0.4.1^{commit}'` print the table's entries. Until that change is merged the
+   runner refuses both releases.
+2. v0.4.1's GitHub release is published with its digest assets, and the release run of its tag push
+   succeeded (staging-deployment.md, section 3).
+3. **Staging email first (P7 as amended).** Staging's transactional email is turned on and verified
+   under EMAIL_PLAN.md milestone E7, steps 1 to 10 (staging skips step 0, which is the beta's), and
+   the result is recorded in `docs/verification/email-staging.md` with its date and the release it
+   ran on. The order: E7 steps 1 to 3, then the upgrade of precondition 4, which is E7 step 4's
+   deploy, then E7 steps 5 to 10. A step of 1 to 10 that did not pass is a stop for game day 3.
+4. The staging host, deployed with v0.3.2, is upgraded with `scripts/deploy-staging.sh --upgrade`,
+   with every mandatory upgrade step of the [v0.4.0](../release-notes/v0.4.0.md) and
+   [v0.4.1](../release-notes/v0.4.1.md) release notes carried out (the runner change of
+   precondition 1 runs those the runner can; any other step, such as a Caddy restart, runs before
+   `--recheck 13`, and the evidence file records each step with its UTC time), and
+   `scripts/deploy-staging.sh --recheck 13` then prints `SECTION 13: ALL PASS`
+   ([Upgrading a deployed host](staging-deployment.md#upgrading-a-deployed-host)).
+5. The offline rehearsal of the stop path (GD-1, before slot 3) passes on the receiver with v0.4.1's
    checkout. It stays required for every run: GD-1 does not start without it.
+6. The maintainer's written authorisation of the delegated operator (P4 as amended, section 1) is
+   recorded in the evidence file before slot 1, and the maintainer's written authorisation of GD-4
+   (section 7, GD-4, authorisation record) before GD-4 step 0.
+
+Game day 2's candidate was **v0.3.2** (`071beb8c`, the merge of pull request #120, with the fixes of
+R9.2-D5, D7, D8 and D9), and its N-1 was **v0.3.1** (`63afdb1b`). Its record shows the release
+published (17:53 UTC), section 13 ALL PASS (21:28:34 UTC, recheck 21:29:23 UTC) and the stop-path
+rehearsal (21:30:53 to 21:31:05 UTC); it does not show the maintainer's confirmation of the release
+table's v0.3.2 entry against the pushed tag, and the maintainer did not operate the run.
 
 The environment was provisioned and verified on 2026-12-11
 ([staging-deployment.md, section 1](staging-deployment.md#1-readiness-record)). The maintainer's
@@ -70,14 +104,21 @@ restore-from-backup.md). Metric and alert names were checked against
 | Role | Who | Does |
 |---|---|---|
 | Conductor | the maintainer | holds the staging identities and the Azure access, starts and stops VMs, unlocks, edits the staging SOPS store (GD-6 master-key rotation, G-A3), announces every injection with its UTC time, decides stop and continue |
-| Operator (criterion 9) | the maintainer (decision P4) | executes the runbooks of GD-1, GD-2, GD-4 and GD-6 and G-A2 **verbatim** from `docs/runbooks/` at the release commit, and logs every ambiguity, missing step or step that had to be changed as a deviation; signs the deviation log, which R9.3 checks blind |
-| Scribe | the maintainer or a second person | keeps the UTC timeline, copies outputs into the evidence file, runs the hygiene grep |
+| Operator (criterion 9) | the delegated assistant that the maintainer authorises in writing for the run, or the maintainer (decision P4, amended 2026-12-15) | executes the runbooks of GD-1, GD-2, GD-4 and GD-6 and G-A2 **verbatim** from `docs/runbooks/` at the release commit, and logs every ambiguity, missing step or step that had to be changed as a deviation; attests the deviation log (operator attestation), which R9.3 checks blind |
+| Deviation-log signatory | the maintainer (P4, amended 2026-12-15) | signs the deviation log after the run, as P4 states |
+| Scribe | the maintainer, a second person or the delegated operator | keeps the UTC timeline, copies outputs into the evidence file, runs the hygiene grep |
 
-The runbooks were written by the remediation agents, not by the maintainer, so the maintainer is a
-non-author operator (P4), and is the conductor as well: one person holds both roles for the whole
-game day. The operator uses only the access the procedure needs: SSH to both hosts
-from the allowlisted address and the Azure CLI for VM power and metrics; no extra storage-firewall
-or Azure role is granted for the game day.
+The runbooks were written by the remediation agents, not by the maintainer. Up to game day 2 the
+maintainer was to be the non-author operator and the conductor in one person. **Amended by the
+maintainer on 2026-12-15 (P4):** from game day 3 on, a delegated assistant that the maintainer
+authorises in writing for the run counts as the non-author operator of criterion 9, and the
+maintainer signs the deviation log; the maintainer stays the conductor. The written authorisation
+names the run (game day number and dates), the operator, the candidate and N-1, and the date; the
+scribe records it in the evidence file before slot 1 (template, section 1). A run whose evidence file
+does not record it before slot 1 has no non-author operator under P4. The operator uses only the
+access the procedure needs: SSH to both hosts from the allowlisted address and the Azure CLI for VM
+power and metrics; no extra storage-firewall or Azure role is granted for the game day. The amended
+P4 changes who operates and who signs; the conductor's row of the table is unchanged.
 
 Rules:
 
@@ -92,30 +133,38 @@ Rules:
 - **No weakening.** Never publish 9090 or a monitoring port, never add a trust store or private CA,
   never relax the host policy or the SSRF rules to make a step pass.
 - **Criteria as the plan states them.** The decisions of section 2 fix how criteria 1, 2, 3 and 7
-  are measured; they change no bound. Every other criterion is judged as written in the plan's
-  section H.
+  are measured, and P4 who counts as criterion 9's non-author; they change no bound except the
+  maintainer's amendments of criteria 3 and 9 of 2026-12-15 (the plan's Step R9.2, section O). C3
+  names the one 500 that the API's contract itself prescribes, a `COMMIT` whose outcome is unknown,
+  and how the logs prove it; every other 500 still fails criterion 3. Every other criterion is
+  judged as written in the plan's section H, with the plan's dated amendments of 2026-12-15 (Step
+  R9.2, section O).
 - **Every number has its command.** Where a value cannot be measured, write "not measured" and say
   why.
 
 ## 2. Pre-registered decisions
 
 Decided by the maintainer on 2026-12-12, before any measurement; the evidence file repeats them
-with this date.
+with this date. **Amended by the maintainer on 2026-12-15** (P4, P7, the new C3, and GD-4's written
+authorisation in section 7), before game day 3 and before any of its measurements; the amendments
+apply from game day 3 on, the evidence file repeats them with that date, and the records of
+2026-12-13 and 2026-12-14 keep their verdicts.
 
 | ID | Decision | What the procedure does |
 |---|---|---|
 | P1 | Monitoring: Prometheus, Alertmanager and Grafana become always-on services of `deploy/compose.prod.yml` in every environment (no overlay), instrumented by Micrometer's `/actuator/prometheus`; no service publishes a port; Grafana everywhere, reached through an SSH tunnel; alerts by e-mail over SMTP in beta and production, to a private receiver on staging, selected per environment in the environment file. Implemented by pull request #95 (ADR-040), merged on 2026-12-12: on network `obs` Prometheus `172.33.0.10` (also `edge` `.50` and `data` `.50`), Alertmanager `172.33.0.20`, Grafana `172.33.0.30`; staging sets `HOOKRELAY_ALERT_RECEIVER=private` (`compose.alert-private.yml`: receivers `page`, `ticket` and `heartbeat` without integrations; `deploy.sh` refuses `email`, a ping URL and any rule in `alert_heartbeat_targets` on staging) | section 3 opens the tunnel (not yet exercised on a host; the in-container helpers `prom` and `am` are the fallback) and polls both APIs; TTD and TTA come from Prometheus's `activeAt` and Alertmanager's `startsAt`, `updatedAt` and receiver name (C2); the always-firing `HookRelayAlertingHeartbeat` is the positive routing check. No node exporter runs, so `HookRelayHostLocked`, `HookRelayHostStateMissing` and `HookRelayHostSecretStorageUnsafe` stay `promtool`-only (section 9) |
 | P2 | Criterion 3 is judged at the **backend listener**. Caddy's body-less `503` once readiness fails (about 5 s into the database outage; `health_uri /actuator/health/readiness` of [`hookrelay-site.caddy`](../../deploy/caddy/hookrelay-site.caddy)) is filed as an R8.3 defect (section 10, R9.2-D2) | GD-2 samples both paths; the edge samples are defect evidence |
 | P3 | Stay on `Standard_B2s_v2` (no resize); criterion 1's formula is fixed in advance (section 12); GD-1a is a diagnostic only; the exercises pause when CPU credits fall below 30 | section 4 (drain), section 5 (credit stop), section 12 (formula and caveats) |
-| P4 | The maintainer is the non-author operator (section 1) | the deviation log is signed by the maintainer and checked blind in R9.3 |
+| P4 | **Amended by the maintainer on 2026-12-15, from game day 3 on:** the non-author operator of criterion 9 is the delegated assistant that the maintainer authorises in writing for the run, or the maintainer (section 1). The operator wrote and edited none of the runbooks it executes, before or during the run: a deviation's fix is written by someone else in a reviewed pull request and then re-run by the operator. The operator attests the deviation log. **The maintainer signs the deviation log** after the run, with name and UTC date; the signature states that the maintainer authorised this operator for this run before slot 1, has read every row of the log, agrees with the blocking or non-blocking classification of each row, and knows of no ambiguity, missing step or changed step of the runbooks executed that the log omits. A log without the signature does not meet criterion 9. (Wording of 2026-12-12: "The maintainer is the non-author operator"; game day 2's delegated operation did not meet it, and its record keeps that.) | the authorisation is recorded before slot 1 (template, section 1); the operator's attestation and the maintainer's signature close the deviation log (template, section 7), which R9.3 checks blind |
 | P5 | The 3-hour broker drill of [capacity/README.md](../capacity/README.md#5-approved-targets) runs as a separate session after the game day, recorded as a capacity follow-up | section 13; not part of the game-day criteria |
 | P6 | Live two-JVM dispatcher evidence (ADR-017's R3.5 addendum, ruling X-12) is recorded as **not executed**, citing `TwoInstanceClaimExclusivityIntegrationTest` and `CompletionTriggeredDispatchIntegrationTest` (two in-process engines on one PostgreSQL), and carried to R9.3 | the evidence file's not-executed list |
-| P7 | The two synthetic test users are created with kcadm and `emailVerified=true`, with the evidence the keycloak-operations runbook requires, and deleted at cleanup; SMTP stays off. Keycloak SMTP stays **off** on staging for the game day; the Keycloak SMTP change (v0.4.0) makes `deploy.sh` accept `KEYCLOAK_SMTP_ENABLED=true` on the beta and the staging host only and refuse it in production, and staging's bounded SMTP verification window (evidence item E7 and the keycloak-operations runbook) runs only after the game day. **Extended by the maintainer on 2026-12-13:** Keycloak SMTP stays disabled for the initial deployment and all of R9.2, although the staging store holds `keycloak-smtp-password` (a Resend key restricted to `notify.staging.hook-relay.dev`), so E7 comes only after R9.2 | [staging-deployment.md, section 15](staging-deployment.md#15-keycloak-realm-and-clients); section 11 |
+| P7 | The two synthetic test users are created with kcadm and `emailVerified=true`, with the evidence the keycloak-operations runbook requires, and deleted at cleanup; SMTP stays off. Keycloak SMTP stays **off** on staging for the game day; the Keycloak SMTP change (v0.4.0) makes `deploy.sh` accept `KEYCLOAK_SMTP_ENABLED=true` on the beta and the staging host only and refuse it in production, and staging's bounded SMTP verification window (evidence item E7 and the keycloak-operations runbook) runs only after the game day. **Extended by the maintainer on 2026-12-13:** Keycloak SMTP stays disabled for the initial deployment and all of R9.2, although the staging store holds `keycloak-smtp-password` (a Resend key restricted to `notify.staging.hook-relay.dev`), so E7 comes only after R9.2. **Amended by the maintainer on 2026-12-15, for game day 3:** its candidate v0.4.1 refuses a console without email (CFG-21), so staging's transactional email from the backend is turned on and verified under [EMAIL_PLAN.md](../EMAIL_PLAN.md) milestone E7, steps 1 to 10, **before** game day 3 (status, precondition 3), not after R9.2. Those steps do not enable Keycloak SMTP: it stays off for game day 3, its bounded SMTP verification window (the keycloak-operations runbook) still comes only after R9.2, and the test users are still created with kcadm and `emailVerified=true`. With email on, the security notices that game-day actions cause (EMAIL_PLAN.md section 8) go to the test users' addresses on the operator's own mailbox and use staging's share; the evidence file records the email alerts that fire | [staging-deployment.md, section 15](staging-deployment.md#15-keycloak-realm-and-clients); section 11 |
 | P8 | G-A3 expects a re-sign-in: the dashboard's in-memory sessions are deliberate (ADR-037). G-A3 passes on "re-sign-in without a password prompt, a clean redirect, the Keycloak session intact"; phase-a-identity.md carries the dated amendment | section 8 |
 | P9 | A reviewed, scripted real restore, `scripts/backup/restore-host.sh` (a sibling of `restore-drill.sh` that restores into a fresh volume behind host and confirmation guards; `restore-from-backup.md` calls it), owned by R8.5/R8.6, added before the release candidate. **Merged on 2026-12-12** (pull request #97, with `scripts/backup/restore-point.sh`) | GD-4 uses both by name through the runbook; this document gives no hand-built restore commands |
 | P10 | The plan's hygiene grep matches its own command line once quoted in the evidence file | section 10 quotes an equivalent pattern that cannot match itself |
 | C1 | Criterion 1, "drained": the outbox backlog (`sum(hookrelay_outbox_backlog)`) returns to the baseline's steady-state level, its **p95 over the 30-minute baseline**, within the bound `1.5 * P` after the broker's start, and stays at or below it for 2 minutes. The ledger check still requires every event to be delivered | `gd-prom.py steady` and `drain` (section 3) |
 | C2 | Criterion 2, TTA: from the first Prometheus evaluation at which the rule's **condition** is true to the first at which the alert is `firing`, compared with the rule's `for` plus two scrape intervals (30 s). Injection to condition-true is recorded separately as TTD | Prometheus's `activeAt` (the first evaluation with the condition true) and Alertmanager's `startsAt` (the evaluation at which the alert fired), `updatedAt` and receiver, from `alerts.log` (section 3); `gd-prom.py tta` cross-checks them |
+| C3 | **Added by the maintainer on 2026-12-15, from game day 3 on.** Criterion 3: a `500` answered during GD-2 meets the contract, and counts as a conforming sample of the 100 % and not as a "status 500" of the criterion, only when it is a `500 application/problem+json` without `BODY-LEAK` (where the sample records them: the probe and the edge sampler) and the backend's own log shows that the request's session had ended before its `COMMIT` reply arrived (the `COMMIT` was in flight when the database stopped). That is the one case that `components.responses.ServiceUnavailable` of `docs/openapi.yaml` answers with `500`, because the outcome is unknown (pull request #136, `common/DatabaseUnavailability.java`: a session ended before `COMMIT` is the database `503`; `DatabaseShutdownIntegrationTest` pins the `COMMIT` case at `500`). The evidence is a **COMMIT case**: one `requestId` (set by `RequestIdFilter` on every line a request logs, and returned as `X-Request-Id`) whose backend lines in the GD-2 window (T0 to T1 plus 60 s) contain, in this order, (a) the WARN of logger `com.zaxxer.hikari.pool.ProxyConnection` `... marked as broken because of SQLSTATE(<state>), ...` with `<state>` one of `57P01`, `57P02`, `57P03` (`SERVER_SHUTDOWN_STATES`) or `08000`, `08001`, `08003`, `08004`, `08006` (`CONNECTION_LOST_STATES`); (b) the ERROR of logger `org.springframework.jdbc.support.JdbcTransactionManager` `Commit exception overridden by rollback exception` with `error.type` `org.springframework.dao.DataAccessResourceFailureException` and an `error.message` that begins with `JDBC commit;`; and (c) the ERROR of logger `com.hookrelay.api.ApiExceptionHandler` `Unexpected exception while handling a request` with `error.type` `org.springframework.transaction.TransactionSystemException`. **Matching**, by `requestId` first: a probe `500` by its `X-Request-Id` (the backend probe records it for every response that is not `503`). Then every other `500` of the window, the generators' (their request records) and the edge sampler's, by time: the COMMIT case's line (c) falls within the request's span (generator: `startedAt` to `startedAt + durationMs`; edge sample: `at` to `at` plus 5 s), widened by the two hosts' recorded clock offsets and 1 ms of rounding. Each COMMIT case matches at most one `500`. **Criterion 3 fails** on any `500` left unmatched, and on any `OTHER-500` of the helper, whether or not a sample recorded its response: an `Unexpected exception while handling a request` line that is not line (c) of a COMMIT case, or an ERROR line of a logger under `org.apache.catalina` (Tomcat's own `500` for an exception that left the filters, which carries no `requestId`; any such line in the window counts, even one that no request explains, so the rule fails closed). A COMMIT case that no sample matched is recorded and fails nothing. Every other ERROR line of the window is recorded and explained; one that no known cause explains is a defect (section 10). A COMMIT-case `500` is not counted as accepted: its event may or may not exist | GD-2: the probe prints `X-Request-Id` for every response that is not `503`; after T1 plus 60 s, `gd2_commit_cases` classifies the backend log of the window (counts, logger names, `error.type` and `requestId`s; a message only for the known loggers); the evidence file lists every `500` with its matched COMMIT case, the three lines' times and the SQLSTATE (template, section 3) |
 | C7 | Criterion 7: at `T_b`, a named PostgreSQL restore point (`pg_create_restore_point`) and the table counts are taken in one transaction; the restore goes to exactly that restore point, so the counts must be **equal** (no range). "Checksum verified" means `pgbackrest verify` succeeds and the SHA-256 of the backup's manifest is recorded | GD-4: `restore-point.sh` takes the point and the count snapshot in one transaction; `restore-host.sh --target-name --expected` restores to exactly it, and its report gives `comparison` `exact` with no problem (counts equal), `repository_verified` `true` (`pgbackrest verify`) and `backup_manifest_sha256` with `backup_label` |
 
 **Named restore point: support check.** PostgreSQL recovers to a named restore point with
@@ -141,12 +190,14 @@ order.
 **Host (root):** the helpers of staging-deployment.md section 2 (they create `/run/hookrelay/gameday`
 in tmpfs), then the backend sampler in its own SSH session. One `docker exec` per sample reads
 readiness, liveness and the metrics; the container ID is cached and looked up again only after a
-failed exec (a recreate):
+failed exec (a recreate). The `echo` after each body puts the next `== path` marker on a line of its
+own, since the actuator's health bodies end without a line feed (R9.2-GD2-SAMPLER, pinned by
+`scripts/test_game_day_sampler.py`):
 
 ```bash
 B=$(compose ps -q backend)
 snap() {
-  docker exec "$B" bash -c 'for p in "$@"; do exec 3<>/dev/tcp/127.0.0.1/9090 || exit 1; printf "GET %s HTTP/1.0\r\n\r\n" "$p" >&3; echo "== $p"; cat <&3; exec 3<&-; done' \
+  docker exec "$B" bash -c 'for p in "$@"; do exec 3<>/dev/tcp/127.0.0.1/9090 || exit 1; printf "GET %s HTTP/1.0\r\n\r\n" "$p" >&3; echo "== $p"; cat <&3; echo; exec 3<&-; done' \
     snap /actuator/health/readiness /actuator/health/liveness /actuator/prometheus
 }
 re='^(hookrelay_outbox_backlog|hookrelay_outbox_oldest_unpublished_age_seconds|hookrelay_broker_connected|hookrelay_fanout_paused|hookrelay_delivery_due_oldest_age_seconds|hookrelay_delivery_in_progress|hookrelay_delivery_leases_recovered_total|hookrelay_delivery_dead_lettered|hikaricp_connections_pending|hikaricp_connections_timeout_total|hookrelay_console_requests_total|hookrelay_console_jwks_fetch_failures_total|hookrelay_console_jwks_unknown_kid_wait_expiries_total|tomcat_threads_busy_threads)'
@@ -156,6 +207,17 @@ while sleep 5; do
   printf '%s\n' "$out" | awk -v ts="$ts" -v re="$re" '/^== /{p = $2; next} p ~ /readiness/ && /^HTTP/ {r = $2} p ~ /liveness/ && /^HTTP/ {l = $2} p ~ /prometheus/ && $0 ~ re {m = m " " $0} END {print ts, "readiness=" (r ? r : "none"), "liveness=" (l ? l : "none") m}'
 done | tee -a "$GD_DIR/sampler.log"
 ```
+
+At the start of every session, check the first sampler line against a manual read in another root
+shell (the re-run of R9.2-GD2-SAMPLER, section 10): the two status lines of
+
+```bash
+mgmt /actuator/health/readiness | head -n 1; mgmt /actuator/health/liveness | head -n 1
+```
+
+and the sampler line's `readiness=` and `liveness=` must show the same codes. A different code, or
+`none` while `mgmt` answers, is a stop: record it as a deviation and sample with `mgmt` until the
+sampler is fixed.
 
 A second host session samples Docker and memory every 30 s (G-A4 and the stop conditions); paste
 `oom` into every root shell that checks a stop condition:
@@ -572,7 +634,7 @@ deviation (template, section 7).
 | 4 | GD-2 | 25 min |
 | 5 | GD-3 | 25 min + drain (up to 50 min) |
 | 6 | S-A1, S-A2, S-A3, S-A4, S-A5 | 90 min |
-| 7 | GD-4 with G-A1 | 75 min |
+| 7 | GD-4 with G-A1 (the maintainer's written authorisation recorded first: GD-4, G4-5) | 75 min |
 | 8 | GD-6 runbooks (stuck leases, DLQ growth after 30 quiet minutes, master-key rotation, rollback and roll-forward; G-A2 if not done at provisioning, G-A3) | 150 min |
 | 9 | GD-7, then the GD-5 synthetic triggers | 60 min |
 | 10 | G-A4 summary, evidence, cleanup | 30 min |
@@ -840,7 +902,8 @@ const worker = async (w) => {
         body: JSON.stringify({ eventType: "gd.load", data: { gd2probe: w * 100000 + i } }) });
       const body = await r.text();   // never an exception class name, Java source or stack frame in it
       sample = [r.status, (r.headers.get("content-type") || "-").split(";")[0], r.headers.get("retry-after") ? "retry-after" : "no-retry-after",
-        /Exception|\.java|at com\./.test(body) ? "BODY-LEAK" : "body-clean"].join(" ");
+        /Exception|\.java|at com\./.test(body) ? "BODY-LEAK" : "body-clean",
+        r.status === 503 ? "" : "rid=" + (r.headers.get("x-request-id") || "-")].join(" ").trimEnd();   // C3
     } catch (e) { sample = "error " + ((e.cause && e.cause.code) || e.name); }
     console.log(at, "w" + w, sample);
   }
@@ -872,13 +935,18 @@ awk '{print $3, $4, $5, $6}' "$GDR/gd2-edge-contract.log" | sort | uniq -c
 A request to the backend waits up to the pool's 2-second connection timeout before its `503`, so
 each worker yields about one sample per 2 seconds: about 500 samples per path in the 5 minutes,
 well above 100. Criterion 3 (P2): at the backend listener, **every** sample `503
-application/problem+json retry-after body-clean`, no `500`. A sample with no response at all
+application/problem+json retry-after body-clean`, no `500` other than a COMMIT case of C3, which
+counts as a conforming sample (a `500` sample ends with its `rid=<X-Request-Id>`, which C3 matches
+against the backend log; the generators' and the edge sampler's `500`s are matched by time, as C3
+says). A sample with no response at all
 (`error <code>`, a refused connection or the 5-second timeout) is a sample that did not meet the
 contract: it counts against the 100 %, wherever it falls in the window, and is recorded with its
 timestamp, never dropped. `BODY-LEAK` (the body contains `Exception`, `.java` or `at com.`: an
 exception class name, a source file or a stack frame) fails the criterion's "never an exception
 class name" in any sample. The edge distribution is defect evidence for R9.2-D2
-(expected: about 5 s of the backend's problem responses, then Caddy's `503 - no-retry-after`).
+(expected on a candidate without its fix: about 5 s of the backend's problem responses, then Caddy's
+`503 - no-retry-after`; with the fix that decision 181 of 2026-12-15 orders, Caddy's own `503` is
+`503 application/problem+json retry-after` as well).
 During the outage also:
 
 ```bash
@@ -887,7 +955,12 @@ compose exec -T rabbitmq rabbitmqctl list_queues name messages
 compose logs --since 10m backend | grep -c '"log":{"level":"ERROR"'
 ```
 
-Expected `0`; the DLQ depth unchanged; sampler: `readiness=503` within one 5-second sample of T0,
+Expected: `RestartCount` `0`; the DLQ depth unchanged; the ERROR count is recorded and explained
+by `gd2_commit_cases` after T1 (below): from v0.4.1 on, a statement that fails on a terminated
+session inside a transaction, whose rollback then fails too, logs Spring's ERROR `Application
+exception overridden by rollback exception` and is answered with the database `503` (its request
+also logs the WARN `Database unavailable while handling a request` or `... during request
+admission`), and a COMMIT case logs two ERROR lines; sampler: `readiness=503` within one 5-second sample of T0,
 `liveness=200`, `hikaricp_connections_pending` above 0 and `hikaricp_connections_timeout_total`
 growing. `hookrelay_fanout_paused` is recorded as observed (the consumer pauses only when a message
 arrives while the database is down; not required). Alerts: `HookRelayDbPoolTimeouts` (no `for`),
@@ -905,8 +978,81 @@ compose exec -T rabbitmq rabbitmqctl list_queues name messages
 ```
 
 Expected `0` stale rows; the recovered attempts counted (they are re-sent: duplicates in the
-ledger); the Flyway line equal to the one before T0; the DLQ depth unchanged. Once the generators
-ended:
+ledger); the Flyway line equal to the one before T0; the DLQ depth unchanged.
+
+**COMMIT cases (C3).** In the same shell (it has `T0` and `T1_EPOCH`), the backend log of the
+window T0 to T1 plus 60 s is classified; the helper prints the ERROR lines by logger, message (first
+80 characters) and `error.type`, then one line per COMMIT case (`requestId`, SQLSTATE and the times of
+lines (a), (b) and (c)) and one `OTHER-500` line per `Unexpected exception while handling a request`
+that is not a COMMIT case. It never prints an `error.message` or a stack trace:
+
+```bash
+gd2_commit_cases() {  # gd2_commit_cases <backend log of the window>
+  python3 - "$1" <<'PY'
+import collections, json, re, sys
+STATES = {"57P01", "57P02", "57P03", "08000", "08001", "08003", "08004", "08006"}
+BROKEN = re.compile(r"marked as broken because of SQLSTATE\(([0-9A-Z]{5})\)")
+KNOWN = {"org.springframework.transaction.interceptor.TransactionInterceptor", "org.springframework.transaction.support.TransactionTemplate",
+         "org.springframework.jdbc.support.JdbcTransactionManager", "com.hookrelay.api.ApiExceptionHandler"}
+errors, steps, unavailable, tomcat = collections.Counter(), collections.defaultdict(list), set(), []
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try: r = json.loads(line)
+    except ValueError: continue
+    if not isinstance(r, dict): continue
+    log, error, rid = r.get("log") or {}, r.get("error") or {}, r.get("requestId")
+    logger, message, kind = str(log.get("logger")), str(r.get("message", "")), error.get("type")
+    if log.get("level") == "ERROR":
+        errors[(logger, message[:80] if logger in KNOWN else "-", kind)] += 1
+        if logger.startswith("org.apache.catalina"): tomcat.append(r.get("@timestamp"))
+    if not rid: continue
+    broken = BROKEN.search(message)
+    if message.startswith("Database unavailable "): unavailable.add(rid)
+    elif logger == "com.zaxxer.hikari.pool.ProxyConnection" and broken and broken.group(1) in STATES:
+        steps[rid].append(("a", r.get("@timestamp"), broken.group(1)))
+    elif (logger == "org.springframework.jdbc.support.JdbcTransactionManager" and message == "Commit exception overridden by rollback exception"
+          and kind == "org.springframework.dao.DataAccessResourceFailureException" and str(error.get("message", "")).startswith("JDBC commit;")):
+        steps[rid].append(("b", r.get("@timestamp"), ""))
+    elif logger == "com.hookrelay.api.ApiExceptionHandler" and message == "Unexpected exception while handling a request":
+        steps[rid].append(("c" if kind == "org.springframework.transaction.TransactionSystemException" else "c:" + str(kind), r.get("@timestamp"), ""))
+for (logger, message, kind), n in sorted(errors.items(), key=str): print("ERROR", n, logger, "|", message, "|", kind)
+cases = other = 0
+for rid, found in steps.items():
+    if not any(k.startswith("c") for k, _, _ in found): continue
+    kinds = [k for k, _, _ in found]
+    if kinds[-3:] == ["a", "b", "c"]:
+        cases += 1; print("commit-case", rid, "sqlstate", found[-3][2], "a", found[-3][1], "b", found[-2][1], "c", found[-1][1])
+    else:
+        other += 1; print("OTHER-500", rid, kinds, found[-1][1])
+for at in tomcat: other += 1; print("OTHER-500 tomcat", at)
+print("commit cases", cases, "| other 500s", other, "| requests answered 503 (logged unavailability)", len(unavailable))
+PY
+}
+compose logs --no-log-prefix --since "$T0" --until "$(date -u -d "@$(( T1_EPOCH + 60 ))" +%Y-%m-%dT%H:%M:%SZ)" backend > "$GD_DIR/gd2-backend.log"
+gd2_commit_cases "$GD_DIR/gd2-backend.log"
+grep ' 500 ' "$GD_DIR/gd2-backend-contract.log"
+```
+
+On the receiver, once the generators ended, the generators' and the edge sampler's `500`s
+(`dispositions` lists only the first 50 records that are not `202`, and GD-2 has thousands of
+`503`s):
+
+```bash
+for f in "$GDR/gen-gd2-a.requests.jsonl" "$GDR/gen-gd2-b.requests.jsonl"; do
+  python3 -c 'import json, sys
+for line in open(sys.argv[1], encoding="utf-8"):
+    try: r = json.loads(line)
+    except ValueError: continue
+    if isinstance(r, dict) and r.get("status") == 500: print(sys.argv[1].rsplit("/", 1)[-1], r["seq"], r["startedAt"], r["durationMs"])' "$f"
+done
+grep -E '^[^ ]+ w[0-9]+ 500 ' "$GDR/gd2-edge-contract.log"
+```
+
+Record every line the helper prints, the probe's `500` samples (the `grep` on the host) and the
+receiver's `500`s, and match them as C3 says, by `requestId` first. Expected: `OTHER-500` never, and
+every `500` matched; anything else fails criterion 3. The raw log stays on the host with the other
+raw outputs (section 10).
+
+Once the generators ended:
 
 ```bash
 wait_terminal "<T0 minus 2 minutes>" 900
@@ -917,7 +1063,7 @@ Ledger analysis of the window: every event answered `202` is delivered at least 
 
 **Runbook.** [database-outage.md](../runbooks/database-outage.md) by the operator from its Trigger.
 
-**Stop conditions.** Any `500` at the backend listener, any backend restart (FAIL of criterion 3).
+**Stop conditions.** Any backend restart (FAIL of criterion 3). A `500` at the backend listener does not stop the exercise: C3 classifies it after T1, and one that is not a COMMIT case is a FAIL of criterion 3.
 
 ### GD-3 Backlog recovery and tenant isolation (25 minutes) — runbooks delivery-retry-storm, delivery-dlq-growth if triggered
 
@@ -1033,6 +1179,21 @@ there (no `HOOKRELAY_COMPOSE` override).
 - G4-4, the previous volume: **Changed (maintainer, 2026-12-12)**: it is removed right after the
   restore passes (report `PASS`, counts equal, readiness `200` and the verify steps passed), in
   step 10, not at the game day's cleanup. From then on the rollback copy is gone.
+- G4-5, the written authorisation: **Added (maintainer, 2026-12-15), from game day 3 on.** GD-4
+  runs exactly as this section and restore-from-backup.md state, on `hr-staging` only: the
+  persistent staging database is replaced by the restore, and once the restore has passed its
+  checks the pre-restore volume is removed (step 10, G4-4). Game day 2's operator did not run GD-4
+  without a disposable target; this decision settles that it runs on staging as written, with no
+  disposable target. See the authorisation record below.
+
+**Authorisation record (G4-5), before step 0 of every GD-4 run.** The maintainer's written
+authorisation is quoted in the evidence file (template, section 4) with its UTC time and author,
+before the operator starts step 0. It names the game day and the GD-4 run, the host `hr-staging`,
+the candidate, and states that GD-4 replaces the persistent staging database with the restore and
+removes the pre-restore volume in step 10 after its checks, exactly as this procedure and
+restore-from-backup.md state. Without it, GD-4 does not start and criterion 7 is not measured. The
+authorisation changes no step: no hand-built restore, no guard skipped, no step 10 before its
+conditions hold, and a re-run needs its own record.
 
 0. **Guard, before anything else.** In the host's root shell (the `if` never exits the shell):
 
@@ -1553,9 +1714,9 @@ the unlocks the runbook names from the workstation with the staging host identit
 every host step. `SIGNING_KEY_VERSION` becomes `v2`. Verification: a new delivery to `b1` (unchanged
 endpoint secret) verifies at the receiver (`gd-ledger.py` `invalid_signatures` 0 for the window after
 the rotation); both `SIGNING_*_ON_STARTUP` flags back to `false`. The escrow of the retired key
-follows the runbook (the escrow store is the maintainer's). Conductor and operator are the same
-person here, the maintainer (P4); the deviation log still separates what the runbook said from
-what had to be done. Neither this rotation nor G-A3's changes a monitoring secret: for those,
+follows the runbook (the escrow store is the maintainer's). The conductor (the maintainer) makes
+the store edits and the operator (P4, amended 2026-12-15) runs every host step; the deviation log
+separates what the runbook said from what had to be done. Neither this rotation nor G-A3's changes a monitoring secret: for those,
 [deploy/README.md, Monitoring](../../deploy/README.md#monitoring-adr-040) ("Operations") applies,
 where `deploy.sh` recreates Alertmanager when its mounted secret files differ from the rendered
 ones (email mode; staging's private Alertmanager mounts none), and a Grafana password rotation is
@@ -1612,7 +1773,8 @@ initialise a fresh, empty cluster.
 **G-A2** (if not done at provisioning) and **G-A3**: section 8.
 
 Criterion 9: the nine runbooks completed by the operator with 0 blocking deviations after fixes;
-the operator signs the deviation log (name and date in the evidence file).
+the operator attests the deviation log and the maintainer signs it (P4, amended 2026-12-15; name and
+UTC date in the evidence file).
 
 ### GD-7 Graceful restart and egress policy
 
@@ -1833,18 +1995,21 @@ game day; that is possible only for the rules with a live trigger above: record 
   the operator had to do or ask, blocking or not, owner step (R8.6 for runbook text, R8.4 for the
   secrets runbooks, A.1 for the Keycloak runbooks, R8.4b for host-unlock) and the pull request that
   fixes it. Blocking means the operator could not complete the runbook without help. Each fixed
-  deviation is re-run (a new timeline entry). The operator signs the log. Deviations of this
+  deviation is re-run (a new timeline entry). The operator attests the log, and the maintainer signs
+  it as P4 (amended 2026-12-15) states (before the amendment the operator signed it). Deviations of this
   procedure from the plan itself (the tenants created in the dashboard instead of by SQL, the order
   of section 6) are recorded in the same log, marked "plan".
-- **Defects.** One row per defect: ID `R9.2-D<n>`, what was observed, the command and output,
-  severity, owner step ID, blocking or not, the fixing pull request, the re-run entry. Found while
-  preparing the day, before any run:
+- **Defects.** One row per defect: ID `R9.2-D<n>` (or the ID a game-day record gave it), what was
+  observed, the command and output, severity, owner step ID, blocking or not, the fixing pull
+  request, the re-run entry. Found while preparing the day, before any run, and carried from an
+  earlier game day:
 
   | ID | Defect | Owner | Blocking | State |
   |---|---|---|---|---|
   | R9.2-D1 | The signature check of a deployment cannot be required on the host: `unlock.sh` starts `deploy.sh` through `systemd-run` with only `HOOKRELAY_ENV_FILE` set (`--setenv`), so `HOOKRELAY_REQUIRE_SIGNATURE=true` never reaches it, and the host has no pinned, checksum-verified cosign. The staging deployment verifies signatures on the workstation instead (staging-deployment.md section 6) | R8.2 / R8.4b | not for R9.2; must be fixed before paid production (release-process.md: `cosign verify` at deploy time) | open |
-  | R9.2-D2 | Caddy answers a body-less `503` without `Retry-After` once the backend's readiness fails, instead of the API's problem response (P2); GD-2's edge samples are its evidence | R8.3 | no (criterion 3 is judged at the backend listener) | open |
+  | R9.2-D2 | Caddy answers a body-less `503` without `Retry-After` once the backend's readiness fails, instead of the API's problem response (P2); GD-2's edge samples are its evidence | R8.3 | no (criterion 3 is judged at the backend listener) | open; fix decided by the maintainer on 2026-12-15 (decision 181): a follow-up pull request makes the `503` that Caddy generates itself carry the API's database problem body and `Retry-After`; P2 is unchanged |
   | R9.2-D3 | `restore-from-backup.md` gives no restore command and no repository script restores into a persisted volume or to a named restore point (P9, C7) | R8.5 / R8.6 | yes for GD-4 | fixed: pull request #97, merged 2026-12-12 (`restore-host.sh`, `restore-point.sh`, the runbook); GD-4 is its first run on a host |
+  | R9.2-GD2-SAMPLER | Found on game day 2 (2026-12-14, deviation R9.2-V-GD2-SAMPLER): the backend sampler of section 3 printed the next `== path` marker on the line of a health body without a line feed, so its parser reported the last response's status as `readiness=`, `liveness=none` and no metrics | R9.2 | no (game day 2 kept its independent observation) | fixed by the pull request that adds `scripts/test_game_day_sampler.py` (an `echo` after each body); re-run: the manual check after the sampler (section 3) at the start of game day 3 |
 
 ## 11. Cleanup
 
