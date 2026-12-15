@@ -653,3 +653,9 @@ test('givenReplayOfAnEndpointWithDeliveriesOfSeveralEvents_whenUnnamed_thenTheRe
     replays: [{ endpoint: 'A', at: 100, idempotencyKey: 'r1', reason: 'fixed' }] };
   assert.throws(() => simulate({ seed: 1, scenario }), /deliveries of several events.*one delivery/);
 });
+
+test('givenBooleansAndNull_whenCanonicalised_thenKeptAsLiterals', () => {
+  // Regression: the exponent refusal looked for an "e" in every literal, so true and false were refused.
+  assert.equal(canonicalJson('{"b":false,"a":[true,null]}'), '{"a":[true,null],"b":false}');
+  assert.doesNotThrow(() => simulate({ seed: 1, scenario: { endpoints: [], submissions: [{ at: 0, eventType: 'order.created', data: '{"paid":true,"void":false}' }] } }));
+});

@@ -272,6 +272,8 @@ export function canonicalJson(text: string, rules: Policy = defaultPolicy): stri
     const literal = literalPattern.exec(text);
     if (literal === null) return fail();
     index += literal[0].length;
+    // true, false and null are kept as they are (their letters are no exponent).
+    if (!/^[-\d]/.test(literal[0])) return literal[0];
     if (literal[0].replace(/\D/g, '').length > digitLimit) {
       refuse('number-digits', `a number over ${digitLimit} digits in event data is not simulated (the backend answers 400)`);
     }
