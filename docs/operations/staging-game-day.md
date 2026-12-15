@@ -190,12 +190,14 @@ order.
 **Host (root):** the helpers of staging-deployment.md section 2 (they create `/run/hookrelay/gameday`
 in tmpfs), then the backend sampler in its own SSH session. One `docker exec` per sample reads
 readiness, liveness and the metrics; the container ID is cached and looked up again only after a
-failed exec (a recreate):
+failed exec (a recreate). The `echo` after each body puts the next `== path` marker on a line of its
+own, since the actuator's health bodies end without a line feed (R9.2-GD2-SAMPLER, pinned by
+`scripts/test_game_day_sampler.py`):
 
 ```bash
 B=$(compose ps -q backend)
 snap() {
-  docker exec "$B" bash -c 'for p in "$@"; do exec 3<>/dev/tcp/127.0.0.1/9090 || exit 1; printf "GET %s HTTP/1.0\r\n\r\n" "$p" >&3; echo "== $p"; cat <&3; exec 3<&-; done' \
+  docker exec "$B" bash -c 'for p in "$@"; do exec 3<>/dev/tcp/127.0.0.1/9090 || exit 1; printf "GET %s HTTP/1.0\r\n\r\n" "$p" >&3; echo "== $p"; cat <&3; echo; exec 3<&-; done' \
     snap /actuator/health/readiness /actuator/health/liveness /actuator/prometheus
 }
 re='^(hookrelay_outbox_backlog|hookrelay_outbox_oldest_unpublished_age_seconds|hookrelay_broker_connected|hookrelay_fanout_paused|hookrelay_delivery_due_oldest_age_seconds|hookrelay_delivery_in_progress|hookrelay_delivery_leases_recovered_total|hookrelay_delivery_dead_lettered|hikaricp_connections_pending|hikaricp_connections_timeout_total|hookrelay_console_requests_total|hookrelay_console_jwks_fetch_failures_total|hookrelay_console_jwks_unknown_kid_wait_expiries_total|tomcat_threads_busy_threads)'
@@ -205,6 +207,17 @@ while sleep 5; do
   printf '%s\n' "$out" | awk -v ts="$ts" -v re="$re" '/^== /{p = $2; next} p ~ /readiness/ && /^HTTP/ {r = $2} p ~ /liveness/ && /^HTTP/ {l = $2} p ~ /prometheus/ && $0 ~ re {m = m " " $0} END {print ts, "readiness=" (r ? r : "none"), "liveness=" (l ? l : "none") m}'
 done | tee -a "$GD_DIR/sampler.log"
 ```
+
+At the start of every session, check the first sampler line against a manual read in another root
+shell (the re-run of R9.2-GD2-SAMPLER, section 10): the two status lines of
+
+```bash
+mgmt /actuator/health/readiness | head -n 1; mgmt /actuator/health/liveness | head -n 1
+```
+
+and the sampler line's `readiness=` and `liveness=` must show the same codes. A different code, or
+`none` while `mgmt` answers, is a stop: record it as a deviation and sample with `mgmt` until the
+sampler is fixed.
 
 A second host session samples Docker and memory every 30 s (G-A4 and the stop conditions); paste
 `oom` into every root shell that checks a stop condition:
@@ -1986,15 +1999,17 @@ game day; that is possible only for the rules with a live trigger above: record 
   it as P4 (amended 2026-12-15) states (before the amendment the operator signed it). Deviations of this
   procedure from the plan itself (the tenants created in the dashboard instead of by SQL, the order
   of section 6) are recorded in the same log, marked "plan".
-- **Defects.** One row per defect: ID `R9.2-D<n>`, what was observed, the command and output,
-  severity, owner step ID, blocking or not, the fixing pull request, the re-run entry. Found while
-  preparing the day, before any run:
+- **Defects.** One row per defect: ID `R9.2-D<n>` (or the ID a game-day record gave it), what was
+  observed, the command and output, severity, owner step ID, blocking or not, the fixing pull
+  request, the re-run entry. Found while preparing the day, before any run, and carried from an
+  earlier game day:
 
   | ID | Defect | Owner | Blocking | State |
   |---|---|---|---|---|
   | R9.2-D1 | The signature check of a deployment cannot be required on the host: `unlock.sh` starts `deploy.sh` through `systemd-run` with only `HOOKRELAY_ENV_FILE` set (`--setenv`), so `HOOKRELAY_REQUIRE_SIGNATURE=true` never reaches it, and the host has no pinned, checksum-verified cosign. The staging deployment verifies signatures on the workstation instead (staging-deployment.md section 6) | R8.2 / R8.4b | not for R9.2; must be fixed before paid production (release-process.md: `cosign verify` at deploy time) | open |
   | R9.2-D2 | Caddy answers a body-less `503` without `Retry-After` once the backend's readiness fails, instead of the API's problem response (P2); GD-2's edge samples are its evidence | R8.3 | no (criterion 3 is judged at the backend listener) | open; fix decided by the maintainer on 2026-12-15 (decision 181): a follow-up pull request makes the `503` that Caddy generates itself carry the API's database problem body and `Retry-After`; P2 is unchanged |
   | R9.2-D3 | `restore-from-backup.md` gives no restore command and no repository script restores into a persisted volume or to a named restore point (P9, C7) | R8.5 / R8.6 | yes for GD-4 | fixed: pull request #97, merged 2026-12-12 (`restore-host.sh`, `restore-point.sh`, the runbook); GD-4 is its first run on a host |
+  | R9.2-GD2-SAMPLER | Found on game day 2 (2026-12-14, deviation R9.2-V-GD2-SAMPLER): the backend sampler of section 3 printed the next `== path` marker on the line of a health body without a line feed, so its parser reported the last response's status as `readiness=`, `liveness=none` and no metrics | R9.2 | no (game day 2 kept its independent observation) | fixed by the pull request that adds `scripts/test_game_day_sampler.py` (an `echo` after each body); re-run: the manual check after the sampler (section 3) at the start of game day 3 |
 
 ## 11. Cleanup
 
