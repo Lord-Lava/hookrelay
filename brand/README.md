@@ -97,7 +97,8 @@ variables, the `com.hookrelay` Java package and the backend's `hookrelay.*` conf
 An exact spelling is accepted only as a whole token: `hookrelay-dashboard` is accepted,
 `hookrelay-dashboardsuite` is not, and the realm id is accepted only as `/realms/hookrelay` and
 `"realm": "hookrelay"`, never bare. `scripts/check-brand.py` also fails when an entry's
-`definedIn` file no longer contains its value, so the list cannot go stale silently.
+`definedIn` file no longer contains its value as a whole token (the same rule), so the list
+cannot go stale silently.
 
 ## The repository-wide brand check
 
@@ -108,7 +109,13 @@ outputs, the reasoned skips and the accepted identifiers. The names come from th
 product name, the short name, the wordmark and the contract sources' spelling, and both domains), so
 the check follows a rebrand. The matcher is the documentation site's (`docs-site/scripts/check-brand.ts`,
 D-DD29), ported to `scripts/brand_registry.py`; both run `test-fixtures/brand-matcher.json` in their
-unit tests.
+unit tests. Both decode HTML entities and Java or JavaScript source escapes (`\u200b`, `\u{57}`)
+before matching.
+
+Accepted gaps, by D-DD29's design: a name that runs on into a lower-case letter is a longer word,
+not the name (a plural such as `AcmeWidgets` in the fixture, or `AcmeWidgeted`), and a joined form
+that is not canonical (PascalCase, camelCase, all lower or all upper case) inside an identifier,
+such as `fooAcmewidget`, is not caught. Review catches these; the fixture records the first.
 
 Roots: `docs-site/`, `frontend/src/`, `frontend/public/`, `frontend/scripts/`, `marketing-site/`
 (reported and skipped while it does not exist), the email templates

@@ -220,8 +220,17 @@ def _character(code_point, reference):
     return chr(code_point) if 0 < code_point <= 0x10FFFF else reference
 
 
+def _escape(match):
+    """A Java or JavaScript source escape (\\u200b, \\u{57}) decoded; a control character stays as
+    written, so line numbers stay right."""
+    code_point = int(match[1] or match[2], 16)
+    return _character(code_point, match[0]) if code_point >= 0x20 else match[0]
+
+
 def normalise(text):
-    """Entities decoded, JSX string spacers unwrapped and invisible characters removed; newlines kept."""
+    """Source escapes and entities decoded, JSX string spacers unwrapped and invisible characters
+    removed; newlines kept."""
+    text = re.sub(r'\\u\{([0-9a-f]{1,6})\}|\\u([0-9a-f]{4})', _escape, text, flags=re.IGNORECASE)
     text = re.sub(r'&#x([0-9a-f]+);?', lambda match: _character(int(match[1], 16), match[0]), text, flags=re.IGNORECASE)
     text = re.sub(r'&#(\d+);?', lambda match: _character(int(match[1]), match[0]), text)
     text = re.sub(r'&([a-z]+);', lambda match: ENTITIES.get(match[1].lower(), match[0]), text, flags=re.IGNORECASE)
