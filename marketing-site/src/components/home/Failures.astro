@@ -37,7 +37,7 @@ import { failures as f } from '../../content/home.ts';
     order: -1;
   }
 
-  @media (min-width: 64em) {
+  @container page (min-width: 64rem) {
     .failures__grid {
       grid-template-columns: repeat(12, minmax(0, 1fr));
       align-items: start;

@@ -43,6 +43,19 @@ async function watch(page: Page): Promise<Watch> {
   return watched;
 }
 
+/**
+ * Elements that clip their own content sideways (overflow hidden or clip with wider content), so
+ * text in them would be lost rather than scrolled. Listings, figures and visually hidden text are
+ * excluded: they scroll or clip on purpose.
+ */
+async function clippedElements(page: Page): Promise<string[]> {
+  return page.evaluate(() => [...document.querySelectorAll('body *')].filter((element) => {
+    const style = getComputedStyle(element);
+    if (!/(hidden|clip)/.test(style.overflowX) || element.closest('pre, svg, .visually-hidden')) return false;
+    return element.scrollWidth > element.clientWidth + 1;
+  }).map((element) => `${element.tagName.toLowerCase()}.${element.className}`));
+}
+
 async function setTheme(page: Page, theme: string): Promise<void> {
   await page.addInitScript((value) => window.localStorage.setItem('hr-theme', value), theme);
 }
@@ -83,6 +96,7 @@ test.describe('every page', () => {
         await page.goto(path);
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
         expect(overflow, `overflow at ${width}px`).toBeLessThanOrEqual(0);
+        expect(await clippedElements(page), `clipped content at ${width}px`).toEqual([]);
       }
     });
 
@@ -105,11 +119,35 @@ test.describe('every page', () => {
       expect(sizes.filter((entry) => entry.type === 'font').length, 'font files').toBeLessThanOrEqual(FONT_FILES);
     });
 
+    test(`givenPage_${path}_withTheReaderTextSizeDoubled_whenLaidOut_thenNoSidewaysScrolling`, async ({ page }) => {
+      // Runs in the firefox-large-text project only (default font size 32 px; playwright.config.ts).
+      for (const width of [1280, 1024, 768, 640]) {
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto(path);
+        expect(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe('32px');
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        expect(overflow, `sideways scrolling at ${width}px with the reader's text size doubled`).toBeLessThanOrEqual(0);
+      }
+    });
+
+    test(`givenPage_${path}_withTextEnlargedTo200Percent_whenLaidOut_thenNoSidewaysScrollingAndNothingClipped`, async ({ page }) => {
+      // Text-only enlargement (maintainer review F02): the root font size doubles at full width, as
+      // a reader's text-size setting or text-only zoom does, so every breakpoint must follow the text.
+      // Down to 640 px: 200 % text there lays out as a 320 px window does, the reflow width of
+      // A11Y-3 (WCAG 1.4.10); narrower windows with doubled text go beyond it.
+      for (const width of [1280, 1024, 768, 640]) {
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto(path);
+        await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        expect(overflow, `sideways scrolling at ${width}px with 200 % text`).toBeLessThanOrEqual(0);
+        expect(await clippedElements(page), `clipped text at ${width}px with 200 % text`).toEqual([]);
+      }
+    });
+
     test(`givenPage_${path}_atBrowserZoom200And400_whenLaidOut_thenContentReflowsWithoutSidewaysScrolling`, async ({ page }) => {
       // Browser zoom on a 1280 x 800 window gives a 640 x 400 (200 %) and a 320 x 200 (400 %) CSS
-      // viewport. Text-only zoom is not covered: the breakpoints are viewport media queries in em,
-      // which ignore the page's font size, so 200 % text at 1280 px scrolls sideways (a recorded
-      // limitation; container queries would fix it).
+      // viewport. Text-only enlargement is tested below.
       for (const viewport of [{ width: 640, height: 400 }, { width: 320, height: 200 }]) {
         await page.setViewportSize(viewport);
         await page.goto(path);

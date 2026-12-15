@@ -43,13 +43,13 @@ import { security as s } from '../../content/home.ts';
     margin-block-start: var(--hr-space-8);
   }
 
-  @media (min-width: 48em) {
+  @container page (min-width: 48rem) {
     .sec {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
 
-  @media (min-width: 80em) {
+  @container page (min-width: 80rem) {
     .sec {
       grid-template-columns: repeat(4, minmax(0, 1fr));
     }

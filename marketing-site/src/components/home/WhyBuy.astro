@@ -77,7 +77,7 @@ import { whyBuy as w } from '../../content/home.ts';
     stroke-linejoin: round;
   }
 
-  @media (min-width: 48em) {
+  @container page (min-width: 48rem) {
     .ledger__row {
       grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
       gap: var(--hr-gutter);
@@ -90,7 +90,7 @@ import { whyBuy as w } from '../../content/home.ts';
     }
   }
 
-  @media (min-width: 64em) {
+  @container page (min-width: 64rem) {
     .why__grid {
       grid-template-columns: repeat(12, minmax(0, 1fr));
     }

@@ -12,6 +12,9 @@ const glyphs = ['dead', 'delivered'] as const;
 
 <Panel as="figure" number={f.figureLabel.text} title={f.figureTitle.text} tag={f.figureTag.text} titleId="fig4-title">
   <div class="record">
+    <!-- A data table keeps its columns: in a very narrow page it scrolls sideways in its own
+         focusable region (WCAG 1.4.10 exempts data tables) instead of being clipped by the panel. -->
+    <div class="record__scroll" role="region" tabindex="0" aria-labelledby="fig4-title">
     <table class="record__table">
       <caption class="visually-hidden">{f.figureTitle.text}</caption>
       <thead>
@@ -33,6 +36,7 @@ const glyphs = ['dead', 'delivered'] as const;
         ))}
       </tbody>
     </table>
+    </div>
     <p class="record__caption">{r.caption.text}</p>
     <p class="record__note">{r.note.text}</p>
     <p class="record__pending">{r.pending.text}</p>
@@ -44,6 +48,12 @@ const glyphs = ['dead', 'delivered'] as const;
     display: grid;
     gap: var(--hr-space-4);
     padding: var(--hr-space-5);
+  }
+
+  .record__scroll {
+    min-inline-size: 0;
+    overflow-x: auto;
+    scrollbar-width: thin;
   }
 
   .record__table {
@@ -85,6 +95,15 @@ const glyphs = ['dead', 'delivered'] as const;
     max-inline-size: 40em;
     font-size: var(--hr-text-sm);
     color: var(--hr-color-text-secondary);
+  }
+
+  /* In a narrow page (a phone, or enlarged text) the cells keep less space between them, so the
+     table fits its panel instead of widening it (maintainer review F02). */
+  @container page (max-width: 30rem) {
+    .record__table th,
+    .record__table td {
+      padding-inline: var(--hr-space-2);
+    }
   }
 
   .record__pending {

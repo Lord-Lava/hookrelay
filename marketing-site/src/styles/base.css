@@ -14,7 +14,11 @@ html {
   background: var(--hr-color-surface-page);
 }
 
+/* The page is the query container of every layout breakpoint: container queries in rem follow the
+   root font size, so enlarged text moves the layout to its narrower arrangement as a narrower window
+   does. Viewport media queries in em would ignore an author or bookmarklet text enlargement. */
 body {
+  container: page / inline-size;
   margin: 0;
   min-block-size: 100vh;
   font-family: var(--hr-font-sans);
@@ -142,13 +146,13 @@ a:hover {
   column-gap: var(--hr-gutter);
 }
 
-@media (min-width: 48em) {
+@container page (min-width: 48rem) {
   .grid {
     grid-template-columns: repeat(8, minmax(0, 1fr));
   }
 }
 
-@media (min-width: 64em) {
+@container page (min-width: 64rem) {
   .grid {
     grid-template-columns: repeat(12, minmax(0, 1fr));
   }
@@ -313,7 +317,7 @@ h2 + .section__lead {
   max-inline-size: 11em;
 }
 
-@media (min-width: 64em) {
+@container page (min-width: 64rem) {
   .split {
     grid-template-columns: repeat(12, minmax(0, 1fr));
   }

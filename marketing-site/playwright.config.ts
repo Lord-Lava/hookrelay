@@ -25,8 +25,18 @@ export default defineConfig({
     timeout: 30_000,
   },
   projects: [
-    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
-    { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
-    { name: 'webkit', use: { ...devices['Desktop Safari'] } },
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] }, grepInvert: /ReaderTextSize/ },
+    { name: 'firefox', use: { ...devices['Desktop Firefox'] }, grepInvert: /ReaderTextSize/ },
+    { name: 'webkit', use: { ...devices['Desktop Safari'] }, grepInvert: /ReaderTextSize/ },
+    // A reader's own text size: Firefox with its default font size doubled (16 to 32 px), the
+    // browser setting behind text enlargement (maintainer review F02). Only the large-text tests run.
+    {
+      name: 'firefox-large-text',
+      grep: /ReaderTextSize/,
+      use: {
+        ...devices['Desktop Firefox'],
+        launchOptions: { firefoxUserPrefs: { 'font.size.variable.x-western': 32, 'font.size.monospace.x-western': 26 } },
+      },
+    },
   ],
 });
