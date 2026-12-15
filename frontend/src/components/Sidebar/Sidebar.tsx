@@ -9,6 +9,7 @@ import { AccountMenu } from '#components/AccountMenu/AccountMenu.tsx';
 import { OrganizationSwitcher } from '#components/OrganizationSwitcher/OrganizationSwitcher.tsx';
 import type { SwitcherOrganization } from '#components/OrganizationSwitcher/OrganizationSwitcher.tsx';
 import { isCurrentItem } from '#lib/navigation.ts';
+import { brand } from '#lib/brand.ts';
 
 import styles from './Sidebar.module.css';
 
@@ -101,7 +102,7 @@ function SidebarContent({ organization, memberships, items, accountLabel, onNavi
   return (
     <div className={styles['content']}>
       <Link href="/organizations" className={styles['wordmark']} onClick={() => onNavigate?.()}>
-        HookRelay
+        {brand.wordmark}
       </Link>
       <OrganizationSwitcher current={organization} memberships={memberships} />
       {items.length === 0 ? (
@@ -151,7 +152,7 @@ export function Sidebar(props: SidebarProps) {
           <Menu className={styles['icon']} />
         </button>
         <Link href="/organizations" className={styles['wordmark']}>
-          HookRelay
+          {brand.wordmark}
         </Link>
       </div>
       <div className={styles['static']}>

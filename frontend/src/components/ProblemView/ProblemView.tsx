@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 
 import { button } from '#components/Button/Button.tsx';
 import { tryAgainIn } from '#lib/format.ts';
+import { brand } from '#lib/brand.ts';
 
 import styles from './ProblemView.module.css';
 
@@ -110,7 +111,7 @@ export function WaitView({
   return (
     <Problem
       icon={TriangleExclamationPoint}
-      title={kind === 'rate-limited' ? 'Too many requests' : 'HookRelay is temporarily unavailable'}
+      title={kind === 'rate-limited' ? 'Too many requests' : `${brand.productName} is temporarily unavailable`}
       headingLevel={headingLevel}
     >
       <p>{tryAgainIn(wait)}</p>
