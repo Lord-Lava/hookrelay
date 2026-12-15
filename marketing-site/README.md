@@ -74,13 +74,16 @@ change to `docs-site/package-lock.json`, including a Dependabot update, therefor
 in the same pull request:
 
 1. Update `docs-site/` and review the change as `docs/dependency-review.md` requires.
-2. Make the same version change here: the same `package.json` edit, then `npm install
-   --ignore-scripts` with the pinned Node.js and `NPM_CONFIG_USERCONFIG=/dev/null`. The shared
-   entries must then have the same version, resolved URL and integrity.
+2. Make the same change here with the pinned Node.js and `NPM_CONFIG_USERCONFIG=/dev/null`. For a
+   direct dependency, make the same `package.json` edit and run `npm install --ignore-scripts`. For
+   a transitive one (a lock-only update), run `npm update --ignore-scripts <package>`. Either way the
+   shared entries must end with the same version, resolved URL and integrity as docs-site's.
 3. Run `npm run gates`. A failure names each entry and the version docs-site has.
 
 A Dependabot pull request for docs-site alone fails the required `build` check on lock parity until
-this lock follows. Push the marketing change to the same branch; do not relax the check.
+this lock follows; push the marketing change to the same branch. A Dependabot pull request for
+`/marketing-site` alone fails in the same way until docs-site has admitted the same entries; close
+it, or let it follow the docs-site update. Do not relax the check.
 
 ## Commands
 
