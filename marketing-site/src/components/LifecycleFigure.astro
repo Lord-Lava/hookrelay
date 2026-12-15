@@ -4,8 +4,8 @@
 // complete on its own. With JavaScript, <hero-lifecycle> (src/scripts/hero-lifecycle.ts) plays the
 // same drawing from the choreography of the engine's run of S1, computed here at build time from
 // src/sim (the policy of the contract snapshot): every element a cue animates carries its key as
-// data-k, and every particle route is an invisible .track with data-path. The build fails if the
-// engine's run and this drawing disagree (outcome of each attempt, dead letter, replay cycle).
+// data-k (attempt marks also their cycle, data-cycle), and every particle route is an invisible
+// .track with data-path. scripts/check-figure.ts fails when the drawing and the run disagree.
 //
 // The overview tells one story (your app, durable acceptance, signed deliveries, success / retry /
 // dead letter, manual replay); HTTP statuses, waits and webhook-id details sit in a detail layer that
@@ -19,23 +19,16 @@ import StatusGlyph from './StatusGlyph.astro';
 import { lifecycle } from '../content/home.ts';
 import { chrome } from '../content/chrome.ts';
 import { figure1Choreography } from '../sim/choreography.ts';
-import { simulate, type EventOf } from '../sim/engine.ts';
+import { simulate } from '../sim/engine.ts';
 import { heroScenario, heroSeed } from '../sim/scenarios.ts';
 
 const l = lifecycle.labels;
 const p = lifecycle.player;
 
-// The drawing shows exactly what the engine's run of S1 does; a change on either side fails the build.
+// The drawing must show exactly what the engine's run of S1 does: scripts/check-figure.ts (npm run
+// gates) compares every attempt mark, replay marker and outcome pill of both compositions in the
+// built page with the run (review M3).
 const run = simulate({ seed: heroSeed, scenario: heroScenario });
-const finished = (lane: string) => run.filter((event): event is EventOf<'attempt-finished'> => event.kind === 'attempt-finished' && event.endpoint === lane)
-  .map((event) => `${event.cycle}:${event.httpStatus ?? event.errorCode}`).join(' ');
-const ends = run.filter((event): event is EventOf<'delivered'> | EventOf<'dead-lettered'> => event.kind === 'delivered' || event.kind === 'dead-lettered')
-  .map((event) => `${event.endpoint}${event.cycle}:${event.kind}`).sort().join(' ');
-const drawn = { A: '0:200', B: '0:503 0:TIMEOUT 0:200', C: '0:410 1:200' };
-for (const [lane, expected] of Object.entries(drawn)) {
-  if (finished(lane) !== expected) throw new Error(`Figure 1: lane ${lane} draws ${expected}, the engine's run gives ${finished(lane)}`);
-}
-if (ends !== 'A0:delivered B0:delivered C0:dead-lettered C1:delivered') throw new Error(`Figure 1: the engine's run ends ${ends}`);
 const choreography = figure1Choreography(run);
 ---
 
@@ -150,7 +143,7 @@ const choreography = figure1Choreography(run);
           </g>
           <path class="track" data-path="a-hop-1" d="M819 100 H900" />
           <circle class="halo halo--delivered" data-k="a-1-pulse" cx="900" cy="100" r="11" />
-          <g data-k="a-1">
+          <g data-k="a-1" data-cycle="0">
             <Glyph kind="delivered" x={900} y={100} />
             <text class="t-code detail" x="900" y="124" text-anchor="middle">{l.code200.text}</text>
           </g>
@@ -173,17 +166,17 @@ const choreography = figure1Choreography(run);
           <circle class="halo halo--retry" data-k="b-1-pulse" cx="900" cy="184" r="11" />
           <circle class="halo halo--retry" data-k="b-2-pulse" cx="960" cy="184" r="11" />
           <circle class="halo halo--delivered" data-k="b-3-pulse" cx="1020" cy="184" r="11" />
-          <g data-k="b-1">
+          <g data-k="b-1" data-cycle="0">
             <Glyph kind="retry" x={900} y={184} />
             <text class="t-code detail" x="900" y="208" text-anchor="middle">{l.code503.text}</text>
           </g>
           <text class="t-gap detail" x="930" y="176" text-anchor="middle" data-k="b-wait-1">{l.wait10s.text}</text>
-          <g data-k="b-2">
+          <g data-k="b-2" data-cycle="0">
             <Glyph kind="retry" x={960} y={184} />
             <text class="t-code detail" x="960" y="208" text-anchor="middle">{l.timeout.text}</text>
           </g>
           <text class="t-gap detail" x="990" y="176" text-anchor="middle" data-k="b-wait-2">{l.wait1min.text}</text>
-          <g data-k="b-3">
+          <g data-k="b-3" data-cycle="0">
             <Glyph kind="delivered" x={1020} y={184} />
             <text class="t-code detail" x="1020" y="208" text-anchor="middle">{l.code200.text}</text>
           </g>
@@ -203,7 +196,7 @@ const choreography = figure1Choreography(run);
           </g>
           <path class="track" data-path="c-hop-1" d="M819 262 H900" />
           <circle class="halo halo--dead" data-k="c-1-pulse" cx="900" cy="262" r="12" />
-          <g data-k="c-1">
+          <g data-k="c-1" data-cycle="0">
             <Glyph kind="dead" x={900} y={262} />
             <text class="t-code detail" x="914" y="288">{l.code410.text}</text>
           </g>
@@ -222,7 +215,7 @@ const choreography = figure1Choreography(run);
           </g>
           <path class="track" data-path="c-hop-2" d="M941 304 H1000" />
           <circle class="halo halo--delivered" data-k="c-2-pulse" cx="1000" cy="304" r="11" />
-          <g data-k="c-2">
+          <g data-k="c-2" data-cycle="1">
             <Glyph kind="delivered" x={1000} y={304} />
             <text class="t-code detail" x="1000" y="292" text-anchor="middle">{l.code200.text}</text>
           </g>
@@ -304,7 +297,7 @@ const choreography = figure1Choreography(run);
       </g>
       <path class="track" data-path="a-hop-1" d="M64 286 H120" />
       <circle class="halo halo--delivered" data-k="a-1-pulse" cx="120" cy="286" r="11" />
-      <g data-k="a-1">
+      <g data-k="a-1" data-cycle="0">
         <Glyph kind="delivered" x={120} y={286} />
         <text class="t-code detail" x="120" y="310" text-anchor="middle">{l.code200.text}</text>
       </g>
@@ -326,17 +319,17 @@ const choreography = figure1Choreography(run);
       <circle class="halo halo--retry" data-k="b-1-pulse" cx="120" cy="366" r="11" />
       <circle class="halo halo--retry" data-k="b-2-pulse" cx="200" cy="366" r="11" />
       <circle class="halo halo--delivered" data-k="b-3-pulse" cx="280" cy="366" r="11" />
-      <g data-k="b-1">
+      <g data-k="b-1" data-cycle="0">
         <Glyph kind="retry" x={120} y={366} />
         <text class="t-code detail" x="120" y="390" text-anchor="middle">{l.code503.text}</text>
       </g>
       <text class="t-gap detail" x="160" y="358" text-anchor="middle" data-k="b-wait-1">{l.wait10s.text}</text>
-      <g data-k="b-2">
+      <g data-k="b-2" data-cycle="0">
         <Glyph kind="retry" x={200} y={366} />
         <text class="t-code detail" x="200" y="390" text-anchor="middle">{l.timeout.text}</text>
       </g>
       <text class="t-gap detail" x="240" y="358" text-anchor="middle" data-k="b-wait-2">{l.wait1min.text}</text>
-      <g data-k="b-3">
+      <g data-k="b-3" data-cycle="0">
         <Glyph kind="delivered" x={280} y={366} />
         <text class="t-code detail" x="280" y="390" text-anchor="middle">{l.code200.text}</text>
       </g>
@@ -355,7 +348,7 @@ const choreography = figure1Choreography(run);
       </g>
       <path class="track" data-path="c-hop-1" d="M64 446 H120" />
       <circle class="halo halo--dead" data-k="c-1-pulse" cx="120" cy="446" r="12" />
-      <g data-k="c-1">
+      <g data-k="c-1" data-cycle="0">
         <Glyph kind="dead" x={120} y={446} />
         <text class="t-code detail" x="134" y="474">{l.code410.text}</text>
       </g>
@@ -367,7 +360,7 @@ const choreography = figure1Choreography(run);
       </g>
       <path class="track" data-path="c-hop-2" d="M159 496 H300" />
       <circle class="halo halo--delivered" data-k="c-2-pulse" cx="300" cy="496" r="11" />
-      <g data-k="c-2">
+      <g data-k="c-2" data-cycle="1">
         <Glyph kind="delivered" x={300} y={496} />
         <text class="t-code detail" x="324" y="500">{l.code200.text}</text>
       </g>
