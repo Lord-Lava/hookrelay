@@ -14,7 +14,14 @@ test('givenLockEqualToAdmittedEntries_whenChecked_thenNoProblem', () => {
 
 test('givenEntryNotAdmittedByDocsSite_whenChecked_thenFails', () => {
   const problems = lockProblems({ packages: { '': {}, 'node_modules/a': { ...entry, version: '1.0.1', integrity: 'sha512-BBB' } } }, admitted);
-  assert.deepEqual(problems, ['node_modules/a: 1.0.1 is not the admitted docs-site entry']);
+  assert.deepEqual(problems, [
+    'node_modules/a: 1.0.1 is not the admitted docs-site entry (docs-site has 1.0.0); update docs-site/package-lock.json and marketing-site/package-lock.json in the same change (README, "Dependency updates")',
+  ]);
+});
+
+test('givenEntryDocsSiteDoesNotHave_whenChecked_thenFailsNamingTheMissingEntry', () => {
+  const problems = lockProblems({ packages: { '': {}, 'node_modules/b': entry } }, admitted);
+  assert.equal(problems[0], 'node_modules/b: 1.0.0 is not the admitted docs-site entry (docs-site has no entry); update docs-site/package-lock.json and marketing-site/package-lock.json in the same change (README, "Dependency updates")');
 });
 
 test('givenMirrorUrlOrMissingIntegrityOrLicence_whenChecked_thenEachFails', () => {

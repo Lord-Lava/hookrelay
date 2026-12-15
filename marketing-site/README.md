@@ -66,6 +66,22 @@ Verify calls `.github/workflows/marketing-site-gates.yml` (read-only, no secrets
 and for changes to the site's copy or its shared inputs (`scripts/classify-changes.py`,
 `marketing_site`), and the required `build` check needs it, except when Verify runs under Release.
 
+## Dependency updates
+
+The site admits no package of its own: every entry of `package-lock.json` must equal the entry
+docs-site has admitted (decisions 134 and 175; `scripts/check-lock.ts`, in `npm run gates`). A
+change to `docs-site/package-lock.json`, including a Dependabot update, therefore changes this lock
+in the same pull request:
+
+1. Update `docs-site/` and review the change as `docs/dependency-review.md` requires.
+2. Make the same version change here: the same `package.json` edit, then `npm install
+   --ignore-scripts` with the pinned Node.js and `NPM_CONFIG_USERCONFIG=/dev/null`. The shared
+   entries must then have the same version, resolved URL and integrity.
+3. Run `npm run gates`. A failure names each entry and the version docs-site has.
+
+A Dependabot pull request for docs-site alone fails the required `build` check on lock parity until
+this lock follows. Push the marketing change to the same branch; do not relax the check.
+
 ## Commands
 
 Run with the pinned Node.js 26.15.0 and the user npm configuration disabled (as docs-site does):

@@ -15,6 +15,8 @@ export interface Lock {
 export const LICENCES = new Set(['MIT', 'ISC', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', '0BSD', 'BlueOak-1.0.0', 'CC0-1.0',
   'MPL-2.0', 'LGPL-3.0-or-later', 'Apache-2.0 AND LGPL-3.0-or-later', 'Apache-2.0 AND LGPL-3.0-or-later AND MIT', 'CC-BY-4.0', 'Python-2.0', '(MIT OR CC0-1.0)']);
 const INSTALL_SCRIPTS = new Set(['node_modules/fsevents']);
+/** What to do about a parity failure, as the README's "Dependency updates" section explains. */
+const REMEDY = 'update docs-site/package-lock.json and marketing-site/package-lock.json in the same change (README, "Dependency updates")';
 
 export function lockProblems(lock: Lock, admitted: Lock): string[] {
   const problems: string[] = [];
@@ -23,7 +25,8 @@ export function lockProblems(lock: Lock, admitted: Lock): string[] {
     const version = String(entry.version ?? '');
     const other = admitted.packages[name];
     if (other === undefined || other.version !== entry.version || other.resolved !== entry.resolved || other.integrity !== entry.integrity) {
-      problems.push(`${name}: ${version} is not the admitted docs-site entry`);
+      const has = other === undefined ? 'no entry' : String(other.version ?? 'no version');
+      problems.push(`${name}: ${version} is not the admitted docs-site entry (docs-site has ${has}); ${REMEDY}`);
     }
     if (!String(entry.resolved ?? '').startsWith('https://registry.npmjs.org/')) problems.push(`${name}: resolved outside the public registry`);
     if (!String(entry.integrity ?? '').startsWith('sha512-')) problems.push(`${name}: no sha512 integrity`);
