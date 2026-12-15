@@ -1,5 +1,5 @@
 /* The signature lab (src/components/SignatureLab.astro): an instrument panel on Datasheet's palette.
-   Values come from tokens.css only. Status is never colour alone: every state has its own glyph
+   Every colour, space, radius and duration comes from tokens.css. Status is never colour alone: every state has its own glyph
    shape and its own word. The only motion is the glyph and verdict word settling in when a result
    changes (@starting-style, on opacity and transform only, so a theme change never animates); it
    uses the shared duration tokens, which reduced motion sets to zero. Layout follows the lab's own
@@ -230,7 +230,7 @@ signature-lab [hidden] {
   color: var(--hr-color-text-tertiary);
 }
 
-.lab__count output {
+.lab__value {
   font-family: var(--hr-font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--hr-color-text-secondary);
@@ -365,7 +365,7 @@ signature-lab [hidden] {
   color: var(--hr-color-text-tertiary);
 }
 
-.lab__check-detail output {
+.lab__check-detail .lab__value {
   color: var(--hr-color-text-secondary);
   font-variant-numeric: tabular-nums;
 }
@@ -501,7 +501,7 @@ signature-lab [hidden] {
   border-block-end-width: 2px;
 }
 
-.lab__computed output {
+.lab__computed {
   color: var(--hr-color-text-link);
 }
 

@@ -48,8 +48,9 @@ const segments = [
 <signature-lab class="lab" data-tolerance={toleranceSeconds()} data-vector-time={first.timestamp}>
   <div class="lab__intro">
     <h3 class="lab__heading">{s.heading.text}</h3>
-    <p class="lab__note">{s.privacy.text}</p>
-    <p class="lab__note lab__note--warning">{s.warning.text}</p>
+    <p class="lab__note" data-lab-live hidden>{s.privacy.text}</p>
+    <p class="lab__note lab__note--warning" data-lab-live hidden>{s.warning.text}</p>
+    <p class="lab__note" data-lab-unsupported hidden>{s.unsupported.text}</p>
   </div>
 
   <Panel as="section" title={s.title.text} tag={s.tag.text} titleId="lab-title">
@@ -106,10 +107,10 @@ const segments = [
                 <span class="lab__check-name">{entry.label}</span>{' '}
                 <span class="lab__check-state">{entry.states.map(([state, text]) => <><span data-when={state} hidden>{text}</span>{' '}</>)}</span>{' '}
                 {entry.name === 'timestamp' && (
-                  <span class="lab__check-detail"><span>{c.timestamp.skew.text}</span>: <output class="mono" data-out="skew"></output></span>
+                  <span class="lab__check-detail"><span>{c.timestamp.skew.text}</span>: <span class="lab__value" data-out="skew"></span></span>
                 )}
                 {entry.name === 'signature' && (
-                  <span class="lab__check-detail"><span>{c.signature.items.text}</span>: <output class="mono" data-out="v1-items"></output></span>
+                  <span class="lab__check-detail"><span>{c.signature.items.text}</span>: <span class="lab__value" data-out="v1-items"></span></span>
                 )}
               </li>
             ))}
@@ -142,7 +143,8 @@ const segments = [
                   ? <textarea id={`lab-${entry.name}`} data-field={entry.name} rows={entry.rows} autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" aria-describedby={'bytes' in entry ? 'lab-body-bytes' : undefined}></textarea>
                   : <input id={`lab-${entry.name}`} type="text" data-field={entry.name} autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" inputmode={entry.name === 'timestamp' ? 'numeric' : undefined} data-1p-ignore data-lpignore="true" />}
                 {'bytes' in entry && (
-                  <p class="lab__count" id="lab-body-bytes"><output data-out="body-bytes"></output> <span>{s.bytes.text}</span></p>
+                  <p class="lab__count" id="lab-body-bytes"><span class="lab__value" data-out="body-bytes"></span> <span>{s.bytes.text}</span></p>
+                  <p class="lab__count">{s.lineEndings.text}</p>
                 )}
               </div>
             ))}
@@ -153,11 +155,11 @@ const segments = [
       </div>
 
       <div class="lab__trace">
-        <p class="lab__trace-head"><span class="lab__legend">{s.traceTitle.text}</span> <span class="lab__count"><output data-out="signed-bytes"></output> <span>{s.bytes.text}</span></span></p>
+        <p class="lab__trace-head"><span class="lab__legend">{s.traceTitle.text}</span> <span class="lab__count"><span class="lab__value" data-out="signed-bytes"></span> <span>{s.bytes.text}</span></span></p>
         <p class="lab__signed" data-out="signed"></p>
         <p class="lab__key" aria-hidden="true">{segments.map((segment) => <><span class="lab__key-item" data-key={segment.part}>{segment.label}</span>{' '}</>)}</p>
         <p class="lab__trace-head"><span class="lab__legend">{s.computedTitle.text}</span></p>
-        <p class="lab__computed"><output data-out="computed"></output></p>
+        <p class="lab__computed" data-out="computed"></p>
         <p class="lab__trace-head"><span class="lab__legend">{s.itemsTitle.text}</span></p>
         <ul class="lab__items" data-out="items"></ul>
         <template data-item-template>

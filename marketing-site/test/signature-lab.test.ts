@@ -221,7 +221,7 @@ test('givenWrongButWellFormedSecret_whenVerified_thenMismatch', async () => {
   assert.deepEqual([result.secret, result.signature], ['valid', 'mismatch']);
 });
 
-test('givenStrings_whenComparedInConstantTime_thenEqualOnlyWhenIdentical', () => {
+test('givenStrings_whenComparedWithoutEarlyExit_thenEqualOnlyWhenIdentical', () => {
   assert.equal(constantTimeEqual('abc', 'abc'), true);
   assert.equal(constantTimeEqual('abc', 'abd'), false);
   assert.equal(constantTimeEqual('abc', 'ab'), false);
@@ -231,19 +231,34 @@ test('givenStrings_whenComparedInConstantTime_thenEqualOnlyWhenIdentical', () =>
 
 // ==================== CHANGES ARE DETERMINISTIC ====================
 
-test('givenSameInput_whenChangedTwice_thenSameResult', () => {
+test('givenEveryPreset_whenChangedTwice_thenSameChangedResult', () => {
   for (const preset of labPresets()) {
     assert.equal(tamper.oneByte(preset.body), tamper.oneByte(preset.body));
     assert.equal(tamper.signature(preset.signature), tamper.signature(preset.signature));
     assert.notEqual(tamper.oneByte(preset.body), preset.body);
+    assert.notEqual(tamper.signature(preset.signature), preset.signature);
     assert.notEqual(tamper.prettyPrint(preset.body), preset.body);
   }
-  assert.equal(tamper.oneByte('{}'), '{} ');
+});
+
+test('givenEdgeInputs_whenChanged_thenOneCharacterChangesOrTheInputIsKept', () => {
+  assert.equal(tamper.oneByte('{}'), '{ ');
+  assert.equal(tamper.oneByte('{ '), '{_');
+  assert.equal(tamper.oneByte(''), ' ');
   assert.equal(tamper.oneByte('z'), 'a');
   assert.equal(tamper.oneByte('9'), '0');
+  assert.equal(tamper.oneByte('Z'), 'A');
   assert.equal(tamper.prettyPrint('not json'), 'not json\n');
   assert.equal(tamper.signature('no item'), 'no item');
   assert.equal(tamper.laterTimestamp('soon', tolerance), 'soon');
+});
+
+test('givenVectorBTamperedByOneByte_whenVerified_thenSignatureMismatch', async () => {
+  const b = labPresets().find((preset) => preset.key === 'b')!;
+  const body = tamper.oneByte(b.body);
+  assert.equal([...body].filter((character, index) => character !== b.body[index]).length, 1);
+  const result = await verifyRequest({ secret: b.secret, id: b.id, timestamp: b.timestamp, body, signatureHeader: b.signature }, atVectorTime);
+  assert.deepEqual([result.accepted, result.timestamp, result.signature], [false, 'within', 'mismatch']);
 });
 
 test('givenJsonTexts_whenCompared_thenSameJsonIgnoresWhitespaceAndMemberOrderOnly', () => {

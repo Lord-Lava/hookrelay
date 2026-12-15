@@ -39,7 +39,8 @@ export const signatureLab = {
   tag: ui('Runs in this page'),
   privacy: site('This check runs in this page, with your browser’s own cryptography. Nothing you type is stored, logged or sent.'),
   warning: site('Use test keys only. Never paste a production signing secret into any web page.'),
-  noScript: site('The interactive check needs JavaScript. The method below and the published vectors above are complete without it.'),
+  noScript: site('The interactive check needs JavaScript. Without it, this page shows the method above and vectors A and B.'),
+  unsupported: site('This browser does not offer the cryptography the interactive check needs on this page. The method below and vectors A and B above still apply.'),
   presetsLegend: ui('Published vector'),
   presets: {
     a: ui('Vector A'),
@@ -58,6 +59,7 @@ export const signatureLab = {
     secret: ui('Signing secret'),
   },
   bytes: ui('bytes'),
+  lineEndings: site('Spaces and line endings are bytes too. This field keeps line breaks as LF only, so a body received with CRLF line endings has other bytes here.'),
   edited: ui('edited'),
   tamperLegend: ui('Change the request'),
   tamper: {
@@ -125,7 +127,7 @@ export const signatureLab = {
     { label: ui('Header'), text: claim('one-v1-item') },
     { label: ui('Timestamp'), text: claim('timestamp-tolerance') },
   ] satisfies { label: Copy; text: Copy | null }[],
-  listingTitle: ui('The same check in Node.js'),
+  listingTitle: ui('The published Node.js sample'),
   listingTag: ui('Documentation sample'),
 };
 

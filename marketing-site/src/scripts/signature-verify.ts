@@ -149,9 +149,13 @@ function changeLastAlphanumeric(text: string, from = 0): string | null {
 
 /** The lab's changes to a request: deterministic, so a recording or a test sees the same result each time. */
 export const tamper = {
-  /** One byte of the body: its last ASCII letter or digit becomes the next one (a space is added when there is none). */
+  /**
+   * One byte of the body: its last ASCII letter or digit becomes the next one; without one, the last
+   * character becomes a space (or an underscore when it is a space), and an empty body becomes a space.
+   */
   oneByte(body: string): string {
-    return changeLastAlphanumeric(body) ?? `${body} `;
+    if (body === '') return ' ';
+    return changeLastAlphanumeric(body) ?? `${body.slice(0, -1)}${body.endsWith(' ') ? '_' : ' '}`;
   },
   /** The body re-serialised with indentation, as a framework might; text that is not JSON gets a line break. */
   prettyPrint(body: string): string {

@@ -137,6 +137,10 @@ test.describe('signature lab: verification', () => {
     await expect(check(lab, 'signature')).toHaveAttribute('data-state', 'pass');
     await expect(verdict(lab)).toHaveAttribute('data-state', 'rejected');
     await expect(lab.locator('[data-out="skew"]')).toHaveText('-86400');
+    await expect(lab.locator('[data-why="device-clock"]')).toBeVisible();
+    await lab.getByRole('button', { name: 'Move the timestamp 301 seconds later' }).click();
+    await expect(lab.locator('[data-why="device-clock"]')).toBeHidden();
+    await lab.getByRole('button', { name: 'Reset' }).click();
     await lab.getByRole('radio', { name: 'the vectors’ time' }).check();
     await expectAccepted(lab);
   });
@@ -215,9 +219,45 @@ test.describe('signature lab: accessibility', () => {
     expect(order).toEqual(['byte', 'pretty', 'signature', 'id', 'timestamp', 'vector', 'reset', 'id', 'timestamp', 'signature', 'body', 'secret', 'BUTTON']);
   });
 
+  test('givenInstrument_whenInspected_thenExactlyOneStatusRegionAndNoOutputElement', async ({ page }) => {
+    const lab = await openLab(page);
+    await expect(lab.locator('[data-lab-instrument] [role="status"], [data-lab-instrument] [aria-live], [data-lab-instrument] output')).toHaveCount(1);
+  });
+
+  test('givenFirstLoad_whenVerified_thenNothingIsAnnounced', async ({ page }) => {
+    const lab = await openLab(page);
+    await page.waitForTimeout(900);
+    await expect(lab.locator('[data-announce]')).toHaveText('');
+  });
+
+  test('givenTyping_whenItPauses_thenTheResultIsAnnouncedOnlyAfterThePause', async ({ page }) => {
+    const lab = await openLab(page);
+    await field(lab, 'body').focus();
+    await page.keyboard.press('End');
+    await page.keyboard.type('x');
+    await expect(verdict(lab)).toHaveAttribute('data-state', 'rejected');
+    await expect(lab.locator('[data-announce]')).toHaveText('');
+    await expect(lab.locator('[data-announce]')).toHaveText(/Rejected.*No v1 signature matches/);
+  });
+
+  test('givenSameResultTwice_whenButtonsPressed_thenEachPressIsAnnounced', async ({ page }) => {
+    const lab = await openLab(page);
+    const region = lab.locator('[data-announce]');
+    await lab.getByRole('button', { name: 'Change the signature' }).click();
+    await expect(region).toHaveText(/Rejected/);
+    // Record every text the region takes: the same verdict again must still be a change.
+    await region.evaluate((element) => {
+      const seen: string[] = [];
+      (window as unknown as { seen: string[] }).seen = seen;
+      new MutationObserver(() => seen.push(element.textContent ?? '')).observe(element, { childList: true, characterData: true, subtree: true });
+    });
+    await lab.getByRole('button', { name: 'Change one byte of the body' }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { seen: string[] }).seen)).toEqual(['', expect.stringMatching(/^Rejected/)]);
+  });
+
   test('givenVerdictChange_whenAnnounced_thenTheStatusRegionSaysTheVerdictAndTheReasonInWords', async ({ page }) => {
     const lab = await openLab(page);
-    const status = lab.getByRole('status').filter({ hasText: /Accepted|Rejected/ });
+    const status = lab.locator('[data-announce]');
     await lab.getByRole('button', { name: 'Change the signature' }).click();
     await expect(status).toHaveText(/Rejected.*No v1 signature matches/);
     await lab.getByRole('button', { name: 'Reset' }).click();
@@ -332,6 +372,8 @@ test.describe('signature lab: privacy and loading', () => {
     await field(lab, 'body').fill('{"typed":"by the visitor"}');
     await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
     expect(await fieldValues(lab)).toEqual(['', '', '', '', '']);
+    for (const name of ['signed', 'computed', 'items', 'skew', 'body-bytes', 'signed-bytes']) await expect(lab.locator(`[data-out="${name}"]`)).toHaveText('');
+    await expect(lab.locator('[data-announce]')).toHaveText('');
     await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
     await expectAccepted(lab);
   });
@@ -356,8 +398,26 @@ test.describe('signature lab: privacy and loading', () => {
     await expect(lab.locator('[data-lab-method]')).toContainText('more than 300 seconds');
     await expect(lab.locator('[data-lab-instrument]')).toBeHidden();
     await expect(lab.getByRole('button')).toHaveCount(0);
+    await expect(lab.locator('[data-lab-live]').first()).toBeHidden();
     await expect(lab.getByRole('textbox')).toHaveCount(0);
     await context.close();
+  });
+
+  test('givenNoWebCrypto_whenPlaygroundLoaded_thenTheLabSaysSoAndShowsNoControl', async ({ page }) => {
+    await page.addInitScript(() => { Object.defineProperty(globalThis.crypto, 'subtle', { value: undefined }); });
+    await page.goto(PAGE, { waitUntil: 'networkidle' });
+    const lab = page.locator('signature-lab');
+    await expect(lab.locator('[data-lab-unsupported]')).toBeVisible();
+    await expect(lab.locator('[data-lab-instrument]')).toBeHidden();
+    await expect(lab.locator('[data-lab-method]')).toBeVisible();
+  });
+
+  test('givenSingleLineField_whenEnterPressed_thenNoLineBreakIsAdded', async ({ page }) => {
+    const lab = await openLab(page);
+    await field(lab, 'id').focus();
+    await page.keyboard.press('Enter');
+    await expectAccepted(lab);
+    await expect(field(lab, 'id')).toHaveValue(A.id);
   });
 
   test('givenOtherPages_whenLoaded_thenTheLabIsNeitherDefinedNorLoaded', async ({ page }) => {

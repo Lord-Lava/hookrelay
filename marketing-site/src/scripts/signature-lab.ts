@@ -12,6 +12,7 @@ const FIELD_NAMES = ['secret', 'id', 'timestamp', 'signatureHeader', 'body'] as 
 /** The data-field and data-part name of each request member. */
 const DOM_NAME: Record<FieldName, string> = { secret: 'secret', id: 'id', timestamp: 'timestamp', signatureHeader: 'signature', body: 'body' };
 const ANNOUNCE_DELAY = 600;
+const ANNOUNCE_REPEAT_DELAY = 50;
 
 /** A request read member by member through its DOM name. */
 function readRequest(get: (domName: string) => string): LabRequest {
@@ -33,7 +34,13 @@ class SignatureLab extends HTMLElement {
 
   connectedCallback(): void {
     const instrument = this.querySelector<HTMLElement>('[data-lab-instrument]');
-    if (instrument === null || !globalThis.crypto?.subtle) return;
+    if (instrument === null) return;
+    if (!globalThis.crypto?.subtle) {
+      // WebCrypto exists only in secure contexts: say so instead of leaving the lab silently absent.
+      const notice = this.querySelector<HTMLElement>('[data-lab-unsupported]');
+      if (notice !== null) notice.hidden = false;
+      return;
+    }
     for (const block of this.querySelectorAll<HTMLElement>('[data-preset]')) {
       const part = (name: string): string => block.querySelector(`[data-part="${name}"]`)?.textContent ?? '';
       this.#presets.set(block.dataset.preset ?? '', readRequest(part));
@@ -49,6 +56,10 @@ class SignatureLab extends HTMLElement {
     this.addEventListener('input', (event) => {
       if (event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLInputElement && event.target.type === 'text')) this.#verify('later');
     }, { signal });
+    // webhook-id, the signature header and the secret are one-line values: Enter adds no line break.
+    this.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && event.target instanceof HTMLTextAreaElement && event.target.dataset.field !== 'body') event.preventDefault();
+    }, { signal });
     this.addEventListener('change', (event) => {
       if (!(event.target instanceof HTMLInputElement) || event.target.type !== 'radio') return;
       if (event.target.name === 'lab-vector') this.#load(event.target.dataset.presetKey ?? '');
@@ -63,7 +74,7 @@ class SignatureLab extends HTMLElement {
       this.#verify('now');
     }, { signal });
     // Typed values never outlive the page: cleared when it is hidden, the vector reloaded if it returns.
-    window.addEventListener('pagehide', () => { for (const field of this.#fields.values()) field.value = ''; }, { signal });
+    window.addEventListener('pagehide', () => this.#clear(), { signal });
     window.addEventListener('pageshow', (event) => {
       if (event.persisted) {
         this.#reset();
@@ -72,6 +83,7 @@ class SignatureLab extends HTMLElement {
     }, { signal });
     this.#reset();
     instrument.hidden = false;
+    for (const note of this.querySelectorAll<HTMLElement>('[data-lab-live]')) note.hidden = false;
     this.#verify('silent');
   }
 
@@ -170,7 +182,7 @@ class SignatureLab extends HTMLElement {
     const reasons = new Set<string>();
     if (result?.accepted) reasons.add('accepted');
     if (result?.timestamp === 'outside') reasons.add('outside');
-    if (result?.timestamp === 'outside' && device) reasons.add('device-clock');
+    if (result?.timestamp === 'outside' && device && loaded !== null && request.timestamp === loaded.timestamp) reasons.add('device-clock');
     if (result?.timestamp === 'malformed') reasons.add('malformed-timestamp');
     if (result?.secret === 'malformed') reasons.add('secret');
     if (result?.signature === 'no-v1-item') reasons.add('no-v1-item');
@@ -193,6 +205,17 @@ class SignatureLab extends HTMLElement {
     for (const option of container.querySelectorAll<HTMLElement>(':scope [data-when]')) {
       if (option.closest('[data-check], [data-lab-verdict]') === container) option.hidden = option.dataset.when !== state;
     }
+  }
+
+  /** Empties every field and every value shown from them (pagehide), so nothing typed stays in a cached page. */
+  #clear(): void {
+    this.#run += 1;
+    clearTimeout(this.#announceTimer);
+    for (const field of this.#fields.values()) field.value = '';
+    for (const element of this.querySelectorAll<HTMLElement>('[data-out]')) element.replaceChildren();
+    const region = this.querySelector<HTMLElement>('[data-announce]');
+    if (region !== null) region.textContent = '';
+    this.#announced = '';
   }
 
   #output(name: string, value: string): void {
@@ -254,9 +277,15 @@ class SignatureLab extends HTMLElement {
         .flatMap((row) => [...row.querySelectorAll<HTMLElement>('.lab__check-state [data-when]')])
         .filter((element) => !element.hidden).map((element) => (element.textContent ?? '').trim());
       const message = [...verdict, ...failing].map((text) => `${text}.`).join(' ');
-      if (message === this.#announced) return;
+      if (when === 'silent' || (when === 'later' && message === this.#announced)) {
+        this.#announced = message;
+        return;
+      }
       this.#announced = message;
-      if (when !== 'silent') region.textContent = message;
+      // A button press is always answered, even with the same result: the region is emptied first,
+      // so the repeated message is a change that assistive technology announces.
+      region.textContent = '';
+      this.#announceTimer = setTimeout(() => { region.textContent = message; }, ANNOUNCE_REPEAT_DELAY);
     };
     if (when === 'later') this.#announceTimer = setTimeout(say, ANNOUNCE_DELAY);
     else say();
