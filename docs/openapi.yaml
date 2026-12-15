@@ -74,7 +74,8 @@ info:
     echoed unchanged. Any other value, or none, is replaced by a random UUID.
     The API is served over HTTPS; a plain-HTTP request is redirected and never reaches the API,
     so use https:// only and never send your key over HTTP. Responses over HTTPS carry
-    Strict-Transport-Security (max-age=31536000; includeSubDomains). Some responses come from the
+    Strict-Transport-Security (max-age=31536000; includeSubDomains), except the edge's own 431
+    and 400 described next, which carry none. Some responses come from the
     public edge in front of the API and carry no problem body and no X-Request-Id: 404 for the
     management and internal paths the edge blocks, 413 for a request body above 1 MB, and 431 or
     400 for request headers above 16 KB or a malformed request, all for requests that never reach
