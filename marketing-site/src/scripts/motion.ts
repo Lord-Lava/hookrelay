@@ -16,8 +16,14 @@
 // 3. A component's own Pause: it stays paused until its own Play; releasing the page-level pause,
 //    the tab becoming visible again or the component scrolling back into view never resumes it.
 // 4. Hidden tab and off-screen: running animations pause and resume automatically, but never
-//    override 1 to 3.
-// The state is not stored: it lasts as long as the page.
+//    override 1 to 3. A component's own Play under the page-level pause survives them (it resumes
+//    when the tab or the component is back), and releasing the page-level pause also resumes what
+//    they stopped meanwhile.
+// One-time starts (the hero's single autoplay): a page-level pause that suppressed one uses it up,
+// so releasing the pause later never starts a surprise playback.
+// CSS animations (nonessential emphasis) follow through html[data-motion-paused] (base.css), which
+// sets animation-play-state: paused everywhere while the page-level pause is on.
+// The state is not stored: it lasts as long as the page (pending decision 205).
 
 export interface MotionState {
   reduced: boolean;

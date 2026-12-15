@@ -72,6 +72,19 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
   The backend sources the engine ports are tripwires of `contract-ref.json` (hash only), pinned in
   `src/sim/ported-sources.json`; `tools/sim-parity/generate.sh` (JDK 25 and git) regenerates the
   parity vectors of `src/sim/parity/` from the backend's own `RetryScheduler` at the tag.
+- **Motion** (MW.3, authorisation section 10). Every moving component follows the page's motion
+  controller (`src/scripts/motion.ts`); pages with motion pass `motion` to `Base`, which shows the
+  page-level "Pause animations" toggle (`<motion-control>`, `aria-pressed`) in the header and the
+  phone menu. Precedence, the same for every component and tested in `e2e/motion.spec.ts`:
+  1. reduced motion (read live): no autoplay, no tweening, static states, discrete steps only;
+  2. the page-level pause: running animations stop and nothing autoplays; a component's own Play
+     is honoured for that component and survives a hidden tab or scrolling; pausing the page again
+     stops it; releasing the pause resumes what it (or a hidden tab or scrolling meanwhile)
+     stopped, and a pause that suppressed a one-time autoplay uses it up;
+  3. a component's own Pause: only its own Play resumes it;
+  4. hidden tab and off screen: automatic pause and resume, never against 1 to 3.
+  CSS animations pause through `html[data-motion-paused]` (`src/styles/base.css`). The choice lasts
+  as long as the page. `/how-it-works/` shows Figure 1 statically, without its script.
 - **Figures** illustrate documented behaviour, are labelled "Illustrative" and are never product
   screens. The homepage shows a technical figure (Figure 4, a delivery record) where the dashboard
   capture will go in MW.7; dashboard captures are dark-first (decision 105).

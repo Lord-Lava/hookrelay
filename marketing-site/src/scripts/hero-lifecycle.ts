@@ -12,7 +12,9 @@
 // - Text: none of its own. Every string it shows is already in the page (registered copy).
 // - Motion: it follows the page's motion controller (src/scripts/motion.ts) and its precedence:
 //   reduced motion, then the page-level pause, then its own Pause, then hidden tab and off screen.
-import { motion } from './motion.ts';
+//   Its own Play under the page-level pause survives a hidden tab or scrolling away and back; a
+//   page-level pause that suppressed the one autoplay uses it up.
+import { motion, type MotionState } from './motion.ts';
 
 interface Cue {
   key: string;
@@ -70,6 +72,10 @@ class HeroLifecycle extends HTMLElement {
   private clock: Animation | null = null;
   private state: State = 'rest';
   private pausedBy: PausedBy = 'none';
+  /** The visitor pressed this figure's Play under the page-level pause: hidden tab and off screen still pause and resume it. */
+  private override = false;
+  /** The button listeners of the current connection (removed when the element leaves the page). */
+  private wiring: AbortController | null = null;
   private cleanups: (() => void)[] = [];
   private started = false;
   private inView = false;
@@ -94,10 +100,12 @@ class HeroLifecycle extends HTMLElement {
     this.status = this.querySelector('[data-hero-status]');
     // The transcript carries the figure for assistive technology while the drawing changes.
     for (const svg of this.querySelectorAll('svg.fig')) svg.setAttribute('aria-hidden', 'true');
-    this.toggle?.addEventListener('click', () => this.onToggle());
-    this.previous?.addEventListener('click', () => this.step(-1));
-    this.next?.addEventListener('click', () => this.step(1));
-    this.querySelector('[data-action="restart"]')?.addEventListener('click', () => this.restart());
+    this.wiring = new AbortController();
+    const { signal } = this.wiring;
+    this.toggle?.addEventListener('click', () => this.onToggle(), { signal });
+    this.previous?.addEventListener('click', () => this.step(-1), { signal });
+    this.next?.addEventListener('click', () => this.step(1), { signal });
+    this.querySelector('[data-action="restart"]')?.addEventListener('click', () => this.restart(), { signal });
     // The compositions switch on a container query (the page's width in rem, so enlarged text
     // counts too): rebuild when the composition shown changes.
     let shown = this.visibleSvg();
@@ -126,32 +134,40 @@ class HeroLifecycle extends HTMLElement {
 
   /** Removed from the page (or the page left): stop everything and let go of every observer. */
   disconnectedCallback(): void {
+    this.wiring?.abort();
+    this.wiring = null;
     for (const cleanup of this.cleanups.splice(0)) cleanup();
     for (const animation of this.fading) animation.cancel();
     cancelAnimationFrame(this.frame);
     this.teardown();
+    this.pausedBy = 'none';
+    this.override = false;
+    this.setState('rest');
     delete this.dataset.ready;
   }
 
   // ==================== MOTION CONTROLLER ====================
 
-  private onMotion(state: { reduced: boolean; paused: boolean; hidden: boolean }, previous: { reduced: boolean; paused: boolean; hidden: boolean }): void {
+  private onMotion(state: MotionState, previous: MotionState): void {
     // 1. Reduced motion turned on: the rest frame at once, the transcript open.
     if (state.reduced && !previous.reduced) {
       this.pausedBy = 'none';
+      this.override = false;
       this.cancelRewind();
       this.showRest();
       this.querySelector<HTMLDetailsElement>('[data-transcript]')?.setAttribute('open', '');
       return;
     }
-    // 2. The page-level pause: stop what runs; on release, resume only what it stopped.
+    // 2. The page-level pause: stop what runs (an explicit Play under it included); on release,
+    //    resume what it stopped, or what a hidden tab or scrolling stopped meanwhile.
     if (state.paused && !previous.paused) {
       this.cancelRewind();
+      this.override = false;
       if (this.state === 'playing' || this.pausedBy === 'auto') {
         if (this.state === 'playing') this.pause();
         this.pausedBy = 'page';
       }
-    } else if (!state.paused && previous.paused && this.pausedBy === 'page') {
+    } else if (!state.paused && previous.paused && (this.pausedBy === 'page' || this.pausedBy === 'auto')) {
       if (this.inView && !state.hidden && !state.reduced) this.resume();
       else this.pausedBy = 'auto';
     }
@@ -159,9 +175,14 @@ class HeroLifecycle extends HTMLElement {
     if (state.hidden && !previous.hidden && this.state === 'playing') {
       this.pause();
       this.pausedBy = 'auto';
-    } else if (!state.hidden && previous.hidden && this.pausedBy === 'auto' && this.inView && !state.paused) {
+    } else if (!state.hidden && previous.hidden && this.pausedBy === 'auto' && this.inView && this.mayRun()) {
       this.resume();
     }
+  }
+
+  /** Whether an automatic pause (hidden tab, off screen) may end now: no page-level pause, or an explicit Play under it. */
+  private mayRun(): boolean {
+    return !motion().state.reduced && (!motion().state.paused || this.override);
   }
 
   private resume(): void {
@@ -187,16 +208,21 @@ class HeroLifecycle extends HTMLElement {
       return;
     }
     if (!this.inView) return;
-    if (this.pausedBy === 'auto' && !motion().state.hidden && !motion().state.paused) {
+    if (this.pausedBy === 'auto' && !motion().state.hidden && this.mayRun()) {
       this.resume();
       return;
     }
-    if (!this.started && motionWelcome()) {
+    if (this.started) return;
+    if (motionWelcome()) {
       this.started = true;
       void smoothFrames().then((smooth) => {
-        // Motion may have stopped being welcome during the probe (re-review N4).
-        if (smooth && motionWelcome() && this.state === 'rest' && this.shownStep === this.lastStep()) void this.rewindAndPlay();
+        // Motion may have stopped being welcome during the probe (re-review N4), or the figure left the page.
+        if (this.isConnected && smooth && motionWelcome() && this.state === 'rest' && this.shownStep === this.lastStep()) void this.rewindAndPlay();
       });
+    } else if (motion().state.paused) {
+      // The page-level pause suppressed the one autoplay: it is used up, so releasing the pause
+      // later never starts a surprise playback; the visitor uses Play.
+      this.started = true;
     }
   }
 
@@ -213,6 +239,7 @@ class HeroLifecycle extends HTMLElement {
     for (const animation of fading) animation.cancel();
     this.fading = [];
     delete this.dataset.phase;
+    if (!this.isConnected) return;
     // Reduced motion turned on, or the visitor pressed a control, during the rewind (re-review N4).
     if (!motionWelcome() || this.state !== 'rest') {
       if (this.state === 'rest') this.showRest();
@@ -230,6 +257,7 @@ class HeroLifecycle extends HTMLElement {
       this.pausedBy = 'user';
     } else if (this.state === 'paused') {
       // An explicit Play is honoured even under the page-level pause (for this figure only).
+      this.override = motion().state.paused;
       this.resume();
     } else {
       this.restart();
@@ -237,6 +265,7 @@ class HeroLifecycle extends HTMLElement {
   }
 
   private restart(): void {
+    this.override = motion().state.paused;
     this.pausedBy = 'none';
     this.build(0);
     this.play();
@@ -309,6 +338,7 @@ class HeroLifecycle extends HTMLElement {
 
   /** The rest frame: no animation at all, so the figure is its static markup. */
   private showRest(): void {
+    this.override = false;
     this.teardown();
     this.setState('rest');
     this.showStep(this.lastStep());
