@@ -98,7 +98,7 @@ npm run preview               # serves dist/ with public/_headers and gzip on ht
 scripts/run-in-container.sh lint test     # ESLint and the unit tests, offline, read-only (Docker)
 scripts/e2e-in-container.sh               # Playwright: Chromium, Firefox, WebKit (Docker)
 scripts/lighthouse-in-container.sh        # Lighthouse self-test, then every page (Docker)
-scripts/render-in-container.sh OUT_DIR    # review renders, both themes, four widths (Docker)
+scripts/render-in-container.sh OUT_DIR    # review renders, both themes, four widths and 200 % text (Docker)
 scripts/record-in-container.sh OUT_DIR    # review screen recordings (Docker)
 tools/fonts/build-fonts.sh                # rebuilds the font subsets, offline second stage, reproducible (Docker)
 scripts/og-in-container.sh [--check]      # renders (or checks) the Open Graph image (Docker)
