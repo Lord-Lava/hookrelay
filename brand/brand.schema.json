@@ -10,7 +10,7 @@
     "$schema": { "const": "./brand.schema.json" },
     "$comment": { "type": "string" },
     "provisional": { "type": "boolean", "description": "True until the maintainer approves the final name; the marketing site reads it." },
-    "productName": { "$ref": "#/$defs/name", "description": "The product name in prose, titles, the dashboard, email, Keycloak and the backend's wire values that carry the name (the webhook User-Agent)." },
+    "productName": { "$ref": "#/$defs/name", "description": "The product name in prose, titles, the dashboard, email, Keycloak and the backend's wire values that carry the name (the webhook User-Agent). It must also be an RFC 9110 token (no spaces), because it is the User-Agent's product; scripts/build-brand.py refuses any other when it builds Brand.java." },
     "shortName": { "$ref": "#/$defs/name", "description": "The short form for tight UI; equal to the name today." },
     "wordmark": {
       "type": "object",

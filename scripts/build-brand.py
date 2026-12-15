@@ -117,8 +117,21 @@ def frontend_brand_module(brand):
                                                'WORDMARK': ts_string(brand['wordmark']['text'])})
 
 
+# An RFC 9110 token (section 5.6.2): the product of a User-Agent (section 10.1.5) is one token.
+HTTP_TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+
+
 def brand_java(brand):
-    return fill('Brand.java.template', {'PRODUCT_NAME': java_string(brand['productName'])})
+    """Brand.java. The backend's name is the product token of the webhook User-Agent
+    (<name>-Webhooks/1) and of the email provider client's (<name>/<version>), so a name that is not
+    an RFC 9110 token (a two-word name, for example) is refused rather than written into a header
+    that receivers would misparse."""
+    name = brand['productName']
+    if not HTTP_TOKEN.match(name):
+        raise BrandError(f'productName {name!r} is not an RFC 9110 token, but Brand.PRODUCT_NAME is the product of the'
+                         ' webhook and email User-Agents: choose a name without spaces, or add a separate User-Agent'
+                         ' product field to the registry')
+    return fill('Brand.java.template', {'PRODUCT_NAME': java_string(name)})
 
 
 def local_realm(brand, template=None):
