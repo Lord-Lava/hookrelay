@@ -4,8 +4,9 @@ import { defineConfig, devices } from '@playwright/test';
  * End-to-end gates of the built marketing site (plan 14; MW.2): the build is served by
  * scripts/serve.ts with dist/_headers applied and gzip, and every page is checked in Chromium,
  * Firefox and WebKit for axe violations in both themes, CSP violations, requests that leave the
- * origin, keyboard journeys, reflow at eight widths and with enlarged text, the theme bootstrap, fonts and byte budgets. The
- * browsers come from the digest-pinned Playwright image (scripts/e2e-in-container.sh).
+ * origin, keyboard journeys, reflow at eight widths and with enlarged text, the theme bootstrap,
+ * fonts and byte budgets. The browsers come from the digest-pinned Playwright image
+ * (scripts/e2e-in-container.sh).
  */
 const PORT = 4323;
 

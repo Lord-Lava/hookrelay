@@ -52,7 +52,11 @@ async function watch(page: Page): Promise<Watch> {
  *   keyboard-reachable region (a tabindex="0" element with aria-label or aria-labelledby), so a
  *   keyboard or screen-reader user may not find or reach the hidden part.
  * Intentional contained scrolling, such as code listings and Figure 4's table, is allowed because
- * it is named and focusable. SVG internals and visually hidden text are excluded.
+ * it is named and focusable. An aria-labelledby name counts only if it points at elements with
+ * text. SVG internals and visually hidden text are excluded.
+ * Not detected: content that spills out of a fixed-height box with overflow visible, clip-path
+ * clipping and overflow towards the start side, which scrolling cannot reach. The renders at
+ * 200 % text are for reviewing those.
  */
 async function layoutProblems(page: Page): Promise<string[]> {
   return page.evaluate(() => {
@@ -72,7 +76,9 @@ async function layoutProblems(page: Page): Promise<string[]> {
         problems.push(`clipped ${name(element)} (${wider ? 'inline' : 'block'} axis)`);
       }
       if ((scrolls(style.overflowX) && wider) || (scrolls(style.overflowY) && taller)) {
-        const labelled = Boolean(element.getAttribute('aria-label')?.trim() || element.getAttribute('aria-labelledby')?.trim());
+        const named = (element.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean)
+          .some((id) => Boolean(document.getElementById(id)?.textContent?.trim()));
+        const labelled = Boolean(element.getAttribute('aria-label')?.trim()) || named;
         if (!labelled || element.getAttribute('tabindex') !== '0') problems.push(`unlabelled scrolling ${name(element)}`);
       }
     }
@@ -98,6 +104,8 @@ test.describe('layout detector', () => {
       ['unfocusable named scrolling', '<div class="d" aria-label="Table" style="width:100px;overflow-x:auto"><span style="display:inline-block;width:200px">x</span></div>', ['unlabelled scrolling div.d']],
       ['page overflow', '<div class="e" style="width:400px">x</div>', ['page overflow 80px']],
       ['labelled contained scrolling', '<div class="f" role="region" tabindex="0" aria-label="Table" style="width:100px;overflow-x:auto"><span style="display:inline-block;width:200px">x</span></div>', []],
+      ['scrolling named by a missing element', '<div class="h" role="region" tabindex="0" aria-labelledby="nowhere" style="width:100px;overflow-x:auto"><span style="display:inline-block;width:200px">x</span></div>', ['unlabelled scrolling div.h']],
+      ['scrolling named by an element with text', '<p id="t">Table</p><div class="i" role="region" tabindex="0" aria-labelledby="t" style="width:100px;overflow-x:auto"><span style="display:inline-block;width:200px">x</span></div>', []],
       ['content that fits', '<div class="g" style="width:100px;overflow:hidden"><span>x</span></div>', []],
     ];
     for (const [kind, html, expected] of cases) {
@@ -106,7 +114,6 @@ test.describe('layout detector', () => {
     }
   });
 });
-
 
 test.describe('every page', () => {
   for (const path of PAGES) {
@@ -177,8 +184,10 @@ test.describe('every page', () => {
       // Text-only enlargement (maintainer review F02): the root font size doubles at full width, as
       // a reader's text-size setting or text-only zoom does, so every breakpoint must follow the text.
       // At 320 px this is a 10rem layout, half the WCAG 1.4.10 reflow width, as a small phone with
-      // its text size raised gives. Nothing may clip there either (maintainer decision 174).
-      for (const width of WIDTHS) {
+      // its text size raised gives. Nothing may clip there either (maintainer decision 174). 305 px is
+      // a 320 px window less a classic 15 px scrollbar, as on Windows, which the narrowest tier's
+      // tighter panels leave room for.
+      for (const width of [305, ...WIDTHS]) {
         await page.setViewportSize({ width, height: 800 });
         await page.goto(path);
         await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
