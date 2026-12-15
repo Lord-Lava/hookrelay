@@ -709,18 +709,20 @@ of them succeeded and the shards' results pass the check above. A cancelled or s
 it too, except for a documentation-only pull request. The parts:
 
 - `changes`, `gradle-dependencies` (see [Caches](#caches)), `checks` and the three shard jobs.
+- `sbom`: the application SBOM (`cyclonedxBom`) on a runner of its own, at the same time as
+  `images`; its reports go to the artifact `package-reports`. Until 2026-12-16 it ran in `images`
+  beside the five builds, where its Gradle competed with the backend image build for the runner's
+  four CPUs.
 - `images`: every image of the run is built once, here, and the five builds run at the same time,
   each build's log printed in a group of its own: the image built from source with strict
   dependency verification (its Gradle seeded with the restored dependency cache; see
   [Caches](#caches)), the dashboard image `hookrelay-frontend:local`, the PostgreSQL image,
   the Keycloak image and the Newman test tool, under a 20-minute step deadline (below the job's 30),
   so the `always()` upload of the build logs as `image-build-logs` (7 days) still runs after a hung
-  build. Meanwhile the application SBOM (`cyclonedxBom`) runs
-  on the runner; no jar is built there, because the image build's own `bootJar` is the jar that
-  ships. Then the dashboard image's contract and the build-context test
+  build. No Gradle runs on the runner and no jar is built there, because the image build's own
+  `bootJar` is the jar that ships. Then the dashboard image's contract and the build-context test
   `scripts/test_frontend_build_context.sh`; `scripts/ci-images.py save` records the five image IDs
-  as a job output and saves the images as the artifact `e2e-images`; the SBOM's reports go to
-  `package-reports`.
+  as a job output and saves the images as the artifact `e2e-images`.
 - Four jobs that need `images` and run in parallel. Each downloads `e2e-images` and runs
   `scripts/ci-images.py load` with the images it uses (`--image`). The script fails unless the
   artifact holds exactly the five recorded images with their recorded archive names, IDs and
@@ -737,10 +739,11 @@ it too, except for a documentation-only pull request. The parts:
     application image, the Newman image and the repository's secrets, the PostgreSQL, Keycloak and
     dashboard images (the dashboard's under the report name `frontend`, with
     `scripts/check-frontend-sbom.py`), and the third-party deployment images. It puts
-    `package-reports` back into `build-and-image-reports`. When `images` fails, `image-scans` is
-    skipped and `build-and-image-reports` is not uploaded at all; `package-reports` (uploaded by
-    `images` with `if: always()`) and `image-build-logs` (each image build's log, also after a
-    failure, timeout or cancellation) are then the evidence.
+    `package-reports` back into `build-and-image-reports` (it needs `sbom` for that artifact only:
+    its scans run whatever `sbom`'s result, and `build` fails on a failed `sbom`). When `images`
+    fails, `image-scans` is skipped and `build-and-image-reports` is not uploaded at all;
+    `package-reports` (uploaded by `sbom` with `if: always()`) and `image-build-logs` (each image
+    build's log, also after a failure, timeout or cancellation) are then the evidence.
   - `frontend-e2e` (the four stack images, with the same pinned Temurin; step F.3: a matrix over each
     browser of `frontend/playwright.config.ts`, Chromium and Firefox, and each shard of
     `frontend/e2e-shards.txt`, each on its own runner with its own stack; each loads `e2e-images`,

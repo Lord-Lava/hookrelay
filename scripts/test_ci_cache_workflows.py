@@ -780,6 +780,32 @@ class GradleSeedWorkflowTest(unittest.TestCase):
         self.assertEqual(['verify.yml/images'], [where for where, command in builds if SEED_CONTEXT in command])
         self.assertEqual(UNSEEDED_BUILDS, sorted(where for where, command in builds if '--build-context' not in command))
 
+    def test_givenImagesJob_whenRead_thenNoGradleRunsOnItsRunnerBesideTheImageBuilds(self):
+        # When: the application SBOM ran here beside the five builds and competed with the backend
+        # image build for the runner's CPUs; it is the sbom job's now
+        steps = load('verify.yml').jobs['images'].steps
+
+        # Then
+        self.assertEqual([], [step.fields.get('name') for step in steps if GRADLE_RUN.search(step.run)])
+        self.assertEqual([], [step.uses for step in steps if step.uses.startswith('actions/setup-java@')])
+
+    def test_givenSbomJob_whenRead_thenItWritesPackageReportsThatImageScansRestores(self):
+        # Given
+        verify = load('verify.yml')
+        sbom, scans = verify.jobs['sbom'], verify.jobs['image-scans']
+
+        # When
+        uploads = [step.maps['with'] for step in sbom.steps if step.uses.startswith('actions/upload-artifact@')]
+        restores = [step for step in scans.steps if step.maps['with'].get('name') == 'package-reports']
+
+        # Then: the SBOM of a restored module cache, uploaded also after a failure, restored when it exists
+        self.assertIn('scripts/gradle-ci.sh gradle-sbom clean cyclonedxBom', '\n'.join(step.run for step in sbom.steps))
+        self.assertEqual([{'name': 'package-reports', 'path': 'backend/build/reports/', 'retention-days': '14'}], uploads)
+        self.assertEqual(['always()'], [step.condition for step in sbom.steps if step.uses.startswith('actions/upload-artifact@')])
+        self.assertEqual(['changes', 'images', 'sbom'], scans.needs)
+        self.assertEqual(["needs.sbom.result == 'success'"], [step.condition for step in restores])
+        self.assertIn('sbom', verify.jobs['build'].needs)
+
     def test_givenRelease_whenRead_thenTheShippedImageIsBuiltFromAnEmptyGradleHome(self):
         # When
         violations = release_isolation_violations(load('release.yml'))

@@ -1215,7 +1215,7 @@ above) and is first used here.
 - Use: jobs `image-smoke`, `image-topology`, `image-scans` and `frontend-e2e` (one per browser)
   download the artefact `e2e-images` (the five images the `images` job built once, kept for one
   day) instead of building them again, and `image-scans` downloads `package-reports` (the SBOM's
-  reports of `images`); `contents: read` only. Dependabot's `github-actions` ecosystem proposes its updates.
+  reports of the `sbom` job, of `images` before 2026-12-16); `contents: read` only. Dependabot's `github-actions` ecosystem proposes its updates.
 
 ### The dashboard image's base and packages
 
