@@ -316,6 +316,24 @@ class TourTest(unittest.TestCase):
         self.assertEqual(problems, ['two.png is not a PNG', 'big.png has 308 bytes, more than 100', 'gone.png was not captured',
                                     'the screens have 332 bytes together, more than 300'])
 
+    def test_givenTourSpec_whenRead_thenNoColourSchemeEmulatedAndEveryCaptureAssertsTheDefaultDarkTheme(self):
+        # Given: the dashboard takes its theme from the theme cookie, dark without one (maintainer
+        # decision 105), so the tour must neither emulate a colour scheme nor set that cookie
+        source = (REPOSITORY / 'docs-site' / 'e2e-quickstart' / 'tour.spec.ts').read_text(encoding='utf-8')
+
+        # When: the capture function, up to its closing brace in column 0 (the formatter's layout)
+        capture = re.search(r'async function capture\(.*?\n}\n', source, re.S)
+
+        # Then: every screenshot is taken by it, after the page is asserted to render the dark theme
+        self.assertFalse('colorScheme' in source, 'tour.spec.ts emulates a colour scheme')
+        self.assertFalse('hr_theme' in source or 'addCookies' in source, 'tour.spec.ts sets a cookie')
+        self.assertIsNotNone(capture, 'tour.spec.ts has a capture function')
+        body = capture.group(0)
+        self.assertEqual(source.count('page.screenshot('), body.count('page.screenshot('), 'every screenshot goes through capture()')
+        for assertion in ("toHaveAttribute('data-theme', 'dark')", "toHaveCSS('color-scheme', 'dark')"):
+            self.assertIn(assertion, body)
+            self.assertLess(body.index(assertion), body.index('page.screenshot('))
+
 
 def rgb_png(rows, alpha=None):
     """An 8-bit RGB PNG (RGBA with `alpha`) of rows of (r, g, b) tuples, row y using filter type y % 5,

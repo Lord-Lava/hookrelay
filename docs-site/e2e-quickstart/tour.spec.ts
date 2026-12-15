@@ -9,7 +9,8 @@ import { required, signIn, stateFile, users } from './support.ts';
  * synthetic organization of scripts/verify-docs-quickstart.py --screenshots (fixed names and times;
  * the organization's, projects' and keys' IDs are fixed, the endpoints', events' and deliveries' IDs
  * change on every run; state file tour.json), with the browser's clock frozen at the data set's
- * time, in UTC and en-GB, so relative times read the same on every run. The data set holds no real address, host
+ * time, in UTC and en-GB, so relative times read the same on every run. It captures the dashboard's
+ * default dark theme (no theme cookie; maintainer decision 105). The data set holds no real address, host
  * or secret: the user is dana.fischer@example.test, the endpoints are on receiver.example.com, and
  * the only key text on screen is the seeded keys' public prefix (their secrets are never shown).
  * Two phases: @tour-signin signs the tour user in once so the backend has its user row for the
@@ -42,6 +43,9 @@ function tour(): Tour {
 async function capture(page: Page, name: string, ready: Locator, endAt?: Locator): Promise<void> {
   await expect(ready).toBeVisible();
   await page.waitForLoadState('networkidle');
+  // The default theme that every visitor sees: no theme cookie, so the root layout renders dark.
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
   const main = await page.locator('main').boundingBox();
   expect(main, 'the page has a main region').not.toBeNull();
   const end = endAt === undefined ? null : await endAt.boundingBox();
@@ -63,10 +67,11 @@ test('givenTourUser_whenSignedIn_thenUserKnownToTheBackend', { tag: '@tour-signi
 });
 
 test('givenSeededOrganization_whenToured_thenEveryScreenCaptured', { tag: '@tour-capture' }, async ({ page }) => {
-  // Given: the seeded data set, the clock frozen at its time, a fixed viewport without motion
+  // Given: the seeded data set, the clock frozen at its time, a fixed viewport without motion, and
+  // no theme cookie (the dashboard's theme comes from it, not from the device's colour scheme)
   const seeded = tour();
   await page.setViewportSize(VIEWPORT);
-  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.clock.setFixedTime(new Date(seeded.time));
   await signIn(page, users()['tour']!, `/organizations/${seeded.organizationId}`);
   const heading = (name: string) => page.getByRole('heading', { level: 1, name });
