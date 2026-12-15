@@ -97,11 +97,15 @@ public class OutboxStore {
       """;
 
   /**
-   * Saturating counts through the two partial indexes, and the age of the oldest unpublished row:
+   * Three saturating counts through the partial indexes, and the age of the oldest unpublished row:
    * the minimum {@code created_at} of the PENDING and IN_FLIGHT rows is the first entry of {@code
    * idx_outbox_unpublished_created} (V23), one index probe whatever the backlog. The age is not
    * taken from {@code available_at}: every failed publish pushes that forward by its backoff, so
    * during a broker outage it reported minutes for rows that had waited much longer (finding F4).
+   * The delayed count ({@code PENDING} rows with {@code available_at > now()}, R9.2-GD2-DRAIN)
+   * returns at most the cap, like the others. With few delayed rows, the usual case, it is a range
+   * scan of {@code idx_outbox_pending_due} that reads only those rows; when the planner expects
+   * many it may scan sequentially, as the PENDING count does. Placeholders: the three caps.
    */
   private static final String BACKLOG_SAMPLE_SQL =
       """
@@ -113,7 +117,10 @@ public class OutboxStore {
               AS in_flight,
           (SELECT GREATEST(0, COALESCE(
                   extract(epoch FROM clock_timestamp() - min(created_at)), 0))
-              FROM outbox_messages WHERE status <> 'PUBLISHED') AS oldest_unpublished_age_seconds
+              FROM outbox_messages WHERE status <> 'PUBLISHED') AS oldest_unpublished_age_seconds,
+          (SELECT count(*) FROM (
+              SELECT 1 FROM outbox_messages WHERE status = 'PENDING' AND available_at > now()
+              LIMIT ?) delayed) AS delayed
       """;
 
   private static final Comparator<ClaimedRow> CLAIM_ORDER =
@@ -214,7 +221,8 @@ public class OutboxStore {
   }
 
   /**
-   * Samples the backlog: saturating PENDING and IN_FLIGHT counts and the oldest unpublished age.
+   * Samples the backlog: saturating PENDING, IN_FLIGHT and delayed (PENDING, not due yet) counts
+   * and the oldest unpublished age.
    */
   public BacklogSample backlogSample() {
     return jdbcTemplate.queryForObject(
@@ -223,7 +231,9 @@ public class OutboxStore {
             new BacklogSample(
                 rs.getLong("pending"),
                 rs.getLong("in_flight"),
-                rs.getDouble("oldest_unpublished_age_seconds")),
+                rs.getDouble("oldest_unpublished_age_seconds"),
+                rs.getLong("delayed")),
+        BACKLOG_COUNT_CAP + 1,
         BACKLOG_COUNT_CAP + 1,
         BACKLOG_COUNT_CAP + 1);
   }

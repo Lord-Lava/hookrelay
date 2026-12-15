@@ -40,7 +40,7 @@ sequenceDiagram
     rect rgb(225, 238, 255)
         Note over ES,PG: tx: TransactionTemplate
         ES->>SS: isConfigured, no master key: 503 problem with Retry-After 5
-        ES->>PG: SELECT id FROM projects WHERE id = ? FOR UPDATE
+        ES->>PG: SELECT id FROM projects WHERE id = ? FOR NO KEY UPDATE
         ES->>PG: count nondeleted endpoints of the project, 1000 or more: 409
         ES->>SS: generateSecret: whsec_ plus standard base64 of 32 SecureRandom bytes
         ES->>SS: encrypt(secret, SecretBinding project ID and new endpoint ID)

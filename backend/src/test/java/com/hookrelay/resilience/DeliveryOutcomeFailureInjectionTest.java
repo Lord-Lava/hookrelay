@@ -40,10 +40,10 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <p>Nothing is mocked: the scheduled outbox publisher, the RabbitMQ fan-out consumer, the
  * dispatcher, the worker and the transport deliver to the loopback TLS receiver ({@link
- * AbstractDispatcherEnabledIntegrationTest}). The retry schedule has one step of one second (equal
- * jitter: 0.5 to 1.5 s), so a retry after 500 runs on its own, while a {@code Retry-After} of two
- * minutes visibly overrides it. Signatures are verified with the test's own JDK HMAC ({@link
- * DeliveryScenario#signatureMatches}), never with the production signer.
+ * AbstractDispatcherEnabledIntegrationTest}). The retry schedule has one step of two seconds, the
+ * shortest (equal jitter: 1 to 2 s), so a retry after 500 runs on its own, while a {@code
+ * Retry-After} of two minutes visibly overrides it. Signatures are verified with the test's own JDK
+ * HMAC ({@link DeliveryScenario#signatureMatches}), never with the production signer.
  */
 @Tag(Tags.FAILURE_INJECTION)
 class DeliveryOutcomeFailureInjectionTest extends AbstractDispatcherEnabledIntegrationTest {
@@ -52,7 +52,7 @@ class DeliveryOutcomeFailureInjectionTest extends AbstractDispatcherEnabledInteg
 
   @DynamicPropertySource
   static void retrySchedule(DynamicPropertyRegistry registry) {
-    registry.add("hookrelay.delivery.retry.schedule", () -> "1s");
+    registry.add("hookrelay.delivery.retry.schedule", () -> "2s");
   }
 
   @Autowired private JdbcTemplate jdbc;
@@ -131,7 +131,7 @@ class DeliveryOutcomeFailureInjectionTest extends AbstractDispatcherEnabledInteg
   @Test
   void
       givenReceiverAnswers429WithRetryAfter_whenEventDelivered_thenRetryScheduledByRetryAfterNotBySchedule() {
-    // Given: 429 with Retry-After of two minutes, far beyond the one-second schedule step
+    // Given: 429 with Retry-After of two minutes, far beyond the two-second schedule step
     Tenant tenant = scenario.tenant("r91-row9");
     String path = "/r91/row9";
     receiver
@@ -142,7 +142,7 @@ class DeliveryOutcomeFailureInjectionTest extends AbstractDispatcherEnabledInteg
     // When
     UUID event = scenario.ingest(tenant.project());
 
-    // Then: retryable, and due by the receiver's Retry-After, not by the one-second step
+    // Then: retryable, and due by the receiver's Retry-After, not by the two-second step
     UUID delivery = scenario.awaitStatus(tenant.project(), event, "RETRY_SCHEDULED");
     Map<String, Object> scheduled = scenario.delivery(tenant.project(), delivery);
     assertThat(scheduled)

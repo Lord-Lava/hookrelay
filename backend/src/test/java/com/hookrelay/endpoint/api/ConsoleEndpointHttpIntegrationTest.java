@@ -808,8 +808,10 @@ class ConsoleEndpointHttpIntegrationTest extends AbstractHookRelayIntegrationTes
       HttpResponse<String> created = creation.get(30, TimeUnit.SECONDS);
 
       // Then: no deadlock: the console deletion took the project row's key-share lock with its
-      // first lock, so the creation waited for its commit instead of the reverse; the URL is free
-      // again after the deletion, and each change has its audit as before
+      // first lock, and the creation's project row lock (FOR NO KEY UPDATE since the second ADR-019
+      // amendment of 2026-12-15) does not conflict with it either, so the creation waited for the
+      // deletion's commit on the URL; the URL is free again after the deletion, and each change
+      // has its audit as before
       assertThat(deleted.statusCode()).as(deleted.body()).isEqualTo(204);
       assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
       OpenApiContract.expect(deleted, 204);

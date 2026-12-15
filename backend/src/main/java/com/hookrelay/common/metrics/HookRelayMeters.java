@@ -70,6 +70,12 @@ public final class HookRelayMeters {
   /** Gauge, {@code status} = PENDING, IN_FLIGHT; saturating counts (R5.1a). */
   public static final String OUTBOX_BACKLOG = "hookrelay.outbox.backlog";
 
+  /**
+   * Gauge, no tags: PENDING rows not due yet, waiting out a publish backoff; saturating counts
+   * (R9.2-GD2-DRAIN).
+   */
+  public static final String OUTBOX_BACKLOG_DELAYED = "hookrelay.outbox.backlog.delayed";
+
   /** Gauge, seconds since the oldest unpublished row was created (R5.4b, maintainer-approved). */
   public static final String OUTBOX_OLDEST_UNPUBLISHED_AGE =
       "hookrelay.outbox.oldest_unpublished_age_seconds";
@@ -120,6 +126,12 @@ public final class HookRelayMeters {
 
   /** Counter, {@code outcome}, {@code status_class}, {@code error_code}: attempts made. */
   public static final String DELIVERY_ATTEMPTS = "hookrelay.delivery.attempts";
+
+  /**
+   * Timer (SLO buckets), no tags: from the claim's commit to the commit of the attempt's start, the
+   * dispatch part of an endpoint's lane cycle (R9.2-GD2-ISOLATION).
+   */
+  public static final String DELIVERY_CLAIM_TO_START = "hookrelay.delivery.claim_to_start";
 
   /** Timer (histogram), {@code outcome}: an attempt's time to response headers or failure. */
   public static final String DELIVERY_ATTEMPT_DURATION = "hookrelay.delivery.attempt.duration";
@@ -238,6 +250,7 @@ public final class HookRelayMeters {
           CONSOLE_KEYCLOAK_ADMIN_REQUESTS,
           CONSOLE_OFFBOARDING_STUCK,
           OUTBOX_BACKLOG,
+          OUTBOX_BACKLOG_DELAYED,
           OUTBOX_OLDEST_UNPUBLISHED_AGE,
           OUTBOX_PUBLISHED,
           OUTBOX_PUBLISH_FAILURES,
@@ -252,6 +265,7 @@ public final class HookRelayMeters {
           DISPATCHER_CLAIMED,
           DISPATCHER_REJECTIONS,
           DELIVERY_ATTEMPTS,
+          DELIVERY_CLAIM_TO_START,
           DELIVERY_ATTEMPT_DURATION,
           DELIVERY_TERMINAL,
           DELIVERY_RETRIES,

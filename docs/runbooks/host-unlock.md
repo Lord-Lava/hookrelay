@@ -53,8 +53,12 @@ checkout in `/opt/hookrelay`.
   host), so the first 15 minutes after a boot page nothing and the lock pages once.
 - After you start the VM (`az vm start`, for example after the 19:00 UTC auto-shutdown): every start
   needs an unlock, and a start without one is this runbook.
-- `https://<api host>/v1/endpoints` answers 503 without a body and the sign-in host answers 502, while
-  `deploy/bin/deploy.sh` last succeeded (Caddy runs, the backend and Keycloak do not).
+- `https://<api host>/v1/endpoints` answers 503 and the sign-in host answers 502, while
+  `deploy/bin/deploy.sh` last succeeded (Caddy runs, the backend and Keycloak do not). Since v0.4.1
+  that 503 is Caddy's own answer when no backend is ready, whatever the cause: the API's database
+  problem document (detail `Database is temporarily unavailable`) with `Retry-After: 2` and without
+  an `X-Request-Id`, so its detail alone does not mean that PostgreSQL is down; before v0.4.1 it had
+  no body.
 - `systemctl list-units --failed 'hookrelay-job@*'` lists scheduled jobs, and the journal says
   `refusing <job>: the host is locked`.
 

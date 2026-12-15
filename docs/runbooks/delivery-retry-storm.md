@@ -11,8 +11,9 @@ worker alerts.
 
 ## Severity
 
-Warning. Retries use exponential backoff with jitter and a per-project start rate (ADR-017,
-ADR-018), so a storm delays other work but does not starve other projects completely.
+Warning. Retries follow an explicit schedule with jitter (10 s to 10 h, ADR-018) and a
+per-project start rate (ADR-017), so a storm delays other work but does not starve other projects
+completely.
 
 ## Diagnosis
 

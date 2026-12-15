@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -310,7 +311,7 @@ class DispatchControlServiceTest {
     AtomicInteger claimedRows = new AtomicInteger();
     ThreadPoolExecutor workers = daemonPool(WORKERS);
     DeliveryWorker worker = mock(DeliveryWorker.class);
-    when(worker.process(any(), any(), any()))
+    when(worker.process(any(), any(), any(), anyLong()))
         .thenAnswer(invocation -> {
           spinMicros(ThreadLocalRandom.current().nextInt(50));
           return DeliveryStatus.DELIVERED;

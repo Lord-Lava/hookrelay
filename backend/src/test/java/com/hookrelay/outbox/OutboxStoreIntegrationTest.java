@@ -59,8 +59,8 @@ class OutboxStoreIntegrationTest {
   /** The recovery statement's only placeholder: batch size. */
   private static final List<String> RECOVERY_ARGUMENTS = List.of("25");
 
-  /** The backlog sample's placeholders: the two count caps. */
-  private static final List<String> SAMPLE_ARGUMENTS = List.of("100001", "100001");
+  /** The backlog sample's placeholders: the three count caps. */
+  private static final List<String> SAMPLE_ARGUMENTS = List.of("100001", "100001", "100001");
 
   private DriverManagerDataSource source;
   private JdbcTemplate jdbc;
@@ -415,6 +415,8 @@ class OutboxStoreIntegrationTest {
     assertThat(sample.oldestUnpublishedAgeSeconds()).isBetween(150.0, 210.0);
     assertThat(gauge(registry, OutboxPublisher.BACKLOG_METRIC, "PENDING")).isEqualTo(4.0);
     assertThat(gauge(registry, OutboxPublisher.BACKLOG_METRIC, "IN_FLIGHT")).isEqualTo(2.0);
+    // Then: of the four PENDING rows one waits for its retry time (R9.2-GD2-DRAIN visibility)
+    assertThat(registry.get("hookrelay.outbox.backlog.delayed").gauge().value()).isEqualTo(1.0);
     assertThat(registry.get(OutboxPublisher.OLDEST_UNPUBLISHED_AGE_METRIC).gauge().value())
         .isCloseTo(sample.oldestUnpublishedAgeSeconds(), within(0.001));
     // Then: exactly the catalogued meters, with bounded tags only (the publisher's own meters and,
@@ -424,6 +426,7 @@ class OutboxStoreIntegrationTest {
         .containsExactlyInAnyOrder(
             "hookrelay.outbox.backlog{status=PENDING}",
             "hookrelay.outbox.backlog{status=IN_FLIGHT}",
+            "hookrelay.outbox.backlog.delayed{}",
             "hookrelay.outbox.oldest_unpublished_age_seconds{}",
             "hookrelay.outbox.published{}",
             "hookrelay.outbox.publish_failures{reason=negative_confirm}",
@@ -487,6 +490,79 @@ class OutboxStoreIntegrationTest {
         .satisfies(probe -> assertThat(probe.path("Actual Rows").asDouble()).isEqualTo(1.0));
   }
 
+  /**
+   * R9.2-GD2-DRAIN: the backlog gauge counts PENDING rows whether they are due or wait out a
+   * publish backoff, so a drained backlog with a few backed-off rows looked like a slow drain.
+   * {@code hookrelay.outbox.backlog.delayed} counts the PENDING rows that are not due yet.
+   */
+  @Test
+  void
+      givenPendingRowsDueAndWaitingForTheirRetry_whenSampleBacklog_thenDelayedGaugeCountsTheWaiting() {
+    // Given: five PENDING rows, two of them released for a retry 30 s and 60 s ahead, and an
+    // IN_FLIGHT row whose available_at lies ahead too
+    List<UUID> rows = seedDuePending(6);
+    jdbc.update(
+        "UPDATE outbox_messages SET available_at = now() + interval '30 seconds' WHERE id = ?",
+        rows.get(0));
+    jdbc.update(
+        "UPDATE outbox_messages SET available_at = now() + interval '60 seconds' WHERE id = ?",
+        rows.get(1));
+    jdbc.update(
+        """
+        UPDATE outbox_messages SET status = 'IN_FLIGHT', locked_by = 'owner-a',
+          locked_until = now() + interval '30 seconds', available_at = now() + interval '1 hour'
+        WHERE id = ?
+        """,
+        rows.get(5));
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    OutboxPublisher publisher =
+        new OutboxPublisher(
+            store,
+            new RabbitTemplate(),
+            OutboxProperties.defaults(),
+            registry,
+            "hookrelay.events",
+            "events.ingested");
+    assertThat(registry.get("hookrelay.outbox.backlog.delayed").gauge().value()).isNaN();
+
+    // When
+    publisher.sampleBacklog();
+
+    // Then: only the two PENDING rows that are not due yet; the backlog gauge still counts all
+    assertThat(registry.get("hookrelay.outbox.backlog.delayed").gauge().value()).isEqualTo(2.0);
+    assertThat(gauge(registry, OutboxPublisher.BACKLOG_METRIC, "PENDING")).isEqualTo(5.0);
+    assertThat(registry.get("hookrelay.outbox.backlog.delayed").gauge().getId().getTags())
+        .isEmpty();
+  }
+
+  @ParameterizedTest(name = "{displayName} [plan_cache_mode={0}]")
+  @ValueSource(strings = {"force_custom_plan", "force_generic_plan"})
+  void
+      givenFiftyThousandDuePendingRows_whenExplainBacklogSample_thenDelayedCountIsARangeScanOfThePendingIndex(
+          String planCacheMode) throws SQLException, IOException {
+    // Given: 50,000 PENDING rows, all due (none waits for a retry), fresh statistics
+    seedDuePending(DUE_ROWS);
+    jdbc.update(
+        "UPDATE outbox_messages SET available_at = now() - interval '1 minute'"
+            + " WHERE available_at > now() - interval '1 minute'");
+    jdbc.execute("ANALYZE outbox_messages");
+
+    // When
+    String planJson =
+        explain(OutboxStore.backlogSampleStatement(), SAMPLE_ARGUMENTS, planCacheMode);
+
+    // Then: the delayed count is an index range scan of idx_outbox_pending_due on available_at
+    // that reads no row, not a scan of the 50,000 due rows (R9.2-GD2-DRAIN)
+    Files.createDirectories(PLAN_DIRECTORY);
+    Files.writeString(PLAN_DIRECTORY.resolve("delayed-" + planCacheMode + ".json"), planJson);
+    assertThat(planNodes(planJson))
+        .filteredOn(node ->
+            isIndexScanUsing(node, "idx_outbox_pending_due")
+                && node.path("Index Cond").asString().contains("available_at"))
+        .singleElement()
+        .satisfies(probe -> assertThat(probe.path("Actual Rows").asDouble()).isZero());
+  }
+
   @Test
   void givenNoPendingRow_whenSampleBacklog_thenZeroCountsAndZeroAge() {
     // Given: only a published row
@@ -499,7 +575,7 @@ class OutboxStoreIntegrationTest {
     BacklogSample sample = store.backlogSample();
 
     // Then
-    assertThat(sample).isEqualTo(new BacklogSample(0, 0, 0.0));
+    assertThat(sample).isEqualTo(new BacklogSample(0, 0, 0.0, 0));
   }
 
   // ==================== HELPERS ====================

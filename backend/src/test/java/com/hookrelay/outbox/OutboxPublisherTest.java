@@ -102,7 +102,7 @@ class OutboxPublisherTest {
     List<OutboxMessage> rows = rows(8);
     when(store.claimBatch(anyString(), eq(30), eq(25))).thenReturn(rows);
     runCallbacksOnTemplate();
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     long started = System.nanoTime();
@@ -172,7 +172,7 @@ class OutboxPublisherTest {
     runCallbacksOnTemplate();
     confirmEverySend(true);
     when(store.markPublished(any(), anyString())).thenAnswer(call -> call.getArgument(0));
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     int published = publisher.publishPendingMessages();
@@ -193,7 +193,7 @@ class OutboxPublisherTest {
     runCallbacksOnTemplate();
     confirmEverySend(true);
     when(store.markPublished(any(), anyString())).thenAnswer(call -> call.getArgument(0));
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     int published = publisher.publishPendingMessages();
@@ -213,7 +213,7 @@ class OutboxPublisherTest {
     doThrow(new AmqpConnectException(new ConnectException("Connection refused")))
         .when(rabbitTemplate)
         .send(anyString(), anyString(), any(Message.class), any(CorrelationData.class));
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     int published = publisher.publishPendingMessages();
@@ -236,7 +236,7 @@ class OutboxPublisherTest {
     when(store.claimBatch(anyString(), eq(30), eq(25))).thenReturn(rows);
     when(rabbitTemplate.invoke(any()))
         .thenThrow(new AmqpConnectException(new ConnectException("Connection refused")));
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     int published = publisher.publishPendingMessages();
@@ -259,7 +259,7 @@ class OutboxPublisherTest {
     when(rabbitTemplate.invoke(any()))
         .thenThrow(new AmqpConnectException(new ConnectException("Connection refused")));
     releaseSucceeds();
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     int published = publisher.publishPendingMessages();
@@ -295,7 +295,7 @@ class OutboxPublisherTest {
         .send(anyString(), anyString(), any(Message.class), any(CorrelationData.class));
     when(store.markPublished(any(), anyString())).thenAnswer(call -> call.getArgument(0));
     releaseSucceeds();
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     int published = publisher.publishPendingMessages();
@@ -355,7 +355,7 @@ class OutboxPublisherTest {
         .when(rabbitTemplate)
         .send(anyString(), anyString(), any(Message.class), any(CorrelationData.class));
     releaseSucceeds();
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     publisher.publishPendingMessages();
@@ -376,7 +376,7 @@ class OutboxPublisherTest {
     when(rabbitTemplate.invoke(any()))
         .thenThrow(new AmqpConnectException(new ConnectException("Connection refused")));
     releaseSucceeds();
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When: three scheduled rounds, each of which the scheduler follows with poll-interval of rest
     publisher.scheduledPublish();
@@ -402,7 +402,7 @@ class OutboxPublisherTest {
     runCallbacksOnTemplate();
     confirmEverySend(true);
     when(store.markPublished(any(), anyString())).thenReturn(List.of(rows.getFirst().id()));
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     int published = publisher.publishPendingMessages();
@@ -457,7 +457,7 @@ class OutboxPublisherTest {
     runCallbacksOnTemplate();
     confirmEverySend(false);
     when(store.releaseForRetry(any(), anyString(), anyLong(), any())).thenReturn(false);
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     publisher.publishPendingMessages();
@@ -502,7 +502,7 @@ class OutboxPublisherTest {
     runCallbacksOnTemplate();
     confirmEverySend(true);
     when(store.markPublished(any(), anyString())).thenAnswer(call -> call.getArgument(0));
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When: one scheduled invocation, which the scheduler follows with poll-interval of rest
     publisher.scheduledPublish();
@@ -557,7 +557,7 @@ class OutboxPublisherTest {
         .when(rabbitTemplate)
         .send(anyString(), anyString(), any(Message.class), any(CorrelationData.class));
     when(store.markPublished(any(), anyString())).thenAnswer(call -> call.getArgument(0));
-    lenient().when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    lenient().when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     publisher.scheduledPublish();
@@ -574,7 +574,7 @@ class OutboxPublisherTest {
     runCallbacksOnTemplate();
     confirmEverySend(true);
     when(store.markPublished(any(), anyString())).thenAnswer(call -> call.getArgument(0));
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     publisher.scheduledPublish();
@@ -606,7 +606,7 @@ class OutboxPublisherTest {
     releaseSucceeds();
     when(rabbitTemplate.invoke(any()))
         .thenThrow(new AmqpConnectException(new ConnectException("Connection refused")));
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When: two polls 59 s apart, then one a minute after the first
     publisher.publishPendingMessages();
@@ -639,7 +639,7 @@ class OutboxPublisherTest {
         new AmqpConnectException(new ConnectException("Connection refused"));
     when(rabbitTemplate.invoke(any())).thenThrow(refused);
     releaseSucceeds();
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     List<ILoggingEvent> warnings = warningsWithMdc(publisher::publishPendingMessages);
@@ -664,7 +664,7 @@ class OutboxPublisherTest {
     runCallbacksOnTemplate();
     confirmEverySend(false);
     when(store.releaseForRetry(any(), anyString(), anyLong(), any())).thenReturn(false);
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     List<ILoggingEvent> warnings = warningsWithMdc(publisher::publishPendingMessages);
@@ -704,7 +704,7 @@ class OutboxPublisherTest {
             })
         .when(rabbitTemplate)
         .send(anyString(), anyString(), any(Message.class), any(CorrelationData.class));
-    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0));
+    when(store.backlogSample()).thenReturn(new BacklogSample(0, 0, 0, 0));
 
     // When
     publisher.publishPendingMessages();

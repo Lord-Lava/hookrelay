@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
@@ -40,6 +42,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
@@ -53,6 +56,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -218,9 +222,34 @@ class DeliveryDispatcherTest {
     held.getFirst().run();
 
     // Then
-    verify(deliveryWorker).process(projectId, due.id(), due.leaseToken());
+    verify(deliveryWorker).process(eq(projectId), eq(due.id()), eq(due.leaseToken()), anyLong());
     verify(dispatchControl).release(projectId);
     assertThat(dispatcher.inFlight()).isZero();
+  }
+
+  @Test
+  void givenClaimCommitted_whenAttemptRuns_thenWorkerGetsTheClaimTimeForClaimToStart() {
+    // Given: a claim that returns one delivery, its attempt held until the test runs it; the
+    // claim records when it returned, that is, after its transaction committed
+    DeliveryDispatcher dispatcher = started(holding, 4);
+    Delivery due = claimed(1).getFirst();
+    AtomicLong claimReturned = new AtomicLong();
+    when(deliveryStore.claimBatch(INSTANCE_ID, LEASE, 4, PER_PROJECT, Set.of(), WIDEST_CLAIM))
+        .thenAnswer(invocation -> {
+          claimReturned.set(System.nanoTime());
+          return List.of(due);
+        });
+    dispatcher.pollAndDispatch();
+    long afterPoll = System.nanoTime();
+
+    // When: the worker thread runs the attempt later
+    held.getFirst().run();
+
+    // Then: the worker is told when the claim committed, not when it started (R9.2-GD2-ISOLATION)
+    ArgumentCaptor<Long> claimedAt = ArgumentCaptor.forClass(Long.class);
+    verify(deliveryWorker)
+        .process(eq(projectId), eq(due.id()), eq(due.leaseToken()), claimedAt.capture());
+    assertThat(claimedAt.getValue()).isBetween(claimReturned.get(), afterPoll);
   }
 
   @Test
@@ -229,7 +258,7 @@ class DeliveryDispatcherTest {
     DeliveryDispatcher dispatcher = started(Runnable::run, 4);
     Delivery due = claimed(1).getFirst();
     claimReturns(4, List.of(due));
-    when(deliveryWorker.process(projectId, due.id(), due.leaseToken()))
+    when(deliveryWorker.process(eq(projectId), eq(due.id()), eq(due.leaseToken()), anyLong()))
         .thenThrow(new IllegalStateException("finish failed"));
 
     // When
@@ -934,7 +963,8 @@ class DeliveryDispatcherTest {
 
     // Then: the claim started before the stop, so its rows run and are drained; nothing more
     for (Delivery delivery : due) {
-      verify(deliveryWorker).process(projectId, delivery.id(), delivery.leaseToken());
+      verify(deliveryWorker)
+          .process(eq(projectId), eq(delivery.id()), eq(delivery.leaseToken()), anyLong());
     }
     verify(deliveryStore, times(1))
         .claimBatch(any(), any(), anyInt(), anyInt(), anyCollection(), anyInt());

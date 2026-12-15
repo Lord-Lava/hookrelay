@@ -11,5 +11,8 @@ package com.hookrelay.outbox;
  *     created_at}, which never moves: a failed publish pushes {@code available_at} forward by its
  *     backoff, so an age from {@code available_at} reset during a broker outage (remediation step
  *     R5.4b, finding F4)
+ * @param delayed rows in status {@code PENDING} that are not due yet ({@code available_at} in the
+ *     future): rows waiting out a publish backoff, part of {@code pending} (R9.2-GD2-DRAIN)
  */
-public record BacklogSample(long pending, long inFlight, double oldestUnpublishedAgeSeconds) {}
+public record BacklogSample(
+    long pending, long inFlight, double oldestUnpublishedAgeSeconds, long delayed) {}

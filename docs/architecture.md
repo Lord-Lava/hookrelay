@@ -1062,7 +1062,8 @@ the order `endpoint_dispatch_controls` (ascending `endpoint_id`) → `endpoints`
 | Control-row self-heal (`ensureControlRows`) | inserts only, `endpoint_id` order | same order as fan-out, so two first-time inserts of the same rows cannot deadlock |
 | Replay (R4.3, ADR-020) | `endpoints` row (`FOR SHARE`) → delivery row (`FOR UPDATE`) → inserts: the new cycle, the audit row | never claims a delivery and never locks a control row; endpoint mutations that lock the `endpoints` row (`FOR NO KEY UPDATE` since the ADR-019 amendment of 2026-12-15; disable, URL change, R4.4 delete) wait for it, and it waits for them |
 | Endpoint mutations that touch deliveries (R4.2 retarget, R4.4 delete and cancel) | control row (`FOR UPDATE`, waits) → `endpoints` row (`FOR NO KEY UPDATE` since the ADR-019 amendment of 2026-12-15, `FOR UPDATE` before) → delivery rows in bounded batches | specified here, implemented in Phase 4; replaces the reverse order of PR #19 (audit H-07) |
-| Endpoint mutations that do not touch deliveries (create, enable, disable, rotate secret) | `endpoints` row | unchanged; claims never lock `endpoints` |
+| Endpoint mutations that do not touch deliveries (enable, disable, rotate secret) | `endpoints` row | unchanged; claims never lock `endpoints` |
+| Endpoint creation | `projects` row (`FOR NO KEY UPDATE` since the second ADR-019 amendment of 2026-12-15, `FOR UPDATE` before) → count → insert of the `endpoints` row | creations of a project serialize for the endpoint limit; foreign-key checks of the project's ingestion and fan-out (`FOR KEY SHARE`) do not wait for it |
 
 The only transaction that waits on a control row is a Phase 4 endpoint mutation; claims skip
 them. A claim updates only deliveries of endpoints whose control row it holds, so an endpoint
@@ -1496,13 +1497,14 @@ finding).
 1. **Explicit schedule.** `RetryPolicyProperties` (`hookrelay.delivery.retry`, declared in
    `application.yml`) holds `schedule` (default `10s,1m,5m,30m,2h,5h,10h`), `cycle-horizon` (24 h),
    `max-retry-after` (1 h), `deadline-margin` (60 s) and `policy-version` (`v2`). It fails startup
-   unless there are 1 to 99 steps of whole seconds from 1 s to 24 h, their sum is at most the
-   horizon, the horizon is whole seconds from 1 s to 24 h (the `DeliveryPolicy` limit, not raised
-   here), `0 <= max-retry-after <= 24 h`, `0 <= deadline-margin < cycle-horizon` and the version
+   unless there are 1 to 99 steps of whole seconds from 1 s (2 s since the amendment of 2026-12-15
+   below) to 24 h, their sum is at most the horizon, the horizon is whole seconds from 1 s to 24 h
+   (the `DeliveryPolicy` limit, not raised here), `0 <= max-retry-after <= 24 h`, `0 <= deadline-margin < cycle-horizon` and the version
    matches `[A-Za-z0-9_-]{1,32}`. Unknown keys fail startup.
 2. **Scheduler.** `nextAttemptAt(cycleAttemptNumber, retryAfterSeconds, now, cycleDeadline)`:
    `step = schedule[min(n, steps) - 1]` (the last step repeats when a persisted `max_attempts`
-   exceeds the schedule); `delay` uniform in `[step/2, step + step/2]` whole seconds; a positive
+   exceeds the schedule); `delay` uniform in `[step/2, step + step/2]` whole seconds
+   (`[ceil(step/2), step + floor(step/2) - 1]` since the amendment of 2026-12-15 below); a positive
    Retry-After raises it up to `max-retry-after`; the result is `min(now + delay, cycleDeadline -
    deadlineMargin)`, or `null` when `cycleDeadline - deadlineMargin` is not after `now`. Each
    computation draws from `ThreadLocalRandom.current()` of the calling thread; tests inject a
@@ -1600,6 +1602,50 @@ unstarted expired claim, with and without an earlier attempt, in both recovery p
 and run in `./gradlew check`. `DeliveryWorkerIntegrationTest` uses real PostgreSQL with a mocked
 transport; the retry over real HTTP is the `503`-then-`200` case of
 `EndToEndDeliveryIntegrationTest` and of the Compose end-to-end smoke (R7.3).
+
+### Amendment: the jitter keeps start-to-start gaps within D-04 (staging game day 2, defect R9.2-GD2-ISOLATION, 2026-12-15)
+
+**Status.** Proposed with the fix. Supersedes the jitter range of decision 2 and the step bounds of
+decision 1.
+
+**Context.** D-04's tolerance is measured from one attempt's `delivery_attempts.started_at` to the
+next one's (master plan, GD-3 phase a, criterion C5): within `step +/- 50 %`. The scheduler counted
+its delay from the failure and drew it from `[step/2, step + step/2]` inclusive, so a top draw (1 in
+11 for the 10 s step, 1 in 61 for 60 s, 1 in 301 for 300 s) always put the next start beyond `1.5 x
+step` by the failed attempt's duration plus the claim latency. In game day 2's phase a this
+accounted for about 600 of the 4,771 gaps outside the tolerance on any host (the analysis's lane
+model; the rest is the endpoint's serial lane falling behind, a capacity limit this amendment does
+not change). For an odd step the bottom draw `floor(step/2)` was below `step/2` as well.
+
+**Decision.** The delay is drawn from `[ceil(step/2), step + floor(step/2) - 1]` whole seconds: the
+top second of the range is left out, as the margin for the attempt's duration and the claim latency,
+and the bottom rounds up. Whenever the failed attempt and the claim of the retry take less than one
+second together, the start-to-start gap lies within `[step/2, step + step/2]` for every draw (before
+a longer Retry-After raises it and before the deadline clamp); a longer attempt still delays the
+retry by its excess, because the delay keeps counting from the failure (counting from the attempt's
+start instead would let a 10 s timeout eat most of a 10 s step). Steps are at least 2 s (startup
+fails on a 1 s step): a 1 s step leaves no room for the margin. For the default schedule the ranges
+are 5 to 14 s, 30 to 89 s, 150 to 449 s and so on, still "within +/-50 %"; the nominal schedule, its
+17.6 h and the 24 h clamp are unchanged.
+
+**Consequences.** The published retry claims (`retry-schedule`, `retry-intervals`) and
+`docs/receiving-webhooks.md` section 7 stay true as written: the retries come about the step apart,
+within +/-50 %. Section 7 now also says what the tolerance is measured against. For even steps (all
+default steps) each delay is on average half a second shorter; for odd steps the mean is unchanged.
+The margin also absorbs any offset between the backend's clock, from which the delay is counted, and
+the database's, which stamps `started_at` and decides when a row is due. On a single host (Compose,
+as on staging) the backend and PostgreSQL read the same clock; a deployment with a separate database
+host must keep both synchronised (chrony or NTP). Retries of an endpoint whose single lane is
+saturated still start later than due, by the lane's queueing delay. The marketing site's retry
+simulator ports this rule from the contract pinned at v0.3.2 and needs a reviewed re-port when its
+pin moves past this change. Test configurations with a 1 s step (the execution suite, a
+failure-injection class, the worker's Retry-After tests) moved to 2 s.
+
+**Verification.** `RetrySchedulerTest`: every default step's range is `[step/2, step + step/2 - 1]`
+(before: `+ step/2`, red); the top draw leaves one second for each default step (red); for steps 2,
+3, 10, 11, 60, 61, 300, 1,800 and 36,000 s and every draw, an attempt and claim of 0 or 999 ms give
+a start-to-start gap within `[step/2, step + step/2]` (before: red at 999 ms for every step and at 0
+ms for odd steps). `RetryPolicyPropertiesTest`: a 1 s step fails startup (before: accepted).
 
 ## ADR-019: Endpoint lifecycle semantics
 
@@ -2001,13 +2047,9 @@ day 2 had thousands of deliveries and therefore an existing control row (fan-out
 first delivery, V12 backfilled the rest). The fan-out consumers remain shared by all tenants (no
 per-tenant bulkhead), and a URL change still writes up to 10,000 deliveries in its request; those
 are separate follow-ups of the analysis (fan-out concurrency and prefetch, a bounded in-request
-retarget with a stale-destination guard). Endpoint creation still takes the project row `FOR UPDATE`
-for its count check, which blocks the foreign-key checks of the whole project's ingestion and
-fan-out while it is held. Usually that is the count and one insert, but its insert waits on the
-URL's partial unique index when another transaction is moving an endpoint of the project to the same
-URL, a long URL change included, and the project's ingestion waits with it. The same change to `FOR
-NO KEY UPDATE` (the AUTH_PLAN section 5.6 rule) is a separate, proposed follow-up, because the
-console's project `FOR KEY SHARE` pre-lock was designed around the current mode.
+retarget with a stale-destination guard). Endpoint creation took the project row `FOR UPDATE`
+for its count check, which blocked the foreign-key checks of the whole project's ingestion and
+fan-out while it was held; the second amendment of 2026-12-15 below moves it to `FOR NO KEY UPDATE`.
 
 **Verification.** `EndpointMutationFanoutConcurrencyIntegrationTest` (PostgreSQL and RabbitMQ; each
 mutation runs through the real service in a transaction held open on another thread): for each of
@@ -2024,6 +2066,53 @@ tenant's project finds nothing and locks nothing. The tests that model an endpoi
 raw session (`EndpointLifecycleIntegrationTest`, `EndpointDeletionLockOrderIntegrationTest`,
 `DeliveryReplayIntegrationTest`, `SigningSecretReencryptionServiceIntegrationTest`) now take the
 same `FOR NO KEY UPDATE`.
+
+### Amendment: project row locked `FOR NO KEY UPDATE` for endpoint creation (second amendment, follow-up of R9.2-GD2-ISOLATION, 2026-12-15)
+
+Endpoint creation locked the project's row `FOR UPDATE` before it counts the project's nondeleted
+endpoints against `MAX_ENDPOINTS_PER_PROJECT` (1,000) and inserts. `FOR UPDATE` also conflicts with
+the `FOR KEY SHARE` that every foreign-key check of the project takes (`events`, `outbox_messages`,
+`deliveries` and the other rows that reference `projects`), so while a creation was open the whole
+project's ingestion and fan-out waited. Usually that is the count and one insert, but the insert
+waits on the partial unique index `idx_endpoints_project_url_active` when another transaction is
+moving an endpoint of the project to the same URL, a long URL change included (game day 2's
+mode switch retargeted about 9,000 deliveries in one transaction), and the project's ingestion
+then waited for that change too.
+
+*Decision.* `EndpointService` locks the project row `FOR NO KEY UPDATE`, the `docs/AUTH_PLAN.md`
+section 5.6 rule for rows that foreign keys reference. The count check keeps its mutual exclusion:
+`FOR NO KEY UPDATE` conflicts with itself, so a second creation of the project waits for the first
+to end and then, in a new statement under `READ COMMITTED`, counts the first's committed endpoint;
+the project can never exceed the limit. The mode also still conflicts with every other explicit or
+implicit lock on the row that `FOR UPDATE` conflicted with, except `FOR KEY SHARE`: the console's
+`FOR NO KEY UPDATE` of the project (API-key creation), a rename's implicit `FOR UPDATE` (V1's
+unique index on the name) and `FOR SHARE`. No path deletes a project row. The only change is that
+foreign-key checks, and the console listener's `FOR KEY SHARE` pre-lock, no longer wait for a
+creation, nor a creation for them.
+
+*The console pre-lock.* `ConsoleAuditMutationListeners` takes the project row `FOR KEY SHARE`
+before a console endpoint change locks its own rows, because a machine creation holding the row
+`FOR UPDATE` and waiting for that change's endpoint row in the active-URL index deadlocked with the
+change's audit insert (AUTH_PLAN step A.6). That cycle cannot form any more: the creation's lock no
+longer conflicts with the audit row's foreign-key check, and the creation waits for the console
+change on the URL index only. The pre-lock stays: it is still the order of AUTH_PLAN section 5.6
+(the audit row's lock is taken before the service's rows), and a project rename, the one remaining
+`FOR UPDATE` of the row, first waits for the organization row the console change holds. So the
+pre-lock is now a safety margin, not needed for correctness: the deadlock regression test
+(`givenConsoleDeletionPausedBeforeItsAuditRow_whenMachineCreatesTheSameUrl_thenNoDeadlockAndBothSucceed`)
+is unchanged and passes, but it would pass without the pre-lock too, so it no longer guards it.
+
+*Verification.* `EndpointMutationFanoutConcurrencyIntegrationTest`, section "endpoint creation"
+(PostgreSQL and RabbitMQ, the creation running through the real service in a transaction held open
+on another thread): another session gets the project row `FOR KEY SHARE` at once but not `FOR SHARE`
+or `FOR NO KEY UPDATE` (before: `FOR KEY SHARE` was refused too, red); an event of the project is
+ingested within 5 s (before: it waited for the creation, red); an event of the project fans out with
+production's 2 s `lock_timeout` (before: `CannotAcquireLockException`, red); with a creation waiting
+on the URL index behind a URL change to its URL, an event of the project is ingested and fans out
+while the creation still waits, and the creation is refused as a duplicate after the change commits
+(before: the ingestion waited, red); with 999 endpoints and the 1,000th creation open, a second
+creation waits for the project row and is then refused with `EndpointCapacityException`, leaving
+1,000 (passes before and after: the guard that the limit's mutual exclusion is kept).
 
 ## ADR-020: Replay semantics — per-delivery idempotency keys, reason fingerprint, quota, audit
 
@@ -3731,6 +3820,68 @@ not with it first, Caddy's bridge could not in either order, and Keycloak still 
 address on TCP 465. After the review fixes `drill-ci.sh` passed again, with and without Keycloak,
 and found the repository free of the new timeline each time. Not yet on a host (R9.2, GD-4).
 
+**Amendment (2026-12-15): Caddy's own 503 (defect R9.2-D2, maintainer decision 2026-12-15).** With no
+ready upstream (readiness `DOWN`, for example during a database outage, a shutdown or a start),
+the API site's `reverse_proxy` fails with 503 before forwarding anything, and Caddy used to answer
+it body-less, without `Retry-After`. `hookrelay-site.caddy` now has one `handle_errors 503` route
+that answers the API's database problem (`type`, `title`, `status`, `detail` of
+`common/DatabaseUnavailability.java`, without `timestamp` and `instance`) with `Retry-After: 2`,
+`Cache-Control: no-store` and the edge headers, which Caddy's error routes start without. A 503 of
+the backend is its response, not an error, and passes through unchanged; Caddy's own 502 and 504
+(the request may have been processed) and other statuses are not matched and keep Caddy's
+answer. Consequence: a server with error routes logs every error at DEBUG (Caddy 2.11.9, checked
+against the pinned image on all three sites), so the global loggers of both Caddyfiles change: a
+logger `edge-errors` takes the `http.log.error` namespace at DEBUG with the redaction that the
+default logger had (the earlier paragraphs' "default logger" for those entries is this logger
+now), and the default logger excludes it. Rule `caddy-edge` requires the route and the loggers,
+rule `caddy-validate` checks the `caddy adapt` output of both Caddyfiles, and the live smoke's
+`live-edge-own-503` stops the backend and checks the answer. Alternatives rejected: no change (C3
+is judged at the backend listener, so this is not a criterion fix, but clients of the edge got a
+503 without the contract's body); a fallback upstream that answers the problem (no Caddy error, but
+an internal listener and its health check only to avoid an error route); routing without the
+readiness check on a single instance (changes D-11). Caddy's own 413, 502 and 504 still carry none
+of the edge headers and carry `Server: Caddy` (measured the same day); a follow-up gives them the
+edge headers.
+
+**Amendment (2026-12-15, follow-up of R9.2-D2): edge headers on Caddy's other own errors.** The API
+site gets a second, header-only error route, `handle_errors 413 502 504`: it imports `edge-headers`
+and sets `Referrer-Policy: no-referrer`, and writes no response, so Caddy keeps its status code and
+its empty body (measured with the pinned image: 413 for a body above the cap, 502 for a refused
+dial, 504 for a missing response header; each now with HSTS, nosniff and `Referrer-Policy`, without
+`Server`). 502 and 504 keep no problem body on purpose, because the request may have been processed.
+Rule `caddy-edge` requires exactly the two error routes and a route of header directives only for
+these statuses, rule `caddy-validate` checks the adapted handlers, and the live smoke's
+`live-edge-own-413` checks the 413 (announced with `Expect: 100-continue`, so no megabyte is sent).
+502 and 504 are not exercised live, since they need an upstream that fails while its health check
+passes. Not covered: the sign-in and dashboard sites' own errors, and the 400 and 431 that Go's HTTP
+server answers before any route; neither is part of the API contract. Alternative rejected: one
+catch-all header-only route for every other status (it would also give edge headers to any future
+error status of the site, but the matched set would no longer be the reviewed list).
+
+**Amendment (2026-12-15, follow-up of R9.2-D2): `deploy.sh` applies Caddy's configuration files.** Caddy
+reads its configuration only when it starts (`admin off`), and every file of `deploy/caddy/` is a
+single-file bind mount. A checkout replaces a changed file with a new one, while the running
+container keeps the file it was created with (on Linux; Docker Desktop shows the path as missing),
+and `docker compose up` sees no change of the `caddy` service, so a release that changes only
+`deploy/caddy/` used to leave the edge on the previous configuration until a manual restart.
+`deploy.sh` now runs `apply_caddy_configuration` after the stack has started, in every mode: it
+reads the `caddy` service's bind mounts from `docker compose config`, compares the SHA-256 of each
+checkout file with the SHA-256 of the file the running container has mounted (`sha256sum` inside the
+container), and on a difference, or when the mounted files cannot be read, recreates Caddy
+(`up --no-deps --force-recreate caddy`). A recreated container mounts the current files and Caddy
+reads them as it starts; the comparison must then hold, and the smoke that follows proves the edge
+answers. Unchanged files cause no restart. The staging runner's `--upgrade` compares again after its
+deployment, under the host's deployment lock: for a candidate whose `deploy.sh` has this step a
+difference fails the upgrade, and only for an earlier candidate does the runner recreate Caddy itself
+(a compatibility path until no candidate of its release table predates v0.4.1). Limit: a file edited in place on the
+host (the same inode) is visible in the container with the same hash although Caddy has not read it,
+so it is not detected; deployments use a clean checkout. Alternatives rejected: enabling Caddy's
+admin API for `caddy reload` (a local control endpoint the edge does not otherwise need); mounting
+the directory instead of single files (a directory mount shows new files at once, but Caddy still
+reads them only at start, so a restart is needed either way, and the mounted set would no longer be
+the reviewed list of files); always recreating Caddy (a few seconds of edge downtime on every
+deployment).
+
 ## ADR-025: Secrets handling — file secrets, rotation procedure, KMS deferred
 
 **Status.** Accepted (plan decision D-13, rulings X-10 and X-19). Written by remediation step R8.4
@@ -4509,7 +4660,10 @@ endpoint, subscription, event and delivery operations.
    `fk_org_audit_project` takes at the insert; taken first, it closes a deadlock that a machine
    `POST /v1/endpoints` (project row `FOR UPDATE`, then waiting for the console change's endpoint
    row in the active-URL unique index) formed with a console deletion or URL change of the same URL
-   (reproduced: the machine request was the victim, 503). With the console
+   (reproduced: the machine request was the victim, 503). Since the second ADR-019 amendment of
+   2026-12-15 the creation locks the project row `FOR NO KEY UPDATE`, which the
+   audit row's key-share lock does not conflict with, so that cycle cannot form any more; the
+   pre-lock stays as the lock order of AUTH_PLAN section 5.6. With the console
    disabled, `config.MutationListenerDefaults` declares no-op listeners instead (keyed on
    `hookrelay.console.enabled`, not on `@ConditionalOnMissingBean`, whose outcome depends on the
    processing order of non-auto-configuration classes). `verifyImportHygiene` allows

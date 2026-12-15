@@ -50,8 +50,9 @@ class RetryPolicyPropertiesTest {
 
   @Test
   void givenBoundaryValues_whenCreated_thenAccepted() {
-    // Given: 99 one-second steps, horizon 24 h, Retry-After 0 and 24 h, margin 0
-    List<Duration> steps = Collections.nCopies(99, Duration.ofSeconds(1));
+    // Given: 99 two-second steps (the shortest step), horizon 24 h, Retry-After 0 and 24 h,
+    // margin 0
+    List<Duration> steps = Collections.nCopies(99, Duration.ofSeconds(2));
 
     // When
     RetryPolicyProperties zeroRetryAfter =
@@ -88,7 +89,7 @@ class RetryPolicyPropertiesTest {
         Arguments.of("empty", List.of(), "hookrelay.delivery.retry.schedule"),
         Arguments.of(
             "100 steps",
-            Collections.nCopies(100, Duration.ofSeconds(1)),
+            Collections.nCopies(100, Duration.ofSeconds(2)),
             "hookrelay.delivery.retry.schedule"),
         Arguments.of(
             "sub-second step",
@@ -99,6 +100,10 @@ class RetryPolicyPropertiesTest {
             List.of(Duration.ofMillis(1500)),
             "hookrelay.delivery.retry.schedule"),
         Arguments.of("zero step", List.of(Duration.ZERO), "hookrelay.delivery.retry.schedule"),
+        Arguments.of(
+            "one-second step (no start-to-start margin)",
+            List.of(Duration.ofSeconds(10), Duration.ofSeconds(1)),
+            "hookrelay.delivery.retry.schedule"),
         Arguments.of(
             "negative step", List.of(Duration.ofSeconds(-10)), "hookrelay.delivery.retry.schedule"),
         Arguments.of(
@@ -155,7 +160,7 @@ class RetryPolicyPropertiesTest {
     // When / Then
     assertThatThrownBy(() ->
             new RetryPolicyProperties(
-                List.of(Duration.ofSeconds(1)), Duration.parse(horizon), null, null, null))
+                List.of(Duration.ofSeconds(2)), Duration.parse(horizon), null, null, null))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("hookrelay.delivery.retry.cycle-horizon");
   }

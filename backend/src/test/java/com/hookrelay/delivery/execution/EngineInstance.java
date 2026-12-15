@@ -618,8 +618,10 @@ final class EngineInstance implements AutoCloseable {
     }
 
     @Override
-    public DeliveryStatus process(UUID projectId, UUID deliveryId, UUID leaseToken) {
-      DeliveryStatus status = recorded(() -> super.process(projectId, deliveryId, leaseToken));
+    public DeliveryStatus process(
+        UUID projectId, UUID deliveryId, UUID leaseToken, long claimedAtNanos) {
+      DeliveryStatus status =
+          recorded(() -> super.process(projectId, deliveryId, leaseToken, claimedAtNanos));
       completions.add(
           new Completion(
               projectId, deliveryId, status, System.nanoTime(), Thread.currentThread().getName()));

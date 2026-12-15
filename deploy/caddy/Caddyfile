@@ -11,9 +11,40 @@
 	# No admin API: configuration changes are a container restart with a reviewed Caddyfile.
 	admin off
 	persist_config off
-	# Default/error logger (stderr): the access logs' redaction, so a failed proxy request never leaks a
+	# Default and error loggers (stderr): the access logs' redaction, so a failed proxy request never leaks a
 	# credential header, the Referer or a credential in the query string.
+	# Error entries (logger http.log.error.logN) go to the logger edge-errors below, not here: the API
+	# site's own 503 (handle_errors in hookrelay-site.caddy) gives this server error routes, and Caddy
+	# 2.11.9 then logs every error of the server, on all three sites, at DEBUG (checked against the
+	# pinned image). Both loggers carry the same redaction.
 	log {
+		exclude http.log.error
+		format filter {
+			request>headers>X-Api-Key delete
+			request>headers>Authorization delete
+			request>headers>Proxy-Authorization delete
+			request>headers>Cookie delete
+			request>headers>Referer delete
+			resp_headers>Set-Cookie delete
+			# The same redaction as the logger edge-errors below, for any other entry that carries a request.
+			request>uri query {
+				replace code REDACTED
+				replace state REDACTED
+				replace session_state REDACTED
+				replace iss REDACTED
+				replace key REDACTED
+				replace session_code REDACTED
+				replace client_data REDACTED
+				replace nonce REDACTED
+				replace id_token_hint REDACTED
+				replace login_hint REDACTED
+			}
+			wrap json
+		}
+	}
+	log edge-errors {
+		include http.log.error
+		level DEBUG
 		format filter {
 			request>headers>X-Api-Key delete
 			request>headers>Authorization delete

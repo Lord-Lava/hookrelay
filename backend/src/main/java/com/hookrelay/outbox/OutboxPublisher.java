@@ -178,6 +178,15 @@ public class OutboxPublisher {
     registerBacklogGauge(meterRegistry, "PENDING", BacklogSample::pending);
     registerBacklogGauge(meterRegistry, "IN_FLIGHT", BacklogSample::inFlight);
     Gauge.builder(
+            HookRelayMeters.OUTBOX_BACKLOG_DELAYED,
+            lastSample,
+            sample -> value(sample, BacklogSample::delayed))
+        .description(
+            "PENDING outbox rows not due yet (waiting out a publish backoff), saturating above "
+                + OutboxStore.BACKLOG_COUNT_CAP
+                + " (NaN before a sample)")
+        .register(meterRegistry);
+    Gauge.builder(
             OLDEST_UNPUBLISHED_AGE_METRIC,
             lastSample,
             sample -> value(sample, BacklogSample::oldestUnpublishedAgeSeconds))

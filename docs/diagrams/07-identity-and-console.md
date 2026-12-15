@@ -788,7 +788,7 @@ sequenceDiagram
         end
         L->>PG: SELECT 1 FROM projects WHERE id = ? AND organization_id = ? FOR KEY SHARE
         Note right of L: the audit row's foreign-key lock, taken before any other row
-        S->>PG: SELECT ... FROM projects FOR UPDATE, count, INSERT endpoints (unchanged)
+        S->>PG: SELECT ... FROM projects FOR NO KEY UPDATE, count, INSERT endpoints
         S->>L: onEndpointCreated(projectId, endpointId), after the row change
         L->>PG: INSERT organization_audit_events ENDPOINT_CREATED, target ENDPOINT
         Note over S,PG: COMMIT

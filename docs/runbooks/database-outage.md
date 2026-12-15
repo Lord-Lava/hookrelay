@@ -31,8 +31,16 @@ because the symptoms overlap.
   stop were answered 500 (defect R9.2-GD2-DB-TRANSITION: four in the staging game day of
   2026-12-14). A request whose `COMMIT` was in flight when the session ended is still answered 500,
   for the reason above. Once readiness reports the database `DOWN` (within Caddy's 5 s health
-  interval), the public edge stops routing to the backend and answers 503 itself, without a problem
-  body or `Retry-After` (R9.2-D2, open); the backend listener keeps answering the problem 503.
+  interval), the public edge stops routing to the backend and answers 503 itself. Since v0.4.1 that
+  503 carries the same problem document as the backend's (`Database is temporarily unavailable`),
+  `Retry-After: 2` and `Cache-Control: no-store`, but no `X-Request-Id`, and is logged only in
+  Caddy's access log and its `edge-errors` logger (`no upstreams available`), not in the backend's
+  (R9.2-D2); before v0.4.1 it was body-less, without `Retry-After`. A 503 that carries an
+  `X-Request-Id` came from the backend itself. One without it only says that no backend is ready,
+  whatever the cause (the same detail for a locked host, a backend that is starting, stopping or
+  down, or a database outage): check the host and the backend first (`docker compose ... ps`,
+  readiness on 9090; a locked host is [host-unlock.md](host-unlock.md)). Caddy's own 502 (the backend is not listening) and
+  504 (no answer within 30 s) stay body-less: such a request may have been processed.
 
 ## Severity
 

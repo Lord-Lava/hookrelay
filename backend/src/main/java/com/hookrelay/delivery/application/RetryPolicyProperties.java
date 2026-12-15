@@ -15,8 +15,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * before the last attempt, inside the 24 h cycle horizon.
  *
  * @param schedule delay before each retry of a cycle, in order (default {@code 10s, 1m, 5m, 30m,
- *     2h, 5h, 10h}); 1 to 99 steps, each a whole number of seconds from 1 s to 24 h, summing to at
- *     most {@code cycleHorizon}
+ *     2h, 5h, 10h}); 1 to 99 steps, each a whole number of seconds from 2 s to 24 h (a 1 s step
+ *     leaves no room for the scheduler's start-to-start margin, {@link RetryScheduler}), summing to
+ *     at most {@code cycleHorizon}
  * @param cycleHorizon length of a delivery cycle from its start to its deadline (default 24 h);
  *     whole seconds, from 1 s to 24 h (the {@code DeliveryPolicy} limit)
  * @param maxRetryAfter longest receiver {@code Retry-After} the scheduler honours (default 1 h); 0
@@ -49,6 +50,12 @@ public record RetryPolicyProperties(
   /** Most retry steps: a cycle may make at most 100 attempts ({@code max_attempts} CHECK). */
   static final int MAX_STEPS = 99;
 
+  /**
+   * Shortest step: the jitter range leaves out its top second as the start-to-start margin ({@link
+   * RetryScheduler}), which needs at least 2 s.
+   */
+  static final Duration MIN_STEP = Duration.ofSeconds(2);
+
   /** Longest step, cycle horizon and Retry-After bound. */
   static final Duration MAX_DURATION = Duration.ofHours(24);
 
@@ -67,9 +74,9 @@ public record RetryPolicyProperties(
     }
     Duration total = Duration.ZERO;
     for (Duration step : schedule) {
-      if (step == null || !wholeSecondsWithin(step, Duration.ofSeconds(1), MAX_DURATION)) {
+      if (step == null || !wholeSecondsWithin(step, MIN_STEP, MAX_DURATION)) {
         throw new IllegalArgumentException(
-            "hookrelay.delivery.retry.schedule steps must be whole seconds from 1s to 24h");
+            "hookrelay.delivery.retry.schedule steps must be whole seconds from 2s to 24h");
       }
       total = total.plus(step);
     }
