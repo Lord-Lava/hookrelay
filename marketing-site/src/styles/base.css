@@ -369,11 +369,21 @@ input {
   min-inline-size: 0;
 }
 
-/* A very narrow page (a phone with its text enlarged): labels and buttons wrap instead of widening
-   their containers. At the default text size no page is this narrow, so nothing changes there. */
+/* A very narrow page (below 24rem: a phone narrower than 384 px, or one with its text enlarged):
+   labels and buttons wrap instead of widening their containers. Where they already fit, nothing
+   changes. */
 @container page (max-width: 24rem) {
   .button {
     white-space: normal;
     text-align: center;
+  }
+}
+
+/* The narrowest pages (below 15rem, which only enlarged text reaches: 320 px with 200 % text is
+   10rem): narrower gutters leave room for the longest words of panel labels, captions and lists,
+   so nothing clips (maintainer decision 174). At the default text size no window is this narrow. */
+@container page (max-width: 15rem) {
+  .wrap {
+    padding-inline: var(--hr-space-3);
   }
 }

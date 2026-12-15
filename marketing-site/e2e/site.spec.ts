@@ -8,7 +8,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
 const PAGES = ['/', '/how-it-works/', '/playground/', '/security/', '/early-access/', '/design-partners/', '/faq/', '/privacy/', '/terms/', '/404.html'];
-const WIDTHS = [320, 375, 390, 768, 1024, 1440];
+const WIDTHS = [320, 375, 390, 640, 768, 1024, 1280, 1440];
 const THEMES = ['dark', 'light'] as const;
 const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
@@ -44,18 +44,40 @@ async function watch(page: Page): Promise<Watch> {
 }
 
 /**
- * Elements that clip their own content sideways (overflow hidden or clip with wider content), so
- * text in them would be lost rather than scrolled. Listings, figures and visually hidden text are
- * excluded: they scroll or clip on purpose.
+ * What a reader would lose or have to scroll sideways for, at the current layout:
+ * - page overflow: the document scrolls sideways (accidental page-level overflow);
+ * - clipping: an element hides overflowing content on either axis (overflow hidden or clip with
+ *   larger content), so the text in it is lost rather than scrolled;
+ * - unlabelled scrolling: an element scrolls its own overflowing content but is not a named,
+ *   keyboard-reachable region (a tabindex="0" element with aria-label or aria-labelledby), so a
+ *   keyboard or screen-reader user may not find or reach the hidden part.
+ * Intentional contained scrolling, such as code listings and Figure 4's table, is allowed because
+ * it is named and focusable. SVG internals and visually hidden text are excluded.
  */
-async function clippedElements(page: Page): Promise<string[]> {
-  return page.evaluate(() => [...document.querySelectorAll('body *')].filter((element) => {
-    const style = getComputedStyle(element);
-    if (element.closest('pre, svg, .visually-hidden')) return false;
-    const sideways = /(hidden|clip)/.test(style.overflowX) && element.scrollWidth > element.clientWidth + 1;
-    const downwards = /(hidden|clip)/.test(style.overflowY) && element.scrollHeight > element.clientHeight + 1;
-    return sideways || downwards;
-  }).map((element) => `${element.tagName.toLowerCase()}.${element.className}`));
+async function layoutProblems(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const problems: string[] = [];
+    const root = document.documentElement;
+    const overflow = root.scrollWidth - root.clientWidth;
+    if (overflow > 0) problems.push(`page overflow ${overflow}px`);
+    const name = (element: Element) => `${element.tagName.toLowerCase()}.${String(element.className).trim().split(/\s+/)[0] ?? ''}`;
+    for (const element of document.querySelectorAll('body *')) {
+      if (element.closest('svg, .visually-hidden')) continue;
+      const style = getComputedStyle(element);
+      const wider = element.scrollWidth > element.clientWidth + 1;
+      const taller = element.scrollHeight > element.clientHeight + 1;
+      const clips = (value: string) => value === 'hidden' || value === 'clip';
+      const scrolls = (value: string) => value === 'auto' || value === 'scroll';
+      if ((clips(style.overflowX) && wider) || (clips(style.overflowY) && taller)) {
+        problems.push(`clipped ${name(element)} (${wider ? 'inline' : 'block'} axis)`);
+      }
+      if ((scrolls(style.overflowX) && wider) || (scrolls(style.overflowY) && taller)) {
+        const labelled = Boolean(element.getAttribute('aria-label')?.trim() || element.getAttribute('aria-labelledby')?.trim());
+        if (!labelled || element.getAttribute('tabindex') !== '0') problems.push(`unlabelled scrolling ${name(element)}`);
+      }
+    }
+    return problems;
+  });
 }
 
 async function setTheme(page: Page, theme: string): Promise<void> {
@@ -63,6 +85,28 @@ async function setTheme(page: Page, theme: string): Promise<void> {
 }
 
 const axeResults: Record<string, unknown> = {};
+
+test.describe('layout detector', () => {
+  // The detector behind the reflow and enlarged-text tests must report each kind of loss and allow
+  // named, focusable contained scrolling; otherwise a passing layout test would prove nothing.
+  test('givenSyntheticLayouts_whenChecked_thenEachProblemIsReportedAndLabelledScrollingIsAllowed', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 600 });
+    const cases: [string, string, string[]][] = [
+      ['inline clipping', '<div class="a" style="width:100px;overflow:hidden"><span style="display:inline-block;width:200px">x</span></div>', ['clipped div.a (inline axis)']],
+      ['block clipping', '<div class="b" style="height:20px;overflow:hidden"><p style="height:80px">x</p></div>', ['clipped div.b (block axis)']],
+      ['unlabelled scrolling', '<div class="c" style="width:100px;overflow-x:auto"><span style="display:inline-block;width:200px">x</span></div>', ['unlabelled scrolling div.c']],
+      ['unfocusable named scrolling', '<div class="d" aria-label="Table" style="width:100px;overflow-x:auto"><span style="display:inline-block;width:200px">x</span></div>', ['unlabelled scrolling div.d']],
+      ['page overflow', '<div class="e" style="width:400px">x</div>', ['page overflow 80px']],
+      ['labelled contained scrolling', '<div class="f" role="region" tabindex="0" aria-label="Table" style="width:100px;overflow-x:auto"><span style="display:inline-block;width:200px">x</span></div>', []],
+      ['content that fits', '<div class="g" style="width:100px;overflow:hidden"><span>x</span></div>', []],
+    ];
+    for (const [kind, html, expected] of cases) {
+      await page.setContent(`<!doctype html><html><body style="margin:0">${html}</body></html>`);
+      expect(await layoutProblems(page), kind).toEqual(expected);
+    }
+  });
+});
+
 
 test.describe('every page', () => {
   for (const path of PAGES) {
@@ -92,13 +136,11 @@ test.describe('every page', () => {
       });
     }
 
-    test(`givenPage_${path}_atSixWidths_whenLaidOut_thenNoHorizontalOverflow`, async ({ page }) => {
+    test(`givenPage_${path}_atEightWidths_whenLaidOut_thenNoPageOverflowClippingOrUnlabelledScrolling`, async ({ page }) => {
       for (const width of WIDTHS) {
         await page.setViewportSize({ width, height: 900 });
         await page.goto(path);
-        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-        expect(overflow, `overflow at ${width}px`).toBeLessThanOrEqual(0);
-        expect(await clippedElements(page), `clipped content at ${width}px`).toEqual([]);
+        expect(await layoutProblems(page), `layout at ${width}px`).toEqual([]);
       }
     });
 
@@ -121,42 +163,36 @@ test.describe('every page', () => {
       expect(sizes.filter((entry) => entry.type === 'font').length, 'font files').toBeLessThanOrEqual(FONT_FILES);
     });
 
-    test(`givenPage_${path}_withTheReaderTextSizeDoubled_whenLaidOut_thenNoSidewaysScrolling`, async ({ page }) => {
+    test(`givenPage_${path}_withTheReaderTextSizeDoubled_whenLaidOut_thenNoPageOverflowClippingOrUnlabelledScrolling`, async ({ page }) => {
       // Runs in the firefox-large-text project only (default font size 32 px; playwright.config.ts).
-      for (const width of [1280, 1024, 768, 640]) {
+      for (const width of WIDTHS) {
         await page.setViewportSize({ width, height: 800 });
         await page.goto(path);
         expect(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe('32px');
-        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-        expect(overflow, `sideways scrolling at ${width}px with the reader's text size doubled`).toBeLessThanOrEqual(0);
-        expect(await clippedElements(page), `clipped content at ${width}px with the reader's text size doubled`).toEqual([]);
+        expect(await layoutProblems(page), `layout at ${width}px with the reader's text size doubled`).toEqual([]);
       }
     });
 
-    test(`givenPage_${path}_withTextEnlargedTo200Percent_whenLaidOut_thenNoSidewaysScrollingAndNothingClipped`, async ({ page }) => {
+    test(`givenPage_${path}_withTextEnlargedTo200Percent_whenLaidOut_thenNoPageOverflowClippingOrUnlabelledScrolling`, async ({ page }) => {
       // Text-only enlargement (maintainer review F02): the root font size doubles at full width, as
       // a reader's text-size setting or text-only zoom does, so every breakpoint must follow the text.
-      // 640 px with 200 % text lays out as a 320 px window does, the reflow width of A11Y-3 (WCAG
-      // 1.4.10); 390 px goes beyond it, as a phone with its text size raised does. 320 px with
-      // doubled text (a 160 px layout) is a recorded limitation: a few figure panels clip there.
-      for (const width of [1280, 1024, 768, 640, 390]) {
+      // At 320 px this is a 10rem layout, half the WCAG 1.4.10 reflow width, as a small phone with
+      // its text size raised gives. Nothing may clip there either (maintainer decision 174).
+      for (const width of WIDTHS) {
         await page.setViewportSize({ width, height: 800 });
         await page.goto(path);
         await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
-        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-        expect(overflow, `sideways scrolling at ${width}px with 200 % text`).toBeLessThanOrEqual(0);
-        expect(await clippedElements(page), `clipped text at ${width}px with 200 % text`).toEqual([]);
+        expect(await layoutProblems(page), `layout at ${width}px with 200 % text`).toEqual([]);
       }
     });
 
-    test(`givenPage_${path}_atBrowserZoom200And400_whenLaidOut_thenContentReflowsWithoutSidewaysScrolling`, async ({ page }) => {
+    test(`givenPage_${path}_atBrowserZoom200And400_whenLaidOut_thenContentReflowsWithoutOverflowOrClipping`, async ({ page }) => {
       // Browser zoom on a 1280 x 800 window gives a 640 x 400 (200 %) and a 320 x 200 (400 %) CSS
-      // viewport. Text-only enlargement is tested below.
+      // viewport. Text-only enlargement is tested above.
       for (const viewport of [{ width: 640, height: 400 }, { width: 320, height: 200 }]) {
         await page.setViewportSize(viewport);
         await page.goto(path);
-        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-        expect(overflow, `overflow at ${viewport.width} x ${viewport.height}`).toBeLessThanOrEqual(0);
+        expect(await layoutProblems(page), `layout at ${viewport.width} x ${viewport.height}`).toEqual([]);
       }
     });
   }

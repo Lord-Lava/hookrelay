@@ -112,6 +112,18 @@ const f = a.figure;
     font-weight: var(--hr-weight-semibold);
   }
 
+  /* The narrowest pages (enlarged text; base.css): a tighter bar and tag, so the tag's longest word
+     fits instead of being clipped by the panel. */
+  @container page (max-width: 15rem) {
+    .exchange__bar {
+      padding-inline: var(--hr-space-3);
+    }
+
+    .exchange__tag {
+      padding-inline: var(--hr-space-2);
+    }
+  }
+
   .exchange__bar--response {
     border-block-start: 1px solid var(--hr-color-border-subtle);
   }

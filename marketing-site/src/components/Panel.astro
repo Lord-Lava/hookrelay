@@ -52,6 +52,18 @@ const { number, title, tag, titleId, as: Element = 'div' } = Astro.props;
     border-block-end: 1px solid var(--hr-color-border-subtle);
   }
 
+  /* The narrowest pages (enlarged text; base.css): a tighter bar and tag, so the tag's longest word
+     fits instead of being clipped by the panel. */
+  @container page (max-width: 15rem) {
+    .panel__bar {
+      padding-inline: var(--hr-space-3);
+    }
+
+    .panel__tag {
+      padding-inline: var(--hr-space-2);
+    }
+  }
+
   .panel__label {
     display: flex;
     flex-wrap: wrap;

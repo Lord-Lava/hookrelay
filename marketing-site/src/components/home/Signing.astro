@@ -96,6 +96,14 @@ const rows = [
     overflow-x: auto;
   }
 
+  /* A very narrow page (below 24rem: 320 px, or enlarged text; base.css): the tabs wrap onto a
+     second row instead of scrolling, so every tab stays in view. */
+  @container page (max-width: 24rem) {
+    tab-set :global(.tab-set__list) {
+      flex-wrap: wrap;
+    }
+  }
+
   tab-set :global([role='tab']) {
     min-block-size: 2.5rem;
     padding: 0 var(--hr-space-4);

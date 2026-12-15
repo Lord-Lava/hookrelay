@@ -27,6 +27,14 @@ const { n, name, of } = Astro.props;
     color: var(--hr-color-text-secondary);
   }
 
+  /* The narrowest pages (enlarged text; base.css): "of 5" moves to its own line instead of pushing
+     past the page. */
+  @container page (max-width: 15rem) {
+    .chapter-index {
+      flex-wrap: wrap;
+    }
+  }
+
   .chapter-index__number {
     display: grid;
     place-items: center;

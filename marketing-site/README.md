@@ -46,13 +46,15 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
   addresses, provider and region names outside `/privacy`) in every built file, with fixtures per
   category; `../scripts/marketing-site-secret-scan.sh dist` runs Trivy's secret scanner as well.
 - **Metadata.** `/.well-known/security.txt`, Open Graph tags with one shared image (`scripts/og.ts`,
-  rendered in the pinned Playwright image; `scripts/og-in-container.sh --check` compares it with a
-  fresh render), JSON-LD limited to Organization, WebSite and BreadcrumbList, robots.txt and the
+  rendered in the pinned Playwright image; `npm run gates` checks it against its recorded inputs
+  and SHA-256, without a browser), JSON-LD limited to Organization, WebSite and BreadcrumbList, robots.txt and the
   noindex meta, and the preview form (`method="dialog"`, so it can never send what is typed):
   `scripts/check-metadata.ts`.
 - **Layout.** Every width breakpoint is a container query in rem on the body, so enlarged text moves
-  the layout to its narrower arrangement as a narrower window does (e2e: 200 % text, and Firefox
-  with the reader's text size doubled).
+  the layout to its narrower arrangement as a narrower window does. The e2e layout tests check eight
+  widths (320 to 1440 px) at the default size, with 200 % text and with Firefox's reader text size
+  doubled, and browser zoom of 200 and 400 %. They fail on page overflow, on content clipped on
+  either axis and on scrolling regions that are not named and focusable.
 - **Rebrand.** `npm run rebrand` builds a sentinel-brand copy and fails on any old spelling in it.
 - **Figures** illustrate documented behaviour, are labelled "Illustrative" and are never product
   screens. The homepage shows a technical figure (Figure 4, a delivery record) where the dashboard

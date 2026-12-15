@@ -116,6 +116,14 @@ const v = signing.vectorFields;
     border-block-end: 1px solid var(--hr-color-border-subtle);
   }
 
+  /* The narrowest pages (enlarged text; base.css): the numeral sits above its scenario, so the
+     scenario's longest word has the full width. */
+  @container page (max-width: 15rem) {
+    .pg__scenarios li {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
   .pg__scenarios h3 {
     font-size: var(--hr-text-lead);
   }
