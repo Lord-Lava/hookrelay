@@ -2,9 +2,11 @@
 
 The renderer runs against temporary environment files and templates; the repository template is
 rendered too, so a new token in it fails here before it fails on the host."""
+import copy
 import importlib.util
 import json
 import stat
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +16,10 @@ spec = importlib.util.spec_from_file_location(
     'render_realm', REPOSITORY / 'deploy' / 'keycloak' / 'bin' / 'render-realm.py')
 render_realm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(render_realm)
+sys.path.insert(0, str(REPOSITORY / 'scripts'))
+import brand_registry  # noqa: E402
+
+BRAND = brand_registry.load_brand()
 
 ENVIRONMENT = ('HOOKRELAY_AUTH_HOST=auth.example.com\nHOOKRELAY_DASHBOARD_HOST=app.example.com\n'
                'HOOKRELAY_RUNTIME_DIR={runtime}\n')
@@ -61,6 +67,51 @@ class RenderRealmTest(unittest.TestCase):
         self.assertEqual(0, status)
         realm = json.loads((self.work / 'out' / 'hookrelay-realm.json').read_text())
         self.assertEqual('https://auth.example.com/realms', realm['attributes']['x'])
+
+    # ==================== BRAND TESTS ====================
+
+    def test_givenRepositoryTemplate_whenRendered_thenDisplayNamesFromTheRegistry(self):
+        # When
+        status = render_realm.main(['--env-file', str(self.env_file)])
+
+        # Then
+        self.assertEqual(0, status)
+        realm = json.loads((self.work / 'runtime' / 'keycloak-import' / 'hookrelay-realm.json').read_text())
+        self.assertEqual(BRAND['productName'], realm['displayName'])
+        names = {client['clientId']: client.get('name') for client in realm['clients']}
+        self.assertEqual(f"{BRAND['productName']} dashboard", names['hookrelay-dashboard'])
+        self.assertEqual(f"{BRAND['productName']} backend user administration", names['hookrelay-backend-admin'])
+
+    def test_givenBrandFileOption_whenRendered_thenItsProductNameIsUsed(self):
+        # Given
+        brand = copy.deepcopy(BRAND)
+        brand['productName'] = 'Sentinel Brand'
+        brand_file = self.work / 'brand.json'
+        brand_file.write_text(json.dumps(brand))
+
+        # When
+        status = render_realm.main(['--env-file', str(self.env_file), '--brand', str(brand_file),
+                                    '--output-dir', str(self.work / 'out')])
+
+        # Then
+        self.assertEqual(0, status)
+        realm = json.loads((self.work / 'out' / 'hookrelay-realm.json').read_text())
+        self.assertEqual('Sentinel Brand', realm['displayName'])
+
+    def test_givenInvalidBrandFile_whenRendered_thenRefusedAndNothingWritten(self):
+        # Given: a name that would break out of its JSON string
+        brand = copy.deepcopy(BRAND)
+        brand['productName'] = 'Bad", "x": "y'
+        brand_file = self.work / 'brand.json'
+        brand_file.write_text(json.dumps(brand))
+
+        # When
+        status = render_realm.main(['--env-file', str(self.env_file), '--brand', str(brand_file),
+                                    '--output-dir', str(self.work / 'out')])
+
+        # Then
+        self.assertEqual(1, status)
+        self.assertFalse((self.work / 'out' / 'hookrelay-realm.json').exists())
 
     # ==================== REFUSAL TESTS ====================
 
