@@ -596,7 +596,8 @@
         ],
         "tests": [
           "EventIngestionIntegrationTest",
-          "DatabaseSocketTimeoutIntegrationTest"
+          "DatabaseSocketTimeoutIntegrationTest",
+          "DatabaseShutdownIntegrationTest"
         ]
       },
       "pages": [
@@ -614,7 +615,8 @@
         "tests": [
           "PoolExhaustionHttpIntegrationTest",
           "DatabaseUnavailabilityTest",
-          "DatabaseSocketTimeoutIntegrationTest"
+          "DatabaseSocketTimeoutIntegrationTest",
+          "DatabaseShutdownIntegrationTest"
         ]
       },
       "pages": [

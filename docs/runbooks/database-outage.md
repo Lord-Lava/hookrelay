@@ -21,6 +21,18 @@ because the symptoms overlap.
   swallowed, then the rate-limit statement times out on another connection) before the 503
   (defect R9.1-D1). A request whose `COMMIT` reply was lost is answered 500, not 503: its outcome is
   unknown and the commit may have been applied.
+- A database that stops or restarts (`docker compose stop postgres`, a host reboot, a crash and
+  reset): PostgreSQL ends every session at once with `57P01` (`57P02` when it resets after a
+  crashed process; `57P03` for a connection opened while it shuts down or starts up). A pooled
+  connection that HikariCP hands out unchecked (one used within the last 500 ms) fails on its next
+  statement, logged by HikariCP as `marked as broken because of SQLSTATE(57P01)`, and the request
+  is answered 503 with `Retry-After`; new connections then time out after
+  `DB_CONNECTION_TIMEOUT_MS` (503 too). Since v0.4.1; before it, those first requests after the
+  stop were answered 500 (defect R9.2-GD2-DB-TRANSITION: four in the staging game day of
+  2026-12-14). A request whose `COMMIT` was in flight when the session ended is still answered 500,
+  for the reason above. Once readiness reports the database `DOWN` (within Caddy's 5 s health
+  interval), the public edge stops routing to the backend and answers 503 itself, without a problem
+  body or `Retry-After` (R9.2-D2, open); the backend listener keeps answering the problem 503.
 
 ## Severity
 
