@@ -6477,9 +6477,16 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
    (`m1.<keyVersion>.<entryId>.<epoch>.<mac>`, `HMAC-SHA256` over `"manage|"`, the entry id and
    an epoch) can unsubscribe and erase; the one-click token (`u1.…`, over `"unsubscribe|"`) can
    only unsubscribe (exception B). MACs are verified in constant time (WebCrypto `verify`,
-   AGENTS.md section 7.1); links are regenerated per mail; bumping the entry's epoch revokes both.
-   Confirmation and manage tokens travel in the URL fragment, which the page removes from the
-   address bar before it sends the token in a `POST` body.
+   AGENTS.md section 7.1); links are regenerated per mail. Neither token has a time expiry: both
+   stay valid until the entry's epoch is bumped or their key version retires. The epoch is bumped,
+   revoking both, in exactly two places: in the same statement as the confirmation that ends an
+   UNSUBSCRIBED state (a re-join), so that links sent before the unsubscribe, which may have
+   leaked, cannot unsubscribe or erase the re-joined entry; and by the maintainer's revocation tool
+   on the recipient's request. A submission never bumps it, because submitting is unauthenticated
+   and would let anyone revoke another person's links. Mail sent after a bump carries the new
+   epoch; links in mail sent before it, including the re-join's own confirmation mail, stop
+   working. Confirmation and manage tokens travel in the URL fragment, which the page removes from
+   the address bar before it sends the token in a `POST` body.
 7. **Lifecycle.** Mandatory double opt-in: a submission creates a PENDING entry; the confirmation
    page confirms by a `POST` from a button, never on a `GET`, because link scanners prefetch;
    UNSUBSCRIBED by the manage link or the RFC 8058 one-click route; erasure from any state; a hard
@@ -6522,10 +6529,10 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
     the site's hostnames. One structured log line per request (`route`, `outcome`, `code`,
     `durationMs`, `requestId`); never an address, token, IP address, user agent, challenge token,
     answer or full URL.
-12. **Tools instead of an admin interface.** Export, erasure, `beta_update` queueing, status counts
-    and the restore procedure are scripts that the maintainer runs with a token scoped to the
-    marketing account and D1; exports are written only outside the git work tree, and the tools
-    print counts, never addresses or tokens.
+12. **Tools instead of an admin interface.** Export, erasure, `beta_update` queueing, status counts,
+    link revocation (an epoch bump, decision 6) and the restore procedure are scripts that the
+    maintainer runs with a token scoped to the marketing account and D1; exports are written only
+    outside the git work tree, and the tools print counts, never addresses or tokens.
 
 *Maintainer decisions recorded here (2026-12-16; not reopened).*
 
@@ -6651,22 +6658,34 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
 - **Mitigations.** The token is a purpose-bound MAC over the entry id and its epoch, separated from
   the manage token by its label, verified in constant time; it cannot erase, confirm, read or
   change anything else, and its response reveals nothing about the entry. Only a `POST` with the
-  exact body acts, so `GET` prefetches change nothing. Bumping the entry's epoch or retiring the key
-  version revokes it. The route is rate-limited (30 per 60 seconds per IP). The Worker never logs a
-  path or token; MW.5 verifies what Cloudflare's invocation logs capture and configures
-  observability to minimise it. An unsubscribe takes effect at once (ledger row, queued mail
-  cancelled, pre-send re-check).
-- **Residual risks.** Anyone who sees a recipient's mail headers or a log that holds the path can
-  unsubscribe that recipient; the recipient can join again through a fresh double opt-in. Logs
-  outside the Worker's control (the provider's and Cloudflare's) may keep the path for their own
-  retention, disclosed in the privacy notice. Access to Cloudflare's logs already implies access to
-  the account, which grants more than an unsubscribe.
+  exact body acts, so `GET` prefetches change nothing. The token is revoked when its key version
+  retires or the entry's epoch is bumped, which happens at the confirmation that ends an
+  UNSUBSCRIBED state and on the maintainer's revocation at the recipient's request, never on a
+  submission (decision 6); a leaked path therefore cannot unsubscribe a recipient who has joined
+  again. The route is rate-limited (30 per 60 seconds per IP). The Worker never logs a path or
+  token; MW.5 verifies what Cloudflare's invocation logs capture and configures observability to
+  minimise it. An unsubscribe takes effect at once (ledger row, queued mail cancelled, pre-send
+  re-check).
+- **Residual risks.** The token has no time expiry. Anyone who sees a recipient's mail headers or a
+  log that holds the path can unsubscribe that recipient; the recipient can join again through a
+  fresh double opt-in, whose confirmation bumps the epoch and so revokes the leaked path. Until
+  that confirmation the leaked path can still unsubscribe the pending re-join, because the re-join
+  keeps the old epoch; a recipient for whom this repeats asks the maintainer to revoke the links,
+  which leaves the pending confirmation token valid. A re-join's confirmation mail carries the old
+  epoch, so its own unsubscribe links stop working once the recipient confirms; every later mail
+  carries working ones. Logs outside the Worker's control (the provider's and Cloudflare's) may keep
+  the path for their own retention, disclosed in the privacy notice. Access to Cloudflare's logs
+  already implies access to the account, which grants more than an unsubscribe.
 - **Verification.** SEC-8 (`givenMissingOrigin_whenPostingJson_thenForbidden`; the exception on its
   route only), SEC-10 (`givenOneClickToken_whenErasing_thenInvalidLink`), SEC-5
   (`givenSentinelValues_whenFlowRuns_thenNoLogLineOrColumnContainsThem`), PRIV-3
   (`givenOneClickPost_whenListUnsubscribeBody_thenUnsubscribedWithoutOriginHeader`),
   `givenManageLinkWithOldEpoch_whenUnsubscribing_thenInvalidLink`, and, added by this ADR for MW.4,
-  `givenUnsubscribeDuringLease_whenDispatcherRechecks_thenMailCancelled`; in MW.6,
+  `givenUnsubscribeDuringLease_whenDispatcherRechecks_thenMailCancelled`,
+  `givenRejoinedAfterUnsubscribe_whenOldOneClickTokenPosted_thenInvalidLinkAndEntryStaysConfirmed`,
+  `givenRejoinedAfterUnsubscribe_whenOldManageTokenErases_thenInvalidLinkAndEntryKept`,
+  `givenSubmissionForAnyState_whenProcessed_thenEpochUnchanged` and
+  `givenMaintainerRevocation_whenOldOneClickTokenPosted_thenInvalidLink`; in MW.6,
   `givenSentConfirmation_whenHeadersInspected_thenListUnsubscribeAndPostPresent`, DKIM coverage of
   both unsubscribe headers in a captured received header, and a working one-click unsubscribe at
   Gmail. MW.5 records what the invocation logs capture.
@@ -6683,7 +6702,7 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
 | 2 | A Workers Scripts Edit token deploys code that reads D1 and the key rings through the bindings, including the preview job's token reaching the production Worker if tokens cannot be scoped per script | One protected environment with a required reviewer, `workflow_dispatch` only, step allowlist, isolation test, token expiry and rotation; encryption does not help here (deployed code reads both) and protects exports, Time Travel snapshots and leaked D1 credentials instead | A reviewer who approves a malicious change; per-script scoping is verified in MW.5 | SEC-11, SEC-14, SEC-17 |
 | 3 | Turnstile or Cloudflare compromise on the form routes | Exception A | Exception A | SEC-1 to SEC-3, SEC-16 |
 | 4 | List-bombing and mail-quota exhaustion | Double opt-in; per-address, per-prefix, per-IP and global caps; rolling send budgets counted at send time with a reserved share for confirmation mail; the monthly cap; the Workers spending limit | A determined attacker can delay legitimate confirmation mail until the budget window frees | MW.4's budget tests (`givenFourthConfirmationForSameAddressToday_whenSubmitting_thenAcceptedWithoutMail`, `givenGlobalSendBudgetReached_whenSubmitting_thenStoredAndMailDeferred`, `givenMonthlyCapReached_whenDispatching_thenNoSendBeyondCap`) and MW.6's breaker rehearsal |
-| 5 | Path-token leakage through request logs | Exception B | Exception B | SEC-5, SEC-8, SEC-10, SEC-16 |
+| 5 | Token leakage through request logs, mail headers or forwarded mail | Exception B; the epoch bump at a re-join and on the maintainer's revocation (decision 6) | Exception B | SEC-5, SEC-8, SEC-10, SEC-16 |
 | 6 | Personal data on the public preview | Test-domain addresses only, daily purge, capture transport only, no real mail binding, own D1 and key rings | None known while the checks pass | SEC-18 |
 | 7 | Same-site exposure after the rebrand | Separate registrable domains for the marketing site and the product (MW-Q21); no marketing record under the product's domain | A future decision to share a domain needs a new same-site analysis (ADR-039) | SEC-15, SEC-19 |
 | 8 | A restore undoing withdrawals or resending mail | The withdrawal ledger and the maintenance-mode restore procedure (decision 10), rehearsed on the preview by someone other than its author | Mail already in flight at an erasure can still be delivered once (disclosed) | PRIV-9 |
@@ -6720,7 +6739,7 @@ ledger's retention; PRIV-9 a restore never undoes a withdrawal or resends mail.
 | Schema check, maintenance mode and rollback (3, 10) | SEC-21 | MW.4, MW.5 |
 | Separate preview (4) | SEC-18 | MW.4 (the refusal), MW.5 |
 | Encrypted data in D1, no raw identifiers (5) | SEC-5, SEC-6, SEC-11 | MW.4, MW.5 |
-| Purpose-bound tokens (6) | SEC-10 | MW.4 |
+| Purpose-bound tokens and epoch revocation (6) | SEC-10 | MW.4 (including exception B's re-join, no-bump-on-submission and revocation tests) |
 | Double opt-in and consent records (7, MW-Q16) | PRIV-1 (mechanism), PRIV-4, PRIV-5 | MW.4; PRIV-1 text in MW.8 |
 | Mail outbox, budgets and templates (9) | PRIV-6, SEC-20 | MW.4 (outbox, budgets), MW.6 (provider, templates, bounce path) |
 | Retention (MW-Q15) | PRIV-2, PRIV-8 | MW.4 (mechanism, configurable values), MW.8 (decided values, notice) |
@@ -6730,7 +6749,7 @@ ledger's retention; PRIV-9 a restore never undoes a withdrawal or resends mail.
 | Export and tools (12) | PRIV-7 | MW.4 |
 | D1 location (MW-Q19) and mail provider (MW-Q22) | PRIV-8, SEC-20 | MW.6, MW.8 |
 | Exception A, Turnstile | SEC-16, SEC-1, SEC-2, SEC-3, SEC-11 | MW.4 (review), MW.5 (real Turnstile on the preview), MW.9 |
-| Exception B, one-click path token | SEC-16, SEC-5, SEC-8, SEC-10, PRIV-3 | MW.4, MW.5 (invocation logs), MW.6 (headers, DKIM, Gmail) |
+| Exception B, one-click path token | SEC-16, SEC-5, SEC-8, SEC-10, PRIV-3 | MW.4 (including the epoch-revocation tests), MW.5 (invocation logs), MW.6 (headers, DKIM, Gmail) |
 
 The MW-Q15 retention requirements add these MW.4 tests, beside the clock-injected test per table of
 PRIV-2: `givenEntryAtRetentionBoundary_whenCronRuns_thenDeletedOnlyFromBoundary` (parameterised
