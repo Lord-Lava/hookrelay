@@ -59,6 +59,31 @@ export const external = {
   securityReport: null,
 } as const;
 
+/**
+ * The site's origin, for the absolute URLs that metadata needs (Open Graph images, JSON-LD and
+ * security.txt). Provisional with the domain; MW.1's registry replaces it.
+ */
+export const siteOrigin = `https://${brand.domain}`;
+
+/**
+ * /.well-known/security.txt (RFC 9116). The contact is a placeholder route (the security page's
+ * reporting section) until the maintainer decides the reporting route (MW-Q29). `expires` must lie
+ * between 30 days and one year after the build date (scripts/check-metadata.ts), so the file is
+ * reviewed at least once a year.
+ */
+export const securityTxt = {
+  contact: `${siteOrigin}${routes.security}#reporting`,
+  expires: '2027-06-15T00:00:00.000Z',
+  preferredLanguages: 'en',
+} as const;
+
+/** The shared Open Graph image (rendered by scripts/og.ts in the pinned Playwright image). */
+export const openGraph = {
+  image: '/og/default.png',
+  width: 1200,
+  height: 630,
+} as const;
+
 const TOKENS: Record<string, string> = {
   productName: brand.productName,
 };

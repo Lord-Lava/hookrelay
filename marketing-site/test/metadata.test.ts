@@ -1,0 +1,79 @@
+// scripts/check-metadata.ts: security.txt (RFC 9116), Open Graph tags and image, JSON-LD types and
+// strings, robots.txt and the noindex meta (maintainer review F05; plan 6.2, MW-D22).
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { jsonLdProblems, openGraphProblems, robotsProblems, securityTxtProblems } from '../scripts/check-metadata.ts';
+
+const origin = 'https://example.dev';
+const today = new Date('2026-12-15T00:00:00Z');
+const securityTxt = (expires: string, contact = `${origin}/security/#reporting`): string =>
+  `Contact: ${contact}\nExpires: ${expires}\nPreferred-Languages: en\nCanonical: ${origin}/.well-known/security.txt\n`;
+
+// ==================== SECURITY.TXT TESTS ====================
+
+test('givenSecurityTxtWithContactAndExpiryWithinAYear_whenChecked_thenPasses', () => {
+  assert.deepEqual(securityTxtProblems(securityTxt('2027-06-15T00:00:00.000Z'), origin, today), []);
+});
+
+test('givenSecurityTxtExpiringTooSoonOrTooLateOrMissingFields_whenChecked_thenFails', () => {
+  assert.equal(securityTxtProblems(securityTxt('2026-12-31T00:00:00.000Z'), origin, today).length, 1);
+  assert.equal(securityTxtProblems(securityTxt('2028-01-01T00:00:00.000Z'), origin, today).length, 1);
+  assert.equal(securityTxtProblems('Expires: 2027-06-15T00:00:00.000Z\n', origin, today).length > 0, true);
+  assert.equal(securityTxtProblems(securityTxt('2027-06-15T00:00:00.000Z', 'http://example.dev/x'), origin, today).length > 0, true);
+});
+
+// ==================== OPEN GRAPH TESTS ====================
+
+const meta = (image: string, extra = ''): string => `<meta property="og:title" content="T"><meta property="og:description" content="D">`
+  + `<meta property="og:image" content="${image}"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">`
+  + `<meta property="og:image:alt" content="A"><meta property="og:url" content="${origin}/">${extra}`;
+const png = (width: number, height: number): Buffer => {
+  const bytes = Buffer.alloc(24);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes);
+  bytes.writeUInt32BE(width, 16);
+  bytes.writeUInt32BE(height, 20);
+  return bytes;
+};
+
+test('givenPageWithOpenGraphTagsAndAnImageOfTheRightSize_whenChecked_thenPasses', () => {
+  assert.deepEqual(openGraphProblems({ '/index.html': meta(`${origin}/og/default.png`) }, { '/og/default.png': png(1200, 630) }, origin), []);
+});
+
+test('givenMissingTagForeignImageOrWrongImageSize_whenChecked_thenFails', () => {
+  assert.equal(openGraphProblems({ '/index.html': '<meta property="og:title" content="T">' }, {}, origin).length > 0, true);
+  assert.equal(openGraphProblems({ '/index.html': meta('https://cdn.example.org/x.png') }, {}, origin).length > 0, true);
+  assert.equal(openGraphProblems({ '/index.html': meta(`${origin}/og/default.png`) }, { '/og/default.png': png(800, 600) }, origin).length > 0, true);
+});
+
+// ==================== JSON-LD TESTS ====================
+
+const ld = (data: unknown): string => `<script type="application/ld+json">${JSON.stringify(data)}</script>`;
+const registry = ['ProductName', 'Security'];
+
+test('givenOrganizationWebSiteAndBreadcrumbs_whenChecked_thenPasses', () => {
+  const html = ld([{ '@context': 'https://schema.org', '@type': 'Organization', name: 'ProductName', url: `${origin}/` },
+    { '@context': 'https://schema.org', '@type': 'BreadcrumbList', itemListElement: [{ '@type': 'ListItem', position: 1, name: 'Security', item: `${origin}/security/` }] }]);
+  assert.deepEqual(jsonLdProblems({ '/a.html': html }, origin, registry), []);
+});
+
+test('givenForbiddenJsonLdType_whenBuilt_thenFails', () => {
+  for (const type of ['Product', 'SoftwareApplication', 'Review', 'AggregateRating', 'Offer', 'FAQPage']) {
+    assert.equal(jsonLdProblems({ '/a.html': ld({ '@context': 'https://schema.org', '@type': type, name: 'ProductName' }) }, origin, registry).length > 0, true, type);
+  }
+});
+
+test('givenUnregisteredStringForeignUrlOrInvalidJson_whenChecked_thenFails', () => {
+  assert.equal(jsonLdProblems({ '/a.html': ld({ '@context': 'https://schema.org', '@type': 'Organization', name: 'Trusted by 500 teams' }) }, origin, registry).length > 0, true);
+  assert.equal(jsonLdProblems({ '/a.html': ld({ '@context': 'https://schema.org', '@type': 'Organization', name: 'ProductName', url: 'https://other.example/' }) }, origin, registry).length > 0, true);
+  assert.equal(jsonLdProblems({ '/a.html': '<script type="application/ld+json">{not json</script>' }, origin, registry).length > 0, true);
+});
+
+// ==================== ROBOTS TESTS ====================
+
+test('givenNoindexFlag_whenBuilt_thenEveryResponseCarriesNoindexAndRobotsAllowsCrawling', () => {
+  const pages = { '/index.html': '<meta name="robots" content="noindex, nofollow">' };
+  assert.deepEqual(robotsProblems('User-agent: *\nAllow: /\n', pages), []);
+  assert.equal(robotsProblems('User-agent: *\nDisallow: /\n', pages).length > 0, true);
+  assert.equal(robotsProblems('User-agent: *\nAllow: /\nSitemap: https://example.dev/sitemap.xml\n', pages).length > 0, true);
+  assert.equal(robotsProblems('User-agent: *\nAllow: /\n', { '/index.html': '<title>x</title>' }).length > 0, true);
+});

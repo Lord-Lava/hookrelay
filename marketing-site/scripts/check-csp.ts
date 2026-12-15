@@ -1,5 +1,5 @@
 // Fails when a built page needs more than the CSP of public/_headers allows (plan SEC-1): an inline
-// <script> or <style> element, a style attribute, an inline event handler, a javascript: URL or a
+// <script> (other than a JSON-LD data block) or <style> element, a style attribute, an inline event handler, a javascript: URL or a
 // reference to another origin in a script, stylesheet, font or image element.
 // Usage (from marketing-site/, after the build): node scripts/check-csp.ts [--dist DIR]
 import { readdirSync, readFileSync } from 'node:fs';
@@ -8,7 +8,8 @@ import { parseArgs } from 'node:util';
 
 export function cspProblems(html: string): string[] {
   const problems: string[] = [];
-  if (/<script\b(?![^>]*\bsrc=)[^>]*>/i.test(html)) problems.push('inline <script>');
+  // A JSON-LD data block is not executed and needs no CSP source; any other inline script fails.
+  if (/<script\b(?![^>]*\bsrc=)(?![^>]*\btype="application\/ld\+json")[^>]*>/i.test(html)) problems.push('inline <script>');
   if (/<style\b/i.test(html)) problems.push('inline <style>');
   if (/<[a-z][^>]*\sstyle=/i.test(html)) problems.push('style attribute');
   if (/<[a-z][^>]*\son[a-z]+=/i.test(html)) problems.push('inline event handler');

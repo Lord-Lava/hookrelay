@@ -7,8 +7,9 @@ import '../styles/tokens.css';
 import '../styles/base.css';
 import SiteHeader from '../components/SiteHeader.astro';
 import SiteFooter from '../components/SiteFooter.astro';
-import { brand } from '../config/site.ts';
+import { brand, openGraph, routes, siteOrigin } from '../config/site.ts';
 import { chrome } from '../content/chrome.ts';
+import { hero } from '../content/home.ts';
 
 interface Props {
   title: string;
@@ -17,6 +18,25 @@ interface Props {
 
 const { title, description } = Astro.props;
 const fullTitle = title === brand.productName ? title : `${title} | ${brand.productName}`;
+const pageUrl = new URL(Astro.url.pathname, siteOrigin).toString();
+const imageUrl = new URL(openGraph.image, siteOrigin).toString();
+const isHome = Astro.url.pathname === routes.home;
+// Structured data: Organization, WebSite and, below the homepage, a BreadcrumbList (plan 6.2; any
+// other type fails scripts/check-metadata.ts). Every string is a registered one.
+const structured = [
+  { '@context': 'https://schema.org', '@type': 'Organization', name: brand.productName, url: `${siteOrigin}/` },
+  { '@context': 'https://schema.org', '@type': 'WebSite', name: brand.productName, url: `${siteOrigin}/`, inLanguage: 'en' },
+  ...(isHome ? [] : [{
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: brand.productName, item: `${siteOrigin}/` },
+      { '@type': 'ListItem', position: 2, name: title, item: pageUrl },
+    ],
+  }]),
+];
+// "<" is escaped so no string can close the element early.
+const jsonLd = JSON.stringify(structured).replace(/</g, '\\u003c');
 ---
 
 <!doctype html>
@@ -29,6 +49,21 @@ const fullTitle = title === brand.productName ? title : `${title} | ${brand.prod
     <meta name="robots" content="noindex, nofollow" />
     <meta name="color-scheme" content="dark light" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content={brand.productName} />
+    <meta property="og:title" content={fullTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={pageUrl} />
+    <meta property="og:image" content={imageUrl} />
+    <meta property="og:image:width" content={String(openGraph.width)} />
+    <meta property="og:image:height" content={String(openGraph.height)} />
+    <meta property="og:image:alt" content={`${brand.productName}: ${hero.headline.text}`} />
+    <meta name="twitter:card" content="summary_large_image" />
+    {/* JSON-LD is a data block: browsers never execute it, so the CSP does not apply to it. The
+        content is JSON.stringify of registered strings with "<" escaped, the one reviewed use of
+        set:html on the site (scripts/check-metadata.ts parses and checks it). */}
+    {/* eslint-disable-next-line astro/no-set-html-directive */}
+    <script type="application/ld+json" set:html={jsonLd} />
     <link rel="preload" href="/fonts/atkinson-hyperlegible-next-latin-wght.woff2" as="font" type="font/woff2" crossorigin />
     <script is:inline src="/theme-init.js"></script>
   </head>

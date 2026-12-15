@@ -1,0 +1,157 @@
+// The site's metadata over the build (maintainer review F05; plan 6.2, 12.2 and MW-D22):
+// - /.well-known/security.txt (RFC 9116): Contact and Expires present, the contact an https URL of
+//   the site, Expires between 30 days and one year after the build date, Canonical at the site.
+// - Open Graph: every page names its title, description, URL, image and image size and alt text;
+//   the image is a PNG of the site at the stated size (1200 x 630).
+// - JSON-LD: valid JSON, schema.org context, only Organization, WebSite and BreadcrumbList (with
+//   ListItem), every URL on the site's origin and every other string a registered one, and nothing
+//   the forbidden list refuses.
+// - robots.txt allows crawling and names no sitemap (indexing is off), and every page carries the
+//   noindex robots meta (the _headers file adds X-Robots-Tag; scripts/serve.ts tests apply it).
+// Usage (from marketing-site/, after the build): node scripts/check-metadata.ts [--dist dist]
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { distFiles, distPages, report } from './lib/dist.ts';
+import { forbiddenIn } from './lib/forbidden.ts';
+import { decode } from './lib/text.ts';
+
+const DAY = 24 * 60 * 60 * 1000;
+
+export function securityTxtProblems(text: string, origin: string, today: Date): string[] {
+  const problems: string[] = [];
+  const fields = new Map<string, string[]>();
+  for (const line of text.split('\n')) {
+    const match = /^([A-Za-z-]+):\s*(.+)$/.exec(line.trim());
+    if (match) fields.set(match[1]!.toLowerCase(), [...(fields.get(match[1]!.toLowerCase()) ?? []), match[2]!.trim()]);
+  }
+  const contacts = fields.get('contact') ?? [];
+  if (contacts.length === 0) problems.push('security.txt: no Contact');
+  for (const contact of contacts) {
+    if (!contact.startsWith(`${origin}/`)) problems.push(`security.txt: Contact ${contact} is not an https URL of the site`);
+  }
+  const expires = fields.get('expires') ?? [];
+  if (expires.length !== 1) problems.push('security.txt: exactly one Expires is required');
+  else {
+    const time = Date.parse(expires[0]!);
+    if (Number.isNaN(time)) problems.push(`security.txt: Expires ${expires[0]} is not a date`);
+    else if (time < today.getTime() + 30 * DAY) problems.push(`security.txt: Expires ${expires[0]} is less than 30 days away; renew it`);
+    else if (time > today.getTime() + 365 * DAY) problems.push(`security.txt: Expires ${expires[0]} is more than a year away (RFC 9116)`);
+  }
+  for (const canonical of fields.get('canonical') ?? []) {
+    if (canonical !== `${origin}/.well-known/security.txt`) problems.push(`security.txt: Canonical ${canonical} is not this file`);
+  }
+  return problems;
+}
+
+function metaContent(html: string, property: string): string | null {
+  const escaped = property.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`<meta\\s+(?:property|name)="${escaped}"\\s+content="([^"]*)"`, 'i').exec(html);
+  return match ? decode(match[1] ?? '') : null;
+}
+
+const OG_REQUIRED = ['og:title', 'og:description', 'og:url', 'og:image', 'og:image:width', 'og:image:height', 'og:image:alt'];
+
+/** PNG width and height from the IHDR chunk, or null when the bytes are not a PNG. */
+function pngSize(bytes: Buffer): { width: number; height: number } | null {
+  if (bytes.length < 24 || bytes.readUInt32BE(0) !== 0x89504e47) return null;
+  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+}
+
+export function openGraphProblems(pages: Record<string, string>, images: Readonly<Record<string, Buffer>>, origin: string): string[] {
+  const problems: string[] = [];
+  for (const [page, html] of Object.entries(pages)) {
+    const values = new Map(OG_REQUIRED.map((property) => [property, metaContent(html, property)]));
+    for (const [property, value] of values) if (value === null || value === '') problems.push(`${page}: no ${property}`);
+    const image = values.get('og:image');
+    if (!image) continue;
+    if (!image.startsWith(`${origin}/`)) {
+      problems.push(`${page}: og:image ${image} is not on the site`);
+      continue;
+    }
+    const bytes = images[image.slice(origin.length)];
+    const size = bytes ? pngSize(bytes) : null;
+    if (size === null) problems.push(`${page}: og:image ${image} is not a PNG of the build`);
+    else if (String(size.width) !== values.get('og:image:width') || String(size.height) !== values.get('og:image:height')) {
+      problems.push(`${page}: og:image is ${size.width} x ${size.height}, not the stated size`);
+    }
+    else if (size.width !== 1200 || size.height !== 630) problems.push(`${page}: og:image is not 1200 x 630`);
+  }
+  return problems;
+}
+
+const JSON_LD_TYPES = new Set(['Organization', 'WebSite', 'BreadcrumbList', 'ListItem']);
+const JSON_LD_KEYS = new Set(['@context', '@type', 'name', 'url', 'inLanguage', 'itemListElement', 'position', 'item']);
+
+export function jsonLdProblems(pages: Record<string, string>, origin: string, registry: readonly string[]): string[] {
+  const problems: string[] = [];
+  const known = new Set(registry);
+  const visit = (page: string, value: unknown, key: string): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(page, item, key);
+      return;
+    }
+    if (value !== null && typeof value === 'object') {
+      for (const [name, child] of Object.entries(value as Record<string, unknown>)) {
+        if (!JSON_LD_KEYS.has(name)) problems.push(`${page}: JSON-LD property ${name} is not allowed`);
+        visit(page, child, name);
+      }
+      return;
+    }
+    if (typeof value === 'number') return;
+    if (typeof value !== 'string') {
+      problems.push(`${page}: JSON-LD ${key} has an unexpected value`);
+      return;
+    }
+    if (key === '@context') {
+      if (value !== 'https://schema.org') problems.push(`${page}: JSON-LD @context ${value}`);
+    } else if (key === '@type') {
+      if (!JSON_LD_TYPES.has(value)) problems.push(`${page}: JSON-LD type ${value} is not one of ${[...JSON_LD_TYPES].join(', ')}`);
+    } else if (key === 'url' || key === 'item') {
+      if (!value.startsWith(`${origin}/`)) problems.push(`${page}: JSON-LD ${key} ${value} is not on the site`);
+    } else if (key === 'inLanguage') {
+      if (value !== 'en') problems.push(`${page}: JSON-LD inLanguage ${value}`);
+    } else if (!known.has(value)) {
+      problems.push(`${page}: JSON-LD ${key} "${value}" is not a registered string`);
+    }
+    for (const hit of forbiddenIn(value)) problems.push(`${page}: JSON-LD forbidden (${hit.why}) "${hit.match}"`);
+  };
+  for (const [page, html] of Object.entries(pages)) {
+    for (const match of html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)) {
+      try {
+        visit(page, JSON.parse(match[1] ?? ''), '');
+      } catch {
+        problems.push(`${page}: JSON-LD is not valid JSON`);
+      }
+    }
+  }
+  return problems;
+}
+
+export function robotsProblems(robots: string, pages: Record<string, string>): string[] {
+  const problems: string[] = [];
+  if (!/^User-agent: \*$/m.test(robots) || /^Disallow:\s*\/\s*$/m.test(robots) || !/^Allow: \/$/m.test(robots)) {
+    problems.push('robots.txt: crawling must be allowed (User-agent: *, Allow: /)');
+  }
+  if (/^Sitemap:/im.test(robots)) problems.push('robots.txt: no sitemap while indexing is off');
+  for (const [page, html] of Object.entries(pages)) {
+    if (!/<meta name="robots" content="noindex, nofollow"/.test(html)) problems.push(`${page}: no noindex robots meta`);
+  }
+  return problems;
+}
+
+if (import.meta.main) {
+  const { values } = parseArgs({ options: { dist: { type: 'string', default: 'dist' } } });
+  const root = path.resolve(values.dist);
+  const { siteOrigin } = await import('../src/config/site.ts');
+  const { registryStrings } = await import('./registry.ts');
+  const pages = distPages(root);
+  const securityFile = path.join(root, '.well-known', 'security.txt');
+  const images = Object.fromEntries(distFiles(root).filter((file) => file.endsWith('.png')).map((file) => [file, readFileSync(path.join(root, file))]));
+  process.exitCode = report('check-metadata', [
+    ...(existsSync(securityFile) ? securityTxtProblems(readFileSync(securityFile, 'utf8'), siteOrigin, new Date()) : ['no /.well-known/security.txt']),
+    ...openGraphProblems(pages, images, siteOrigin),
+    ...jsonLdProblems(pages, siteOrigin, registryStrings()),
+    ...robotsProblems(readFileSync(path.join(root, 'robots.txt'), 'utf8'), pages),
+  ]);
+}

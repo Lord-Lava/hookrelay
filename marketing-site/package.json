@@ -16,7 +16,7 @@
     "lint": "node scripts/require-container.ts lint && eslint --max-warnings=0 .",
     "typecheck": "astro check --minimumSeverity warning && tsc --noEmit",
     "test": "node scripts/require-container.ts test && node --test \"test/**/*.test.ts\"",
-    "gates": "node scripts/check-copy.ts && node scripts/check-forbidden.ts && node scripts/check-programme.ts && node scripts/check-code.ts && node scripts/check-glyphs.ts && node scripts/check-publication.ts && node scripts/check-links.ts && node scripts/check-csp.ts && node scripts/check-lock.ts && node scripts/sync-contract.ts --verify-manifest",
+    "gates": "node scripts/check-copy.ts && node scripts/check-forbidden.ts && node scripts/check-programme.ts && node scripts/check-code.ts && node scripts/check-glyphs.ts && node scripts/check-publication.ts && node scripts/check-metadata.ts && node scripts/check-links.ts && node scripts/check-csp.ts && node scripts/check-lock.ts && node scripts/sync-contract.ts --verify-manifest",
     "contrast": "node scripts/contrast-report.ts",
     "preview": "node scripts/serve.ts --port 4322",
     "e2e": "scripts/e2e-in-container.sh",

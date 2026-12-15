@@ -43,7 +43,8 @@ const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input'
 const TEXT_ATTRIBUTES = new Set(['title', 'alt', 'placeholder', 'label', 'data-copied', 'data-failed', 'data-label', 'data-tab-label']);
 const ARIA_REFERENCES = new Set(['aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-flowto', 'aria-details',
   'aria-errormessage', 'aria-activedescendant']);
-const TECHNICAL_META = new Set(['charset', 'viewport', 'robots', 'color-scheme', 'referrer', 'theme-color']);
+const TECHNICAL_META = new Set(['charset', 'viewport', 'robots', 'color-scheme', 'referrer', 'theme-color', 'og:type', 'og:url', 'og:image',
+  'og:image:width', 'og:image:height', 'twitter:card']);
 
 const NAMED: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', middot: '·', mdash: '—', ndash: '–', rsquo: '’', lsquo: '‘', hellip: '…', times: '×', plusmn: '±', asymp: '≈', minus: '−' };
 
