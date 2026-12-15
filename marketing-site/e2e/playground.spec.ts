@@ -22,6 +22,16 @@ async function simState(page: Page): Promise<string | undefined> {
   return sim(page).evaluate((element) => (element as HTMLElement).dataset.state);
 }
 
+/**
+ * Presses the header's "Pause animations" as a visitor does. Playwright's own click scrolls the page
+ * to an element in the sticky header (Chromium and WebKit), which would take the simulator off
+ * screen; a visitor's click does not scroll.
+ */
+async function pressPageControl(page: Page): Promise<void> {
+  const box = (await page.locator('.header__motion button').boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
+
 async function webhookIds(page: Page): Promise<string[]> {
   return rows(page).locator('td:nth-child(2)').allTextContents();
 }
@@ -110,23 +120,23 @@ test('givenPlaying_whenPausedByItsOwnControl_thenThePageLevelReleaseDoesNotResum
   await sim(page).locator('[data-action="toggle"]').click();
   await sim(page).locator('[data-action="toggle"]').click();
   expect(await simState(page)).toBe('paused');
-  await page.locator('.header__motion button').click();
-  await page.locator('.header__motion button').click();
+  await pressPageControl(page);
+  await pressPageControl(page);
   expect(await simState(page)).toBe('paused');
 });
 
 test('givenPlaying_whenThePageLevelPauseIsSetAndReleased_thenItStopsAndResumes', async ({ page }) => {
   await open(page, 1);
   await sim(page).locator('[data-action="toggle"]').click();
-  await page.locator('.header__motion button').click();
+  await pressPageControl(page);
   expect(await simState(page)).toBe('paused');
-  await page.locator('.header__motion button').click();
+  await pressPageControl(page);
   expect(await simState(page)).toBe('playing');
 });
 
 test('givenThePageLevelPause_whenTheSimulatorsOwnPlayIsPressed_thenItPlays', async ({ page }) => {
   await open(page, 1);
-  await page.locator('.header__motion button').click();
+  await pressPageControl(page);
   await sim(page).locator('[data-action="toggle"]').click();
   expect(await simState(page)).toBe('playing');
 });
@@ -169,8 +179,11 @@ test('givenPlay_whenItWalksTheRun_thenThePageDoesNotShift', async ({ page }) => 
     }).observe({ type: 'layout-shift', buffered: false });
   });
   await sim(page).locator('[data-action="toggle"]').click();
-  await expect(sim(page).locator('[data-sim-step]')).toHaveText('Step 6 of 11', { timeout: 15_000 });
-  expect(await page.evaluate(() => (window as unknown as { shift: number }).shift)).toBeLessThan(0.001);
+  // The whole run, to its last step.
+  await expect.poll(() => simState(page), { timeout: 20_000 }).toBe('rest');
+  await expect(sim(page).locator('[data-sim-step]')).toHaveText('Step 11 of 11');
+  // Far inside the page budget of 0.05 (authorisation section 16); the narration and the table keep their room.
+  expect(await page.evaluate(() => (window as unknown as { shift: number }).shift)).toBeLessThan(0.005);
 });
 
 test('givenReducedMotion_whenStepping_thenMarksAndTheCursorDoNotTween', async ({ page }) => {

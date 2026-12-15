@@ -108,7 +108,9 @@ class DeliverySimulator extends HTMLElement {
     // Enter in a one-line field sends its form, as in a text input.
     on('.sim__forms', 'keydown', (event) => {
       const target = event.target as HTMLElement;
-      if ((event as KeyboardEvent).key === 'Enter' && !(event as KeyboardEvent).shiftKey && target.matches('textarea[rows="1"]')) {
+      const key = event as KeyboardEvent;
+      // Not while an input method is composing: there, Enter confirms the composed text.
+      if (key.key === 'Enter' && !key.shiftKey && !key.isComposing && target.matches('textarea[rows="1"]')) {
         event.preventDefault();
         target.closest('form')?.requestSubmit();
       }

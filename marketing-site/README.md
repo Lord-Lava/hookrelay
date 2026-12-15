@@ -72,6 +72,14 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
   The backend sources the engine ports are tripwires of `contract-ref.json` (hash only), pinned in
   `src/sim/ported-sources.json`; `tools/sim-parity/generate.sh` (JDK 25 and git) regenerates the
   parity vectors of `src/sim/parity/` from the backend's own `RetryScheduler` at the tag.
+- **Delivery simulator** (`/playground/`; `Simulator.astro`, `src/scripts/simulator.ts`, the model
+  `src/sim/playground.ts`, `src/sim/narrate.ts` and `src/sim/event-input.ts`): the twelve scenarios
+  run through the same engine, deterministic (each scenario has its seed; an action never changes the
+  run before its moment), offline and without storage. Its words are in `src/content/simulator.ts`.
+  The event editor takes at most 16 KiB and 32 levels of nesting, refuses what the contract refuses
+  and what the engine does not compare as the backend does, and never says the live API would accept
+  an event. The instrument appears only once its script runs; the page's scenario list describes
+  every scenario without it. Its script loads only on `/playground/` (budget 15 KB compressed).
 - **Motion** (MW.3, authorisation section 10). Every moving component follows the page's motion
   controller (`src/scripts/motion.ts`); pages with motion pass `motion` to `Base`, which shows the
   page-level "Pause animations" toggle (`<motion-control>`, `aria-pressed`) in the header and the
