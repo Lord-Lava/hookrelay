@@ -10,6 +10,9 @@
 //   only while the figure is on screen; it pauses off screen and in a hidden tab, plays once and
 //   stops at the rest frame. Under reduced motion the steps jump without tweening.
 // - Text: none of its own. Every string it shows is already in the page (registered copy).
+// - Motion: it follows the page's motion controller (src/scripts/motion.ts) and its precedence:
+//   reduced motion, then the page-level pause, then its own Pause, then hidden tab and off screen.
+import { motion } from './motion.ts';
 
 interface Cue {
   key: string;
@@ -26,6 +29,8 @@ interface Choreography {
 }
 
 type State = 'rest' | 'playing' | 'paused';
+/** Why a paused figure is paused: its own Pause, the page-level pause, or hidden / off screen. */
+type PausedBy = 'none' | 'user' | 'page' | 'auto';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const EASE = 'cubic-bezier(0.2, 0, 0, 1)';
@@ -35,7 +40,7 @@ const SLOW_FRAME_MS = 50;
 
 function motionWelcome(): boolean {
   const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
-  return !matchMedia('(prefers-reduced-motion: reduce)').matches
+  return motion().autoplayAllowed()
     && !matchMedia('(prefers-reduced-data: reduce)').matches
     && !matchMedia('(update: slow)').matches
     && connection?.saveData !== true
@@ -64,12 +69,12 @@ class HeroLifecycle extends HTMLElement {
   private fading: Animation[] = [];
   private clock: Animation | null = null;
   private state: State = 'rest';
-  private autoPaused = false;
+  private pausedBy: PausedBy = 'none';
+  private cleanups: (() => void)[] = [];
   private started = false;
   private inView = false;
   private shownStep = -1;
   private frame = 0;
-  private reduced = matchMedia('(prefers-reduced-motion: reduce)');
   private toggle: HTMLButtonElement | null = null;
   private previous: HTMLButtonElement | null = null;
   private next: HTMLButtonElement | null = null;
@@ -96,31 +101,76 @@ class HeroLifecycle extends HTMLElement {
     // The compositions switch on a container query (the page's width in rem, so enlarged text
     // counts too): rebuild when the composition shown changes.
     let shown = this.visibleSvg();
-    new ResizeObserver(() => {
+    const resize = new ResizeObserver(() => {
       const now = this.visibleSvg();
       if (now !== shown) {
         shown = now;
         this.relayout();
       }
-    }).observe(this);
-    // Reduced motion switched on while the figure plays: stop at the rest frame at once.
-    this.reduced.addEventListener('change', () => {
-      if (!this.reduced.matches) return;
-      this.autoPaused = false;
-      for (const animation of this.fading) animation.cancel();
-      this.showRest();
-      this.querySelector<HTMLDetailsElement>('[data-transcript]')?.setAttribute('open', '');
     });
-    document.addEventListener('visibilitychange', () => this.onVisibility());
-    if (this.reduced.matches) this.querySelector<HTMLDetailsElement>('[data-transcript]')?.setAttribute('open', '');
+    resize.observe(this);
+    this.cleanups.push(() => resize.disconnect());
+    this.cleanups.push(motion().subscribe((state, previous) => this.onMotion(state, previous)));
+    if (motion().state.reduced) this.querySelector<HTMLDetailsElement>('[data-transcript]')?.setAttribute('open', '');
     this.dataset.ready = '';
     this.showRest();
     // The drawing itself decides (not the caption below it), less the sticky header's height (the
     // page's scroll-padding-top, plan 5.6).
     const header = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
-    new IntersectionObserver((entries) => this.onIntersect(entries[0]!), {
+    const visibility = new IntersectionObserver((entries) => this.onIntersect(entries[0]!), {
       threshold: Array.from({ length: 21 }, (_, index) => index / 20), rootMargin: `-${Math.round(header)}px 0px 0px 0px`,
-    }).observe(this.querySelector('.instrument__stage') ?? this);
+    });
+    visibility.observe(this.querySelector('.instrument__stage') ?? this);
+    this.cleanups.push(() => visibility.disconnect());
+  }
+
+  /** Removed from the page (or the page left): stop everything and let go of every observer. */
+  disconnectedCallback(): void {
+    for (const cleanup of this.cleanups.splice(0)) cleanup();
+    for (const animation of this.fading) animation.cancel();
+    cancelAnimationFrame(this.frame);
+    this.teardown();
+    delete this.dataset.ready;
+  }
+
+  // ==================== MOTION CONTROLLER ====================
+
+  private onMotion(state: { reduced: boolean; paused: boolean; hidden: boolean }, previous: { reduced: boolean; paused: boolean; hidden: boolean }): void {
+    // 1. Reduced motion turned on: the rest frame at once, the transcript open.
+    if (state.reduced && !previous.reduced) {
+      this.pausedBy = 'none';
+      this.cancelRewind();
+      this.showRest();
+      this.querySelector<HTMLDetailsElement>('[data-transcript]')?.setAttribute('open', '');
+      return;
+    }
+    // 2. The page-level pause: stop what runs; on release, resume only what it stopped.
+    if (state.paused && !previous.paused) {
+      this.cancelRewind();
+      if (this.state === 'playing' || this.pausedBy === 'auto') {
+        if (this.state === 'playing') this.pause();
+        this.pausedBy = 'page';
+      }
+    } else if (!state.paused && previous.paused && this.pausedBy === 'page') {
+      if (this.inView && !state.hidden && !state.reduced) this.resume();
+      else this.pausedBy = 'auto';
+    }
+    // 4. A hidden tab pauses and resumes, never against 1 to 3.
+    if (state.hidden && !previous.hidden && this.state === 'playing') {
+      this.pause();
+      this.pausedBy = 'auto';
+    } else if (!state.hidden && previous.hidden && this.pausedBy === 'auto' && this.inView && !state.paused) {
+      this.resume();
+    }
+  }
+
+  private resume(): void {
+    this.pausedBy = 'none';
+    this.play();
+  }
+
+  private cancelRewind(): void {
+    for (const animation of this.fading) animation.cancel();
   }
 
   // ==================== AUTOPLAY ====================
@@ -133,13 +183,12 @@ class HeroLifecycle extends HTMLElement {
     this.inView = entry.intersectionRatio >= needed;
     if (entry.intersectionRatio < 0.15 && this.state === 'playing') {
       this.pause();
-      this.autoPaused = true;
+      this.pausedBy = 'auto';
       return;
     }
     if (!this.inView) return;
-    if (this.autoPaused && document.visibilityState === 'visible') {
-      this.autoPaused = false;
-      this.play();
+    if (this.pausedBy === 'auto' && !motion().state.hidden && !motion().state.paused) {
+      this.resume();
       return;
     }
     if (!this.started && motionWelcome()) {
@@ -151,16 +200,6 @@ class HeroLifecycle extends HTMLElement {
     }
   }
 
-  private onVisibility(): void {
-    if (document.visibilityState === 'hidden' && this.state === 'playing') {
-      this.pause();
-      this.autoPaused = true;
-    } else if (document.visibilityState === 'visible' && this.autoPaused && this.inView) {
-      this.autoPaused = false;
-      this.play();
-    }
-  }
-
   /** From the rest frame, fade the drawing back to its first frame, then play. */
   private async rewindAndPlay(): Promise<void> {
     const svg = this.visibleSvg();
@@ -168,10 +207,12 @@ class HeroLifecycle extends HTMLElement {
     const emerging = new Set(this.choreography.cues.filter((cue) => cue.kind === 'emerge').map((cue) => cue.key));
     const fading = this.fading = [...svg.querySelectorAll<SVGElement>('[data-k]')].map((element) =>
       element.animate([{ opacity: 1 }, { opacity: emerging.has(element.dataset.k ?? '') ? 0.22 : 0 }],
-        { duration: this.reduced.matches ? 0 : REWIND_MS, easing: EASE, fill: 'forwards' }));
+        { duration: motion().state.reduced ? 0 : REWIND_MS, easing: EASE, fill: 'forwards' }));
+    this.dataset.phase = 'rewind';
     await Promise.allSettled(fading.map((animation) => animation.finished));
     for (const animation of fading) animation.cancel();
     this.fading = [];
+    delete this.dataset.phase;
     // Reduced motion turned on, or the visitor pressed a control, during the rewind (re-review N4).
     if (!motionWelcome() || this.state !== 'rest') {
       if (this.state === 'rest') this.showRest();
@@ -184,21 +225,26 @@ class HeroLifecycle extends HTMLElement {
   // ==================== CONTROLS ====================
 
   private onToggle(): void {
-    this.autoPaused = false;
-    if (this.state === 'playing') this.pause();
-    else if (this.state === 'paused') this.play();
-    else this.restart();
+    if (this.state === 'playing') {
+      this.pause();
+      this.pausedBy = 'user';
+    } else if (this.state === 'paused') {
+      // An explicit Play is honoured even under the page-level pause (for this figure only).
+      this.resume();
+    } else {
+      this.restart();
+    }
   }
 
   private restart(): void {
-    this.autoPaused = false;
+    this.pausedBy = 'none';
     this.build(0);
     this.play();
   }
 
   /** Shows the end frame of the previous or next step, paused, and says what it shows. */
   private step(direction: -1 | 1): void {
-    this.autoPaused = false;
+    this.pausedBy = 'user';
     const time = this.time();
     const current = this.stepAt(time);
     const complete = time >= this.frameOf(current);
@@ -297,7 +343,7 @@ class HeroLifecycle extends HTMLElement {
     this.teardown();
     const svg = this.visibleSvg();
     const { cues, total } = this.choreography;
-    const instant = this.reduced.matches;
+    const instant = motion().state.reduced;
     this.clock = new Animation(new KeyframeEffect(null, [], { duration: total, fill: 'both' }));
     this.clock.onfinish = () => {
       if (this.state === 'playing') this.showRest();

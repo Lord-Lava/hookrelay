@@ -14,6 +14,7 @@
 // marker and its first mark is the replay marker (a human action), never a failed attempt. Two
 // compositions of one drawing language: wide, with endpoint lanes, and stacked for narrow screens.
 import Glyph from './figure/Glyph.astro';
+import HeroScript from './figure/HeroScript.astro';
 import Step from './figure/Step.astro';
 import StatusGlyph from './StatusGlyph.astro';
 import { lifecycle } from '../content/home.ts';
@@ -22,6 +23,17 @@ import { figure1Choreography } from '../sim/choreography.ts';
 import { simulate } from '../sim/engine.ts';
 import { heroScenario, heroSeed } from '../sim/scenarios.ts';
 
+interface Props {
+  /**
+   * Whether the figure plays (the homepage hero). Elsewhere it is the static figure only: no
+   * controls, no script and no mention of the animation (/how-it-works/ until its own scroll
+   * story exists; authorisation section 9).
+   */
+  animated?: boolean;
+}
+
+const { animated = true } = Astro.props;
+const Wrapper = animated ? 'hero-lifecycle' : 'div';
 const l = lifecycle.labels;
 const p = lifecycle.player;
 
@@ -32,7 +44,7 @@ const run = simulate({ seed: heroSeed, scenario: heroScenario });
 const choreography = figure1Choreography(run);
 ---
 
-<hero-lifecycle data-choreography={JSON.stringify(choreography)}>
+<Wrapper class="lifecycle" data-choreography={animated ? JSON.stringify(choreography) : undefined}>
 <figure class="instrument" aria-labelledby="fig1-title">
   <div class="instrument__bar">
     <p class="instrument__label">
@@ -393,6 +405,8 @@ const choreography = figure1Choreography(run);
 
   {/* Playback controls (plan 8.3): in the markup so their space is reserved and the page never
        shifts; invisible and inert until the script runs, so there is never a dead button. */}
+  {animated && (
+    <>
   <div class="instrument__controls" data-slot="hero-controls">
     <div class="player" role="group" aria-label={p.group.text} data-player>
       {/* Playing or paused: "Pause", a toggle (aria-pressed). At rest: "Play", a plain button. */}
@@ -424,9 +438,11 @@ const choreography = figure1Choreography(run);
     </div>
     <p class="visually-hidden" role="status" data-hero-status></p>
   </div>
+    </>
+  )}
 
   <figcaption class="instrument__caption">
-    <p>{lifecycle.caption.text} {lifecycle.compression.text}</p>
+    <p>{lifecycle.caption.text}{animated && <> {lifecycle.compression.text}</>}</p>
     <div class="instrument__toggles">
       <label class="switch">
         <input type="checkbox" class="switch__input" data-figure-details />
@@ -442,13 +458,13 @@ const choreography = figure1Choreography(run);
     </div>
   </figcaption>
 </figure>
-</hero-lifecycle>
+</Wrapper>
 
-<script src="../scripts/hero-lifecycle.ts"></script>
+{animated && <HeroScript />}
 
 
 <style>
-  hero-lifecycle {
+  .lifecycle {
     display: block;
   }
 

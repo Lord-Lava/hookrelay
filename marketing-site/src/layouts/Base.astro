@@ -14,9 +14,11 @@ import { hero } from '../content/home.ts';
 interface Props {
   title: string;
   description: string;
+  /** The page has animations: the header offers the page-level "Pause animations" control. */
+  motion?: boolean;
 }
 
-const { title, description } = Astro.props;
+const { title, description, motion = false } = Astro.props;
 const fullTitle = title === brand.productName ? title : `${title} | ${brand.productName}`;
 const pageUrl = new URL(Astro.url.pathname, siteOrigin).toString();
 const imageUrl = new URL(openGraph.image, siteOrigin).toString();
@@ -69,7 +71,7 @@ const jsonLd = JSON.stringify(structured).replace(/</g, '\\u003c');
   </head>
   <body>
     <a class="skip-link" href="#main">{chrome.skip.text}</a>
-    <SiteHeader />
+    <SiteHeader motion={motion} />
     <main id="main" tabindex="-1">
       <slot />
     </main>
