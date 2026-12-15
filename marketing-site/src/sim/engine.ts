@@ -33,6 +33,9 @@ import { illustrative } from './illustrative.ts';
 import { policy as defaultPolicy, type Policy } from './policy.ts';
 import { sfc32, type Random } from './random.ts';
 
+/** A unit, not policy: attempt durations are reported in milliseconds, simulated time in seconds. */
+const MS_PER_SECOND = 1000;
+
 export type Status = 'PENDING' | 'IN_PROGRESS' | 'RETRY_SCHEDULED' | 'DELIVERED' | 'DEAD_LETTERED' | 'CANCELLED';
 export type Outcome = 'SUCCEEDED' | 'RETRYABLE_FAILURE' | 'PERMANENT_FAILURE';
 
@@ -63,8 +66,10 @@ export interface Submission {
    * event type and canonical JSON (keys sorted, whitespace removed). Numbers are compared as
    * written: for plain integers and decimals, equal text means an equal exact-decimal value in the
    * backend. What the engine cannot compare or accept as the backend does is refused as not
-   * simulated: exponents, negative zero, numbers over 1,000 digits, duplicate member names, NUL and
-   * unpaired surrogates in strings. Payload size limits are not simulated.
+   * simulated (EventDataRefusal): exponents, negative zero, numbers over the contract's digit limit
+   * (1,000 at v0.3.2), duplicate member names, NUL, and unpaired surrogates in member names and in
+   * string values. Payload size limits are not simulated (the playground bounds its input far below
+   * them; src/sim/event-input.ts).
    */
   data: string;
 }
@@ -156,6 +161,20 @@ interface Classified {
   retryAfterSeconds?: number;
 }
 
+/** Why event data is refused: what the backend answers otherwise, or compares in a way the engine does not. */
+export type DataRefusalReason = 'not-json' | 'exponent' | 'negative-zero' | 'duplicate-name' | 'nul' | 'number-digits' | 'surrogate-name' | 'surrogate-value';
+
+/** Event data the engine does not simulate; `reason` tells the playground which explanation to show. */
+export class EventDataRefusal extends Error {
+  readonly reason: DataRefusalReason;
+
+  constructor(reason: DataRefusalReason, message: string) {
+    super(message);
+    this.name = 'EventDataRefusal';
+    this.reason = reason;
+  }
+}
+
 /**
  * Canonical JSON of EventIngestionService.canonicalize and writeJson: object keys sorted by their
  * UTF-16 code units (Java's natural String order) at every level, arrays in order, no whitespace.
@@ -164,22 +183,30 @@ interface Classified {
  * 1E-7; CanonicalNumberFormTest). For plain integers and decimals, equal text still means an equal
  * value, so comparing text is exact; exponents and negative zero, where it is not, are refused as
  * not simulated. So are the inputs the backend treats otherwise: duplicate member names (it keeps
- * the last), numbers over 1,000 digits and NUL (it answers 400), and unpaired UTF-16 surrogates
- * (its UTF-8 fingerprint turns them into "?").
+ * the last); NUL in a member name or a string, numbers with more digits than the contract's limit
+ * (createEvent's 400, policy ingest.maxNumberDigits: the backend takes it from its JSON reader's
+ * StreamReadConstraints, Jackson's default of 1,000), and an unpaired UTF-16 surrogate in a member
+ * name (its JSON reader refuses a broken surrogate pair), all of which it answers with 400; and an
+ * unpaired surrogate in a string value, which it accepts but fingerprints as "?" (the fingerprint
+ * hashes the UTF-8 bytes, and Java's encoder replaces the surrogate).
  */
-export function canonicalJson(text: string): string {
+export function canonicalJson(text: string, rules: Policy = defaultPolicy): string {
   let index = 0;
-  const fail = (): never => {
-    throw new Error(`engine: event data is not JSON (at character ${index})`);
+  const refuse = (reason: DataRefusalReason, message: string): never => {
+    throw new EventDataRefusal(reason, `engine: ${message}`);
   };
+  const fail = (): never => refuse('not-json', `event data is not JSON (at character ${index})`);
+  const digitLimit = rules.ingest.maxNumberDigits;
+  const literalPattern = /true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
   const space = () => {
     while (index < text.length && ' \t\n\r'.includes(text[index]!)) index += 1;
   };
-  /** A decoded string the backend fingerprints like the engine (re-review 2, R1 and R2). */
-  const simulated = (decoded: string): string => {
-    if (decoded.includes('\u0000')) throw new Error('engine: a NUL character in event data is not simulated (the backend refuses it)');
+  /** A decoded member name or string value the backend fingerprints like the engine (re-review 2, R1 and R2). */
+  const simulated = (decoded: string, name: boolean): string => {
+    if (decoded.includes('\u0000')) refuse('nul', 'a NUL character in event data is not simulated (the backend answers 400)');
     if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(decoded)) {
-      throw new Error('engine: an unpaired surrogate in event data is not simulated (the backend fingerprints it as "?")');
+      if (name) refuse('surrogate-name', 'an unpaired surrogate in a member name of event data is not simulated (the backend answers 400)');
+      refuse('surrogate-value', 'an unpaired surrogate in a string value of event data is not simulated (the backend accepts it but fingerprints it as "?")');
     }
     return decoded;
   };
@@ -209,6 +236,7 @@ export function canonicalJson(text: string): string {
       const object = character === '{';
       index += 1;
       const parts: [string, string][] = [];
+      const names = new Set<string>();
       space();
       if (text[index] === (object ? '}' : ']')) {
         index += 1;
@@ -219,14 +247,15 @@ export function canonicalJson(text: string): string {
         if (object) {
           space();
           if (text[index] !== '"') fail();
-          key = simulated(JSON.parse(stringToken()) as string);
+          key = simulated(JSON.parse(stringToken()) as string, true);
           space();
           if (text[index] !== ':') fail();
           index += 1;
         }
-        if (object && parts.some(([name]) => name === key)) {
-          throw new Error(`engine: a duplicate member name ("${key}") in event data is not simulated`);
+        if (object && names.has(key)) {
+          refuse('duplicate-name', `a duplicate member name ("${key}") in event data is not simulated (the backend keeps the last value)`);
         }
+        names.add(key);
         parts.push([key, value()]);
         space();
         if (text[index] === ',') index += 1;
@@ -238,16 +267,16 @@ export function canonicalJson(text: string): string {
       parts.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
       return `{${parts.map(([name, member]) => `${JSON.stringify(name)}:${member}`).join(',')}}`;
     }
-    if (character === '"') return JSON.stringify(simulated(JSON.parse(stringToken()) as string));
-    const literal = /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(text.slice(index));
+    if (character === '"') return JSON.stringify(simulated(JSON.parse(stringToken()) as string, false));
+    literalPattern.lastIndex = index;
+    const literal = literalPattern.exec(text);
     if (literal === null) return fail();
     index += literal[0].length;
-    if (literal[0].replace(/\D/g, '').length > 1000) {
-      throw new Error('engine: a number over 1,000 digits in event data is not simulated (the backend refuses it)');
+    if (literal[0].replace(/\D/g, '').length > digitLimit) {
+      refuse('number-digits', `a number over ${digitLimit} digits in event data is not simulated (the backend answers 400)`);
     }
-    if (/[eE]/.test(literal[0]) || /^-0(?:\.0+)?$/.test(literal[0])) {
-      throw new Error(`engine: the number ${literal[0]} in event data is not simulated (the backend renders it in another form)`);
-    }
+    if (/[eE]/.test(literal[0])) refuse('exponent', `the number ${literal[0]} in event data is not simulated (the backend compares it in another form)`);
+    if (/^-0(?:\.0+)?$/.test(literal[0])) refuse('negative-zero', `the number ${literal[0]} in event data is not simulated (the backend compares it in another form)`);
     return literal[0];
   };
   const result = value();
@@ -267,7 +296,7 @@ function uuid(random: Random): string {
 
 /** The classification of one answer, as DeliveryErrorCode and the retried-outcomes claim give it. */
 export function classify(response: Response, rules: Policy = defaultPolicy): Classified {
-  const answered = Math.round(illustrative.answerDurationSeconds * 1000);
+  const answered = Math.round(illustrative.answerDurationSeconds * MS_PER_SECOND);
   const code = (errorCode: string): Outcome => {
     const retried = rules.errorCodes[errorCode];
     if (retried === undefined) throw new Error(`engine: ${errorCode} is not a code of the contract`);
@@ -276,9 +305,9 @@ export function classify(response: Response, rules: Policy = defaultPolicy): Cla
   };
   switch (response.kind) {
     case 'timeout':
-      return { outcome: code('TIMEOUT'), errorCode: 'TIMEOUT', durationMs: rules.transport.responseTimeoutSeconds * 1000, processed: false };
+      return { outcome: code('TIMEOUT'), errorCode: 'TIMEOUT', durationMs: rules.transport.responseTimeoutSeconds * MS_PER_SECOND, processed: false };
     case 'too-slow':
-      return { outcome: code('TOTAL_DEADLINE_EXCEEDED'), errorCode: 'TOTAL_DEADLINE_EXCEEDED', durationMs: rules.transport.totalTimeoutSeconds * 1000, processed: true };
+      return { outcome: code('TOTAL_DEADLINE_EXCEEDED'), errorCode: 'TOTAL_DEADLINE_EXCEEDED', durationMs: rules.transport.totalTimeoutSeconds * MS_PER_SECOND, processed: true };
     case 'lost':
       return { outcome: code('TRANSPORT_FAILURE'), errorCode: 'TRANSPORT_FAILURE', durationMs: answered, processed: true };
     case 'status': {
@@ -396,7 +425,7 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
     const possibleDuplicate = !duplicate && unknownIds.has(delivery.webhookId);
     if (result.processed) processedIds.add(delivery.webhookId);
     if (result.errorCode === 'TIMEOUT') unknownIds.add(delivery.webhookId);
-    at(now + result.durationMs / 1000, () => {
+    at(now + result.durationMs / MS_PER_SECOND, () => {
       emit({ kind: 'attempt-finished', deliveryId: delivery.id, endpoint: delivery.endpoint.id, webhookId: delivery.webhookId, attempt: number, cycle,
         cycleAttempt, outcome: result.outcome, durationMs: result.durationMs, duplicate, possibleDuplicate,
         ...(result.httpStatus === undefined ? {} : { httpStatus: result.httpStatus }),
@@ -450,7 +479,7 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
 
   const submit = (submission: Submission, index: number) => {
     emit({ kind: 'submitted', submission: index, ...(submission.idempotencyKey === undefined ? {} : { idempotencyKey: submission.idempotencyKey }) });
-    const content = `${submission.eventType}\n${canonicalJson(submission.data)}`;
+    const content = `${submission.eventType}\n${canonicalJson(submission.data, rules)}`;
     const key = submission.idempotencyKey;
     const earlier = key === undefined ? undefined : stored.get(key);
     if (earlier !== undefined) {
@@ -482,7 +511,10 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
     }
     const candidates = deliveries.filter((candidate) => candidate.endpoint.id === replay.endpoint
       && (replay.submission === undefined || candidate.submission === replay.submission));
-    if (candidates.length > 1) throw new Error(`engine: replay of ${replay.endpoint} is ambiguous; name the submission`);
+    // The API replays one delivery, named by its id; a scenario names it by endpoint and submission.
+    if (candidates.length > 1) {
+      throw new Error(`engine: a replay of endpoint ${replay.endpoint} is ambiguous: it has deliveries of several events, and the API replays one delivery, so name the submission`);
+    }
     const delivery = candidates[0] ?? null;
     emit({ kind: 'replay-requested', deliveryId: delivery?.id ?? null, endpoint: replay.endpoint, idempotencyKey: replay.idempotencyKey, reason: replay.reason });
     const answer = (status: 200 | 202 | 404 | 409 | 429, extra: { cycle?: number; deadline?: number; refusal?: ReplayRefusal; retryAfterSeconds?: number } = {}) =>
@@ -543,7 +575,7 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
   const checkUnnamed = () => {
     for (const replay of unnamed) {
       if (deliveries.filter((delivery) => delivery.endpoint.id === replay.endpoint).length > 1) {
-        throw new Error(`engine: replay of ${replay.endpoint} after its dead letter is ambiguous; name the submission`);
+        throw new Error(`engine: a replay of endpoint ${replay.endpoint} after its dead letter is ambiguous: it has deliveries of several events, and the API replays one delivery, so name the submission`);
       }
     }
   };

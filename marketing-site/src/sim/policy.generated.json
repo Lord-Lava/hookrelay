@@ -24,7 +24,18 @@
     "totalTimeoutSeconds": 10
   },
   "ingest": {
-    "idempotencyWindowSeconds": 2592000
+    "idempotencyWindowSeconds": 2592000,
+    "eventType": {
+      "maxLength": 128,
+      "pattern": "^[a-z0-9]+([._-][a-z0-9]+)*$"
+    },
+    "idempotencyKey": {
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "maxDataBytes": 262144,
+    "maxNumberDigits": 1000
   },
   "replay": {
     "windowSeconds": 2592000,
@@ -111,7 +122,9 @@
       "attempt-timeouts"
     ],
     "ingest": [
-      "idempotency-window"
+      "idempotency-window",
+      "event-type-format",
+      "request-body-limit"
     ],
     "replay": [
       "replay-new-cycle",

@@ -16,7 +16,15 @@ export interface Policy {
     nominalLastAttemptSeconds: number;
   };
   transport: { connectTimeoutSeconds: number; handshakeTimeoutSeconds: number; responseTimeoutSeconds: number; totalTimeoutSeconds: number };
-  ingest: { idempotencyWindowSeconds: number };
+  ingest: {
+    idempotencyWindowSeconds: number;
+    eventType: { maxLength: number; pattern: string };
+    idempotencyKey: { minLength: number; maxLength: number; pattern: string };
+    /** Serialised UTF-8 bytes of event data the API accepts (413 above). */
+    maxDataBytes: number;
+    /** Digits of a number in plain notation the API accepts (400 above; the backend's JSON reader limit). */
+    maxNumberDigits: number;
+  };
   replay: { windowSeconds: number; cycleHorizonSeconds: number; quotaRequests: number; quotaWindowSeconds: number; reasonMaxLength: number };
   receiver: { timestampToleranceSeconds: number; dedupSeconds: number; dedupReplaySeconds: number };
   statuses: Readonly<Record<string, readonly string[]>>;

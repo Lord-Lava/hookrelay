@@ -1,7 +1,7 @@
 // Generates src/sim/policy.generated.json, the delivery policy the simulation engine runs (plan
 // 10.1, MW-D13), from the contract snapshot only (contract/, MARKETING_CONTRACT_REF): the retry,
 // transport and replay settings of backend/src/main/resources/application.yml, the delivery state
-// machine and error-code classification of docs/openapi.yaml, and the published claims of
+// machine, error-code classification and event input limits of docs/openapi.yaml, and the published claims of
 // docs-site/claims.json. Every number is read from the configuration AND from the claim that
 // publishes it, and the two must agree, so the simulator can never run a number the released
 // contract does not state. No number of the policy is typed anywhere in the site.
@@ -28,7 +28,13 @@ export interface Policy {
     nominalLastAttemptSeconds: number;
   };
   transport: { connectTimeoutSeconds: number; handshakeTimeoutSeconds: number; responseTimeoutSeconds: number; totalTimeoutSeconds: number };
-  ingest: { idempotencyWindowSeconds: number };
+  ingest: {
+    idempotencyWindowSeconds: number;
+    eventType: { maxLength: number; pattern: string };
+    idempotencyKey: { minLength: number; maxLength: number; pattern: string };
+    maxDataBytes: number;
+    maxNumberDigits: number;
+  };
   replay: { windowSeconds: number; cycleHorizonSeconds: number; quotaRequests: number; quotaWindowSeconds: number; reasonMaxLength: number };
   receiver: { timestampToleranceSeconds: number; dedupSeconds: number; dedupReplaySeconds: number };
   statuses: Record<string, string[]>;
@@ -137,6 +143,15 @@ function schemaBlock(openapi: string, name: string): string {
   return end < 0 ? rest : rest.slice(0, end + 1);
 }
 
+/** The YAML block of an OpenAPI path (paths.<path>), up to the next path. */
+function pathBlock(openapi: string, name: string): string {
+  const start = openapi.indexOf(`\n  ${name}:\n`);
+  if (start < 0) throw new Error(`gen-sim-policy: docs/openapi.yaml has no path ${name}`);
+  const rest = openapi.slice(start + 1);
+  const end = rest.slice(1).search(/\n {2}\/[\w/{}.-]*:\n/);
+  return end < 0 ? rest : rest.slice(0, end + 1);
+}
+
 export interface ContractInputs {
   ref: string;
   claimsJson: string;
@@ -204,6 +219,26 @@ export function generatePolicy(inputs: ContractInputs): Policy {
   const [idempotencyDays] = capture(claim('idempotency-window'), /honoured for at least (\d+) days after the event was first accepted: a repeat with the same event type and data returns the original event with Idempotent-Replayed: true, and different content returns 409/, 'idempotency-window');
   const idempotencyWindow = agree('the idempotency window', spokenSeconds(idempotencyDays!, 'days'), durationSeconds(yml('*.retention.event-retention')));
 
+  // Event input (the playground's event editor): the createEvent operation of docs/openapi.yaml, the
+  // events block of application.yml and the claims event-type-format and request-body-limit.
+  const createEvent = pathBlock(inputs.openapi, '/v1/events');
+  const [typeMax, typePattern] = capture(createEvent, /\n {16}eventType:\n {18}type: string\n {18}maxLength: (\d+)\n {18}pattern: '([^']+)'\n/, 'createEvent eventType');
+  const [typeClaimMax] = capture(claim('event-type-format'), /^An event type is at most (\d+) characters/, 'event-type-format');
+  capture(createEvent, /\n {16}data:\n {18}type: object\n/, 'createEvent data, an object');
+  const [keyMin, keyMax, keyPattern] = capture(createEvent, /name: Idempotency-Key[\s\S]*?schema:\n {12}type: string\n {12}minLength: (\d+)\n {12}maxLength: (\d+)\n {12}pattern: '([^']+)'\n/, 'createEvent Idempotency-Key');
+  const [dataBytesApi] = capture(inputs.openapi, /event data is separately limited to (\d+)\s+serialized UTF-8 bytes/, 'the API description of the event data limit');
+  const [dataBytesClaim] = capture(claim('request-body-limit'), /the serialised event data at most (\d+) bytes/, 'request-body-limit');
+  // The backend takes this limit from its JSON mapper (StreamReadConstraints.getMaxNumberLength(),
+  // Jackson's default of 1,000, not overridden), because fan-out reads numbers back through it.
+  const [digits] = capture(createEvent, /a number with more than (\d+) digits in plain notation/, 'the createEvent 400 for long numbers');
+  const ingest = {
+    idempotencyWindowSeconds: idempotencyWindow,
+    eventType: { maxLength: agree('the event type length', Number(typeMax), Number(typeClaimMax)), pattern: typePattern! },
+    idempotencyKey: { minLength: Number(keyMin), maxLength: Number(keyMax), pattern: keyPattern! },
+    maxDataBytes: agree('the event data limit', Number(yml('*.events.max-payload-bytes')), Number(dataBytesApi), Number(dataBytesClaim)),
+    maxNumberDigits: Number(digits),
+  };
+
   // Replay: replay-new-cycle, replay-conditions, replay-quota, replay-idempotent and ReplayRequest.
   const [replayHorizonHours, replayCapDays] = capture(claim('replay-new-cycle'), /by default, a deadline (\d+) hours ahead, but never later than (\d+) days after the event was accepted/, 'replay-new-cycle');
   const [conditionsDays] = capture(claim('replay-conditions'), /^Only a DEAD_LETTERED delivery can be replayed, while its endpoint exists and is enabled and within (\d+) days of the event's acceptance: .*refused with 409, and one whose endpoint was deleted, or that no longer exists, with 404\.$/, 'replay-conditions');
@@ -261,7 +296,7 @@ export function generatePolicy(inputs: ContractInputs): Policy {
       nominalLastAttemptSeconds: nominal,
     },
     transport,
-    ingest: { idempotencyWindowSeconds: idempotencyWindow },
+    ingest,
     replay,
     receiver,
     statuses,
@@ -272,7 +307,7 @@ export function generatePolicy(inputs: ContractInputs): Policy {
     claims: {
       retry: ['retry-intervals', 'retry-schedule', 'retry-after'],
       transport: ['attempt-timeouts'],
-      ingest: ['idempotency-window'],
+      ingest: ['idempotency-window', 'event-type-format', 'request-body-limit'],
       replay: ['replay-new-cycle', 'replay-conditions', 'replay-quota', 'replay-idempotent'],
       receiver: ['timestamp-tolerance', 'deduplicate-24-hours'],
     },
