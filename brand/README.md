@@ -195,7 +195,8 @@ reader parses. Whichever of the two changes merges second does the following:
    verbatim copies of the contract sources, which keep the contract spelling).
 4. The marketing rebrand test joins the rehearsal.
 
-The registry holds what an `llms.txt` index (MW-Q30, not at launch) needs: the product name, each
+The registry holds what an `llms.txt` index (MW-Q30, decided 2026-12-16: generated at build time and
+published on each site at its public launch, only while that site's indexing flag is true) needs: the product name, each
 site's description (`docs.siteDescription`, `marketing.description`), the origins (the docs host
 and `marketing.origin`) and the indexing flags, so a file is published only while its site's flag is
 `true`. Today the documentation module exports the name, the description and the origins; the
