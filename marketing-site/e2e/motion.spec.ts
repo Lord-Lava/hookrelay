@@ -234,4 +234,12 @@ test.describe('without JavaScript', () => {
     await page.goto('/');
     await expect(pageControl(page)).toBeHidden();
   });
+
+  test('givenNoJavaScript_whenMenuOpenedOnPhone_thenNoAnimationsLabelWithoutItsControl', async ({ page }) => {
+    await page.setViewportSize(PHONE);
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Menu' }).click();
+    await expect(page.locator('#site-menu')).toBeVisible();
+    await expect(page.locator('#site-menu .menu__motion')).toBeHidden();
+  });
 });
