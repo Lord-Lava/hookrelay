@@ -10,7 +10,10 @@ R9.1 hand to staging (S-A1 to S-A5 on the Compose stack and G-A1 to G-A4,
 and how the evidence file `docs/verification/GAME_DAY_<date>.md` is written from the
 [template](../verification/game-day-template.md).
 
-**Status (2026-12-14): re-run pending.** The first game day ran on 2026-12-13 with v0.3.0 and did not
+**Status (2026-12-15): game day 2 failed; a further run is pending.** Game day 2 ran on 2026-12-14
+and 15 with v0.3.2 and failed: criteria 1, 3 and 5 failed, criterion 7 was not measured, and
+criteria 9 and 13 were not met ([GAME_DAY_2026-12-14.md](../verification/GAME_DAY_2026-12-14.md)).
+The first game day ran on 2026-12-13 with v0.3.0 and did not
 qualify ([GAME_DAY_2026-12-13.md](../verification/GAME_DAY_2026-12-13.md)). The re-run's candidate is
 **v0.3.2** (`071beb8c`, the merge of pull request #120, with the fixes of R9.2-D5, D7, D8 and D9), and
 its N-1, the rollback release of GD-6, is **v0.3.1** (`63afdb1b`). Preconditions of the re-run, each
