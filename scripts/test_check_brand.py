@@ -241,14 +241,14 @@ class CheckBrandTest(unittest.TestCase):
 
     # ==================== ASSERTED VALUE TESTS ====================
 
-    def write_asserted(self, sender, product, launched, subdomain):
+    def write_asserted(self, sender, product, launched, subdomain, refused_subdomain=None):
         self.write('backend/src/main/resources/application.yml',
                    f'      from-name: ${{HOOKRELAY_EMAIL_FROM_NAME:{sender}}}\n      product-name: {product}\n')
         self.write('deploy/compose.email.yml', f'      HOOKRELAY_EMAIL_FROM_NAME: ${{HOOKRELAY_EMAIL_FROM_NAME:-{sender}}}\n')
         self.write('deploy/.env.prod.example', f'HOOKRELAY_EMAIL_FROM_NAME={sender}\n')
         self.write('docs-site/src/launch.ts', f'export const launched = {launched};\n')
         self.write('deploy/bin/deploy.sh',
-                   f'\t\t[[ $domain =~ ^{subdomain}\\.$label(\\.$label)+$ && ! $domain =~ ^{subdomain}\\.(beta|staging)\\. ]] ||\n'
+                   f'\t\t[[ $domain =~ ^{subdomain}\\.$label(\\.$label)+$ && ! $domain =~ ^{refused_subdomain or subdomain}\\.(beta|staging)\\. ]] ||\n'
                    f'\t\t[[ $domain =~ ^{subdomain}\\.$environment\\.$label(\\.$label)+$ ]] ||\n')
 
     def test_givenAssertedValuesDifferFromRegistry_whenChecked_thenEachIsReported(self):
@@ -282,6 +282,19 @@ class CheckBrandTest(unittest.TestCase):
         # Then
         self.assertEqual(1, len(violations))
         self.assertIn('docs-site/src/launch.ts', violations[0])
+
+    def test_givenProductionRefusalOnOtherSubdomain_whenChecked_thenFails(self):
+        # Given: the production rule refuses notify.beta and notify.staging; on another subdomain that
+        # refusal would never match and silently stop refusing
+        self.write_asserted(BRAND['senders']['fromName'], BRAND['productName'], 'false', BRAND['senders']['subdomain'],
+                            refused_subdomain='mail')
+
+        # When
+        violations = check_brand.asserted_value_violations(self.root, BRAND)
+
+        # Then
+        self.assertEqual(1, len(violations))
+        self.assertIn('deploy/bin/deploy.sh', violations[0])
 
     def test_givenFrozenIdentifierMissingFromDefinedIn_whenChecked_thenFails(self):
         # Given

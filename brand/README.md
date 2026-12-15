@@ -44,7 +44,8 @@ Values that live outside the generated files are **asserted** equal to the regis
 `from-name` default in `backend/src/main/resources/application.yml`, the `from-name` default of
 `deploy/compose.email.yml` and the example in `deploy/.env.prod.example` (all `senders.fromName` or
 `productName`); the documentation site's `launched` flag in `docs-site/src/launch.ts`
-(`indexing.docs`); and the sending subdomain of `check_notify_sender` in `deploy/bin/deploy.sh`
+(`indexing.docs`); and the sending subdomain in all three rules of `check_notify_sender` in
+`deploy/bin/deploy.sh`, including the subdomain production refuses under beta and staging
 (`senders.subdomain`). They are edited by hand after a rebrand; the check names each one.
 
 ## Metadata values
