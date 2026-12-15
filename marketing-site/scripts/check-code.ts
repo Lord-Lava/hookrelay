@@ -77,6 +77,11 @@ export function codeProblems(pages: Record<string, string>, files: Readonly<Reco
 export function copyButtonProblems(pages: Record<string, string>): string[] {
   const problems: string[] = [];
   for (const [page, html] of Object.entries(pages)) {
+    // getElementById takes the first element with an id, so a decoy before a checked listing would
+    // win: every id on a page must be unique.
+    const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]);
+    for (const id of new Set(ids.filter((id, index) => ids.indexOf(id) !== index))) problems.push(`${page}: id "${id}" is used more than once`);
+    if ([...html.matchAll(/<(?!pre\b)[a-z][\w-]*\b[^>]*\sdata-copy=/gi)].length > 0) problems.push(`${page}: data-copy on an element that is not a listing`);
     const sourcedWithCopy = new Set(codeBlocks(html).filter((block) => block.source !== null && block.copy !== null && block.id !== null).map((block) => block.id));
     for (const match of html.matchAll(/<copy-button\b[^>]*\bdata-for="([^"]*)"/g)) {
       if (!sourcedWithCopy.has(match[1] ?? '')) problems.push(`${page}: copy button for "${match[1]}" names no sourced listing with copy text`);

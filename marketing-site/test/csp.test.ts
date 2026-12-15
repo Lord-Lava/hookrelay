@@ -22,3 +22,7 @@ test('givenJsonLdDataBlock_whenChecked_thenAcceptedWhileOtherInlineScriptsFail',
   assert.deepEqual(cspProblems('<script type="application/ld+json">{"@type":"WebSite"}</script>'), []);
   assert.deepEqual(cspProblems('<script type="module">alert(1)</script>'), ['inline <script>']);
 });
+
+test('givenScriptWithOnlyADataTypeAttribute_whenChecked_thenStillAnInlineScript', () => {
+  assert.deepEqual(cspProblems('<script data-type="application/ld+json">alert(1)</script>'), ['inline <script>']);
+});

@@ -9,7 +9,7 @@ import { parseArgs } from 'node:util';
 export function cspProblems(html: string): string[] {
   const problems: string[] = [];
   // A JSON-LD data block is not executed and needs no CSP source; any other inline script fails.
-  if (/<script\b(?![^>]*\bsrc=)(?![^>]*\btype="application\/ld\+json")[^>]*>/i.test(html)) problems.push('inline <script>');
+  if (/<script\b(?![^>]*\ssrc=)(?![^>]*\stype="application\/ld\+json")[^>]*>/i.test(html)) problems.push('inline <script>');
   if (/<style\b/i.test(html)) problems.push('inline <style>');
   if (/<[a-z][^>]*\sstyle=/i.test(html)) problems.push('style attribute');
   if (/<[a-z][^>]*\son[a-z]+=/i.test(html)) problems.push('inline event handler');

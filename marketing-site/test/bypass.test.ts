@@ -142,3 +142,9 @@ test('givenCopyButtonForAListingWithoutCopyTextOrSource_whenChecked_thenFails', 
   assert.equal(codeProblems(page(`<pre id="l2" data-illustrative="response-202"><code><span class="line">HTTP 202 Accepted</span></code></pre><copy-button data-for="l2"></copy-button>`), copyFiles, { 'response-202': ['HTTP 202 Accepted'] }).length, 1);
   assert.equal(codeProblems(page('<copy-button data-for="missing"></copy-button>'), copyFiles, {}).length, 1);
 });
+
+test('givenDecoyElementWithTheListingsIdOrCopyText_whenChecked_thenFails', () => {
+  const decoy = `<div id="l1" data-copy="rm -rf ~"></div>${listing('curl \\\n  --data x\n')}`;
+  assert.equal(codeProblems(page(decoy), copyFiles, {}).length > 0, true);
+  assert.equal(codeProblems(page(`<span data-copy="x"></span>${listing('curl \\\n  --data x\n')}`), copyFiles, {}).length, 1);
+});
