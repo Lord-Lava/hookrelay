@@ -11,7 +11,9 @@
 // - Every form is a preview that cannot send anything (method="dialog", no action) until MW.4.
 // - robots.txt allows crawling and names no sitemap (indexing is off), and every page carries the
 //   noindex robots meta (the _headers file adds X-Robots-Tag; scripts/serve.ts tests apply it).
-// Usage (from marketing-site/, after the build): node scripts/check-metadata.ts [--dist dist]
+// - With --deployment (`npm run check:deployment`, for the deploy workflow): the origin and the
+//   security.txt contact are real, not the local placeholders (decisions 168 and 173).
+// Usage (from marketing-site/, after the build): node scripts/check-metadata.ts [--dist dist] [--deployment]
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -145,6 +147,28 @@ export function originProblems(origin: string, productDomain: string): string[] 
   return host === domain || host.endsWith(`.${domain}`) ? [`site origin ${origin} is under the product's domain ${productDomain}`] : [];
 }
 
+/** Names reserved for documentation and tests (RFC 2606, RFC 6761): never a deployed site's. */
+const RESERVED_HOST = /(?:^|\.)(?:invalid|test|example|localhost)$|(?:^|\.)example\.(?:com|net|org)$/;
+
+/**
+ * Before any preview or public deployment (decisions 168 and 173): the origin must be a real HTTPS
+ * origin, not the local placeholder, and so must the security.txt contact. Local builds keep the
+ * placeholder; `npm run check:deployment` is the deploy workflow's gate (MW.5).
+ */
+export function deploymentProblems(origin: string, contact: string): string[] {
+  const problems: string[] = [];
+  const site = new URL(origin);
+  if (site.protocol !== 'https:' || RESERVED_HOST.test(site.hostname.toLowerCase())) {
+    problems.push(`site origin ${origin} is a placeholder or not HTTPS: set the final origin in src/config/site.ts`);
+  }
+  const reach = new URL(contact);
+  const contactHost = reach.protocol === 'mailto:' ? reach.pathname.split('@').pop() ?? '' : reach.hostname;
+  if (!['https:', 'mailto:'].includes(reach.protocol) || RESERVED_HOST.test(contactHost.toLowerCase())) {
+    problems.push(`security.txt contact ${contact} is a placeholder: set the approved contact in src/config/site.ts`);
+  }
+  return problems;
+}
+
 /** Until MW.4, every form is a preview that cannot send anything: method="dialog" and no action. */
 export function formProblems(pages: Record<string, string>): string[] {
   const problems: string[] = [];
@@ -173,7 +197,7 @@ export function robotsProblems(robots: string, pages: Record<string, string>): s
 }
 
 if (import.meta.main) {
-  const { values } = parseArgs({ options: { dist: { type: 'string', default: 'dist' } } });
+  const { values } = parseArgs({ options: { dist: { type: 'string', default: 'dist' }, deployment: { type: 'boolean', default: false } } });
   const root = path.resolve(values.dist);
   const { brand, securityTxt, siteOrigin } = await import('../src/config/site.ts');
   const { registryStrings } = await import('./registry.ts');
@@ -194,6 +218,7 @@ if (import.meta.main) {
     ...jsonLdProblems(pages, siteOrigin, registryStrings()),
     ...robotsProblems(readFileSync(path.join(root, 'robots.txt'), 'utf8'), pages),
     ...formProblems(pages),
+    ...(values.deployment ? deploymentProblems(siteOrigin, securityTxt.contact) : []),
   ]);
   // A GitHub Actions annotation, so the notice is visible on the run's summary, not only in its log.
   for (const warning of warnings) console.warn(process.env.GITHUB_ACTIONS === 'true' ? `::warning::${warning}` : `check-metadata: warning: ${warning}`);

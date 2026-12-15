@@ -93,6 +93,7 @@ npm run build                 # dist/ and the CSP check of every page
 npm run typecheck             # astro check and tsc
 npm run gates                 # copy, forbidden, programme, code, glyphs, publication, metadata, ledger, links, CSP, lock, manifest
 npm run rebrand               # the rebrand rehearsal (a sentinel-brand build)
+npm run check:deployment      # fails while the origin or security contact is a placeholder; the deploy gate (MW.5)
 npm run preview               # serves dist/ with public/_headers and gzip on http://127.0.0.1:4322/
 scripts/run-in-container.sh lint test     # ESLint and the unit tests, offline, read-only (Docker)
 scripts/e2e-in-container.sh               # Playwright: Chromium, Firefox, WebKit (Docker)

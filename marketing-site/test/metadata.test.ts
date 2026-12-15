@@ -2,7 +2,8 @@
 // strings, robots.txt and the noindex meta (maintainer review F05; plan 6.2, MW-D22).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { formProblems, jsonLdProblems, openGraphProblems, originProblems, robotsProblems, securityTxtProblems } from '../scripts/check-metadata.ts';
+import { deploymentProblems, formProblems, jsonLdProblems, openGraphProblems, originProblems, robotsProblems, securityTxtProblems } from '../scripts/check-metadata.ts';
+import { securityTxt as siteSecurityTxt, siteOrigin } from '../src/config/site.ts';
 
 const origin = 'https://example.dev';
 const today = new Date('2026-12-15T00:00:00Z');
@@ -101,4 +102,22 @@ test('givenFormThatCouldSendWhatIsTyped_whenChecked_thenFails', () => {
   assert.equal(formProblems({ '/a.html': '<form class="form"><input name="email"></form>' }).length, 1);
   assert.equal(formProblems({ '/a.html': '<form method="post" action="/waitlist">' }).length, 2);
   assert.equal(formProblems({ '/a.html': '<form method="dialog"><button formmethod="get" formaction="/x">Go</button></form>' }).length, 1);
+});
+
+// ==================== DEPLOYMENT TESTS ====================
+
+// Decisions 168 and 173: the placeholder origin is kept for local builds, and any preview or public
+// deployment fails while it, or a security contact on it, remains (`npm run check:deployment`).
+test('givenPlaceholderOriginOrContact_whenCheckedForDeployment_thenFails', () => {
+  assert.equal(deploymentProblems('https://marketing-site.invalid', 'https://marketing-site.invalid/security/#reporting').length, 2);
+  assert.equal(deploymentProblems('https://site.test', 'mailto:security@example.com').length, 2);
+  assert.equal(deploymentProblems('http://marketing.example.org', 'https://marketing.example.org/security/').length, 2);
+});
+
+test('givenRealHttpsOriginAndContact_whenCheckedForDeployment_thenPasses', () => {
+  assert.deepEqual(deploymentProblems('https://www.final-domain.dev', 'https://www.final-domain.dev/security/#reporting'), []);
+});
+
+test('givenCommittedSiteConfig_whenCheckedForDeployment_thenFailsUntilTheFinalOriginIsSet', () => {
+  assert.notDeepEqual(deploymentProblems(siteOrigin, siteSecurityTxt.contact), []);
 });
