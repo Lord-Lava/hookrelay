@@ -101,6 +101,31 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
   checked by `check-code.ts`. It stores, logs and sends nothing, and its controls appear only once its script runs.
   Its verdict settles in over the shared duration tokens, which reduced motion and the page-level pause set to
   zero; its script loads only on `/playground/` (budget 6 KB compressed).
+- **Visual regression** (MW.3, decision 172; `e2e/visual.spec.ts`, baselines in `e2e/visual/`).
+  `scripts/visual-in-container.sh` (`npm run visual`, and a step of the CI e2e job) compares frozen
+  renders with the committed baselines in Chromium of the pinned Playwright image, always for
+  linux/amd64 (the CI runner's platform; Docker emulates it on Apple silicon). Covered: every page
+  in both themes at 1440 and 390 px; the homepage at 1280, 1024 and 768 px; Figure 1 at rest, at
+  each step and with its technical details, on desktop and phone; four simulator presets at their
+  final step; the signature lab accepted and after a tampered body; the homepage and `/playground/`
+  without JavaScript. Determinism: reduced motion (nothing tweens, the hero rests), a fixed clock,
+  device pixel ratio 1, the self-hosted fonts loaded, no running animation before a capture, seeded
+  runs and discrete steps; never an in-flight frame. The sticky header is made static (through the
+  CSSOM) for element captures so it is not painted over them.
+  - **Difference policy:** a pixel counts as changed when its colour moves by more than 0.02 in
+    YIQ space, and an image fails at more than 25 such pixels, anti-aliased pixels aside.
+    Repeated runs were pixel-identical (also natively on arm64). Self-test: a 1 px change of one
+    spacing token failed 69 of the 71 captures; a shift of 12 in one channel of the dark accent
+    failed 10 of 12, which Playwright's default threshold (0.2) let pass.
+  - **Changing a baseline:** never to make a failure pass. When a change is intended, run
+    `scripts/visual-in-container.sh --update-snapshots=changed`, inspect every rewritten image
+    (a failed run leaves expected, actual and diff images in `build/visual/test-results/`) and
+    commit the new baselines in the same pull request, listed in its description for review. CI
+    never writes baselines (`updateSnapshots: 'none'`; a missing baseline fails).
+  - On macOS, pass a Linux x86-64 tree in `MARKETING_VISUAL_NODE_MODULES` (installed as the
+    Commands section describes, with `--cpu=x64`).
+  - Not covered yet: scroll storytelling (not built), Turnstile and the live form (MW.4), real
+    dashboard screenshots (MW.7).
 - **Figures** illustrate documented behaviour, are labelled "Illustrative" and are never product
   screens. The homepage shows a technical figure (Figure 4, a delivery record) where the dashboard
   capture will go in MW.7; dashboard captures are dark-first (decision 105).
@@ -145,6 +170,7 @@ npm run check:deployment      # the deploy gate: fails on a placeholder origin o
 npm run preview               # serves dist/ with public/_headers and gzip on http://127.0.0.1:4322/
 scripts/run-in-container.sh lint test     # ESLint and the unit tests, offline, read-only (Docker)
 scripts/e2e-in-container.sh               # Playwright: Chromium, Firefox, WebKit (Docker)
+scripts/visual-in-container.sh            # visual regression against e2e/visual/ (Docker, linux/amd64)
 scripts/lighthouse-in-container.sh        # Lighthouse self-test, then every page (Docker)
 scripts/render-in-container.sh OUT_DIR    # review renders, both themes, four widths and 200 % text (Docker)
 scripts/record-in-container.sh OUT_DIR    # review screen recordings (Docker)

@@ -22,6 +22,7 @@
     "contrast": "node scripts/contrast-report.ts",
     "preview": "node scripts/serve.ts --port 4322",
     "e2e": "scripts/e2e-in-container.sh",
+    "visual": "scripts/visual-in-container.sh",
     "lighthouse": "scripts/lighthouse-in-container.sh",
     "render": "scripts/render-in-container.sh"
   },

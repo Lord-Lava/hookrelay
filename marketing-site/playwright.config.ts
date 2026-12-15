@@ -9,6 +9,21 @@ import { defineConfig, devices } from '@playwright/test';
  * (scripts/e2e-in-container.sh).
  */
 const PORT = 4323;
+/**
+ * The visual regression project (e2e/visual.spec.ts) runs only when scripts/visual-in-container.sh
+ * sets MARKETING_VISUAL=1: its baselines are Chromium renders of the linux/amd64 image, so the other
+ * runs, which use the machine's own architecture, leave it out.
+ */
+const VISUAL = process.env.MARKETING_VISUAL === '1';
+/** Results of the visual run (with the expected, actual and diff images of a failure) go apart from the e2e run's. */
+const RESULTS = VISUAL ? 'build/visual' : 'build/e2e';
+const visualProject = {
+  name: 'visual',
+  testMatch: /visual\.spec\.ts$/,
+  // One file per baseline, named by the test (e2e/visual/home-dark-1440.png).
+  snapshotPathTemplate: '{testDir}/visual/{arg}{ext}',
+  use: { ...devices['Desktop Chrome'], deviceScaleFactor: 1 },
+};
 
 export default defineConfig({
   testDir: 'e2e',
@@ -16,9 +31,24 @@ export default defineConfig({
   retries: 0,
   workers: 3,
   timeout: 60_000,
-  outputDir: 'build/e2e/test-results',
-  reporter: [['list'], ['junit', { outputFile: 'build/e2e/junit.xml' }], ['json', { outputFile: 'build/e2e/results.json' }]],
+  outputDir: `${RESULTS}/test-results`,
+  reporter: [['list'], ['junit', { outputFile: `${RESULTS}/junit.xml` }], ['json', { outputFile: `${RESULTS}/results.json` }]],
   use: { baseURL: `http://127.0.0.1:${PORT}`, trace: 'off', screenshot: 'only-on-failure' },
+  // A missing or changed baseline is never written unless --update-snapshots is passed on purpose
+  // (README, "Visual regression").
+  updateSnapshots: 'none',
+  expect: {
+    // The difference policy of the visual baselines (README, "Visual regression"): a pixel differs
+    // when its colour moves by more than 0.02 in YIQ space (Playwright's default, 0.2, let a shift
+    // of 12 in one channel of the accent pass: scripts/visual self-test in the evidence), and an
+    // image may differ in at most 25 such pixels, anti-aliased pixels aside. The renders are frozen
+    // states and were pixel-identical across repeated runs; the allowance only absorbs rasteriser
+    // noise between CPUs. Words are the copy gates' job; this suite guards layout, colour, type
+    // and figures. Animations are left
+    // as they are ('allow'): the suite captures only once none runs, and Figure 1 holds each step
+    // as paused animations at a set time, which 'disabled' would finish and so jump to the end.
+    toHaveScreenshot: { threshold: 0.02, maxDiffPixels: 25, animations: 'allow', caret: 'hide', scale: 'css' },
+  },
   webServer: {
     command: `node scripts/serve.ts --port ${PORT}`,
     url: `http://127.0.0.1:${PORT}/robots.txt`,
@@ -26,18 +56,20 @@ export default defineConfig({
     timeout: 30_000,
   },
   projects: [
-    { name: 'chromium', use: { ...devices['Desktop Chrome'] }, grepInvert: /ReaderTextSize/ },
-    { name: 'firefox', use: { ...devices['Desktop Firefox'] }, grepInvert: /ReaderTextSize/ },
-    { name: 'webkit', use: { ...devices['Desktop Safari'] }, grepInvert: /ReaderTextSize/ },
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] }, grepInvert: /ReaderTextSize/, testIgnore: /visual\.spec\.ts$/ },
+    { name: 'firefox', use: { ...devices['Desktop Firefox'] }, grepInvert: /ReaderTextSize/, testIgnore: /visual\.spec\.ts$/ },
+    { name: 'webkit', use: { ...devices['Desktop Safari'] }, grepInvert: /ReaderTextSize/, testIgnore: /visual\.spec\.ts$/ },
     // A reader's own text size: Firefox with its default font size doubled (16 to 32 px), the
     // browser setting behind text enlargement (maintainer review F02). Only the large-text tests run.
     {
       name: 'firefox-large-text',
       grep: /ReaderTextSize/,
+      testIgnore: /visual\.spec\.ts$/,
       use: {
         ...devices['Desktop Firefox'],
         launchOptions: { firefoxUserPrefs: { 'font.size.variable.x-western': 32, 'font.size.monospace.x-western': 26 } },
       },
     },
+    ...(VISUAL ? [visualProject] : []),
   ],
 });
