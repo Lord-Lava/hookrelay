@@ -5867,10 +5867,12 @@ only brand module, generated from it with the same exports. "All brand values st
 the registry generates". `scripts/build-brand.py` writes the module from `brand/brand.json` (names,
 domain, hosts, repository, Pages project, site title and description, contract-source spelling)
 and `brand/frozen-identifiers.json` (the `wireContract` values); the Verify workflow's `checks` job
-fails when the committed module differs from a fresh build. The site's D-DD29 check, its fixtures
-and its rebrand test are unchanged and still read the module; the repository-wide brand check
-(`scripts/check-brand.py`) runs the same matcher, sharing `brand/test-fixtures/brand-matcher.json`
-with the site's unit tests, over every customer-visible tree, `docs-site/` included. A rebrand now
+fails when the committed module differs from a fresh build. The site's D-DD29 check still reads the
+module and is unchanged apart from a stronger matcher: it now decodes Java and JavaScript source
+escapes and joins a name split by tags, comments or Unicode hyphens. Its rebrand test is unchanged,
+and its unit tests also run the shared cases of `brand/test-fixtures/brand-matcher.json`. The
+repository-wide brand check (`scripts/check-brand.py`) runs the same matcher, on the same shared
+cases, over every customer-visible tree, `docs-site/` included. A rebrand now
 edits `brand/brand.json` instead of the module; everything else in this ADR stands
 ([`brand/README.md`](../brand/README.md)).
 

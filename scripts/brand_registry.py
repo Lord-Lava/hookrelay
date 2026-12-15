@@ -174,9 +174,11 @@ def load_scope(path=SCOPE_FILE):
 # ---------------------------------------------------------------------------------------------------
 # The brand matcher (docs-site/scripts/check-brand.ts, ported).
 
-# Between two words of a name: separators, <wbr>, empty inline elements and named entities.
-JOINER = (r'(?:[-_.*\s\u00a0\u00ad\u200b-\u200d\u2060]|<wbr\s*/?>|<[a-z][a-z0-9]*\b[^<>]*>\s*</[a-z][a-z0-9]*\s*>'
-          r'|&[A-Za-z][A-Za-z0-9]*;)*')
+# Between two words of a name: separators (with the Unicode hyphens and dashes U+2010 to U+2015),
+# opening and closing tags, HTML and JSX comments, and named entities. A comment ends at its first
+# terminator, so text between two comments never joins.
+JOINER = (r'(?:[-_.*\s\u00a0\u00ad\u200b-\u200d\u2010-\u2015\u2060]|</?[a-z][a-z0-9.]*\b[^<>]*>'
+          r'|<!--(?:(?!-->)[\s\S])*-->|\{\s*/\*(?:(?!\*/)[\s\S])*\*/\s*\}|&[A-Za-z][A-Za-z0-9]*;)*')
 NOT_ALNUM_BEFORE = r'(?<![^\W_])'
 NOT_ALNUM_AFTER = r'(?![^\W_])'
 NOT_LETTER_BEFORE = r'(?<![^\W\d_])'

@@ -103,8 +103,9 @@ cannot go stale silently.
 ## The repository-wide brand check
 
 `python3 scripts/check-brand.py` (Verify, `checks` job) fails on the product name or its domain in
-any spelling (any letter case; split by separators, entities, invisible characters, markup or a line
-break; the joined forms inside identifiers) in a root of `check-scope.json`, outside the generated
+any spelling (any letter case; split by separators, Unicode hyphens and dashes, entities, invisible
+characters, opening or closing tags, HTML or JSX comments or a line break; the joined forms inside
+identifiers) in a root of `check-scope.json`, outside the generated
 outputs, the reasoned skips and the accepted identifiers. The names come from the registry (the
 product name, the short name, the wordmark and the contract sources' spelling, and both domains), so
 the check follows a rebrand. The matcher is the documentation site's (`docs-site/scripts/check-brand.ts`,
@@ -115,7 +116,9 @@ before matching.
 Accepted gaps, by D-DD29's design: a name that runs on into a lower-case letter is a longer word,
 not the name (a plural such as `AcmeWidgets` in the fixture, or `AcmeWidgeted`), and a joined form
 that is not canonical (PascalCase, camelCase, all lower or all upper case) inside an identifier,
-such as `fooAcmewidget`, is not caught. Review catches these; the fixture records the first.
+such as `fooAcmewidget`, is not caught. Review catches these; the fixture records the first. A
+split by visible text (a word between two tags or comments) is not a spelling of the name and is
+not reported.
 
 Roots: `docs-site/`, `frontend/src/`, `frontend/public/`, `frontend/scripts/`, `marketing-site/`
 (reported and skipped while it does not exist), the email templates
