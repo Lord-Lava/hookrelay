@@ -2,12 +2,14 @@
 // /playground: the page MW.3 fills with the delivery simulator and the offline signature lab. MW.2
 // gives it its real structure and static content: what each scenario covers, the published retry
 // policy (Figure 3) and the receiver contract's known-answer vectors. No control on this page
-// pretends to work; the slots for MW.3's components are empty and hidden.
+// pretends to work: the delivery simulator (Simulator) shows itself only once its script runs, and
+// the scenario list above it describes every scenario it runs; the signature lab's slot is hidden.
 import Base from '../layouts/Base.astro';
 import ClaimText from '../components/ClaimText.astro';
 import Listing from '../components/Listing.astro';
 import Panel from '../components/Panel.astro';
 import RetryTimeline from '../components/RetryTimeline.astro';
+import Simulator from '../components/Simulator.astro';
 import '../styles/figures.css';
 import { chrome } from '../content/chrome.ts';
 import { retries, signing } from '../content/home.ts';
@@ -20,7 +22,7 @@ const openssl = opensslExample();
 const v = signing.vectorFields;
 ---
 
-<Base title={p.title.text} description={p.meta.text}>
+<Base title={p.title.text} description={p.meta.text} motion>
   <div class="wrap">
     <header class="page-head">
       <h1 class="display-1 page-title">{p.heading.text}</h1>
@@ -41,7 +43,7 @@ const v = signing.vectorFields;
           </li>
         ))}
       </ol>
-      <div data-slot="simulator" hidden></div>
+      <Simulator />
     </section>
 
     <section class="pg__section" id="retry-policy" aria-labelledby="policy-heading">

@@ -39,6 +39,7 @@ export const simulator = {
     time: ui('Simulated time {t}'),
   },
   compression: fact('Time is compressed: real retries wait about 10 s, 1 min, 5 min and longer.', 'retry-intervals'),
+  scale: ui('The longer a gap between two moments, the more it is shortened; each gap of a second or more is labelled with its length.'),
   timeline: {
     label: ui('Timeline of the run, time compressed'),
     app: ui('Your app'),
@@ -133,6 +134,7 @@ export const simulator = {
     idempotencyWindow: site('The simulator does not run a repeat more than {days} days after the first acceptance.'),
     replayKey: site('The simulator refuses this Idempotency-Key: it takes {min} to {max} letters, digits, dots, underscores, colons or hyphens.'),
     reason: site('The simulator takes a replay reason of 1 to {max} characters.'),
+    notSimulated: site('The simulator cannot run this, so nothing was sent.'),
     reasonControl: site('The simulator does not run a replay reason with a control character.'),
     reasonSpaces: site('The simulator does not run a replay reason with spaces at its start or end, because it compares reasons as sent.'),
     sent: ui('Sent at {t}.'),

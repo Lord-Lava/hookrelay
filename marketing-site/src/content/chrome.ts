@@ -53,5 +53,7 @@ export const chrome = {
     label: ui('Animations'),
   },
   /** Step, attempt and chapter numerals drawn in figures and markers. */
-  numerals: ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C'].map(ui),
+  numerals: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12'].map(ui),
+  /** The names of the synthetic endpoints in figures and the simulator. */
+  endpoints: ['A', 'B', 'C'].map(ui),
 };

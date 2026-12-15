@@ -48,7 +48,7 @@ export type TextOf<T> = T extends Copy ? string : T extends readonly unknown[] ?
 
 export function textOf<T>(value: T): TextOf<T> {
   if (isCopy(value)) return value.text as TextOf<T>;
-  if (Array.isArray(value)) return value.map((item) => textOf(item)) as TextOf<T>;
-  if (typeof value === 'object' && value !== null) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, textOf(item)])) as TextOf<T>;
+  if (Array.isArray(value)) return value.map((item) => textOf(item)) as unknown as TextOf<T>;
+  if (typeof value === 'object' && value !== null) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, textOf(item)])) as unknown as TextOf<T>;
   return value as TextOf<T>;
 }
