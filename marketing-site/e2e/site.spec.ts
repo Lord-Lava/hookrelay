@@ -54,7 +54,7 @@ async function watch(page: Page): Promise<Watch> {
  * Intentional contained scrolling, such as code listings and Figure 4's table, is allowed because
  * it is named and focusable. An aria-labelledby name counts only if it points at elements with
  * text. SVG internals and visually hidden text are excluded.
- * Not detected: content that spills out of a fixed-height box with overflow visible, clip-path
+ * Not detected: content that spills out of a box with overflow visible, clip-path
  * clipping and overflow towards the start side, which scrolling cannot reach. The renders at
  * 200 % text are for reviewing those.
  */
@@ -192,6 +192,26 @@ test.describe('every page', () => {
         await page.goto(path);
         await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
         expect(await layoutProblems(page), `layout at ${width}px with 200 % text`).toEqual([]);
+      }
+    });
+
+    test(`givenPage_${path}_withTextEnlargedOnTheNarrowestPages_whenLaidOut_thenFigureOnesTagSitsBelowItsFullWidthLabel`, async ({ page }) => {
+      // The narrowest tier moves Figure 1's tag onto its own row (LifecycleFigure.astro). Without it
+      // the tag squeezes the label to a word per line and, in Firefox, the bar's content runs past
+      // the bar, which the layout detector does not see (overflow visible).
+      for (const width of [305, 320, 375]) {
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto(path);
+        await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+        const bars = await page.evaluate(() => [...document.querySelectorAll('.instrument__bar')].map((bar) => {
+          const label = bar.querySelector('.instrument__label')!.getBoundingClientRect();
+          const tag = bar.querySelector('.instrument__tag')!.getBoundingClientRect();
+          return { tagBelowLabel: tag.top >= label.bottom - 1, spill: bar.scrollWidth - bar.clientWidth };
+        }));
+        for (const bar of bars) {
+          expect(bar.tagBelowLabel, `Figure 1's tag beside its label at ${width}px with 200 % text`).toBe(true);
+          expect(bar.spill, `Figure 1's bar content past the bar at ${width}px with 200 % text`).toBeLessThanOrEqual(1);
+        }
       }
     });
 

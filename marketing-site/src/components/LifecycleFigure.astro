@@ -305,6 +305,14 @@ const l = lifecycle.labels;
     }
   }
 
+  /* The narrowest pages (enlarged text; base.css): the tag moves below the label instead of being
+     clipped by the figure. */
+  @container page (max-width: 15rem) {
+    .instrument__bar {
+      flex-wrap: wrap;
+    }
+  }
+
   .instrument__number {
     font-family: var(--hr-font-mono);
     font-size: var(--hr-text-xs);
