@@ -249,6 +249,29 @@ test('givenTypedText_whenThePageIsLeft_thenTheFieldsAreCleared', async ({ page }
   await expect(sim(page).locator('[name="data"]')).toHaveValue('');
 });
 
+test('givenPlayground_whenLoaded_thenTheSimulatorScriptIsWithinItsBudget', async ({ page }, info) => {
+  test.skip(info.project.name !== 'chromium', 'transfer sizes are measured in Chromium');
+  // The simulator's own budget (pending decision 218): the engine it must reuse is about half of it.
+  // The page's total stays under its 30 KB budget (site.spec.ts).
+  const sizes: Promise<{ url: string; bytes: number }>[] = [];
+  page.on('requestfinished', (request) => {
+    if (request.resourceType() === 'script') sizes.push(request.sizes().then((entry) => ({ url: request.url(), bytes: entry.responseBodySize })));
+  });
+  await page.goto('/playground/', { waitUntil: 'networkidle' });
+  const simulatorScript = (await Promise.all(sizes)).filter((entry) => /Simulator/.test(entry.url));
+  expect(simulatorScript).toHaveLength(1);
+  expect(simulatorScript[0]!.bytes).toBeLessThanOrEqual(13_000);
+});
+
+test('givenAnotherPage_whenLoaded_thenTheSimulatorScriptIsNotLoaded', async ({ page }) => {
+  const scripts: string[] = [];
+  page.on('request', (request) => {
+    if (request.resourceType() === 'script') scripts.push(request.url());
+  });
+  for (const path of ['/', '/how-it-works/', '/faq/']) await page.goto(path, { waitUntil: 'networkidle' });
+  expect(scripts.filter((url) => /Simulator/.test(url))).toEqual([]);
+});
+
 test.describe('without JavaScript', () => {
   test.use({ javaScriptEnabled: false });
 

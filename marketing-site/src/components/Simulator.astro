@@ -95,17 +95,17 @@ const scenarios = playgroundPage.scenarios.map((scenario, index) => ({ number: c
         <form class="sim__form" method="dialog" data-sim-send>
           <h3 class="sim__subhead">{s.send.title.text}</h3>
           <label class="sim__field">
-            <span class="sim__label">{s.send.eventType.text}</span>
-            <input class="sim__input" name="eventType" autocomplete="off" spellcheck="false" />
+            <span class="sim__label" id="sim-type-label">{s.send.eventType.text}</span>{' '}
+            <textarea class="sim__input" name="eventType" rows="1" tabindex="0" aria-labelledby="sim-type-label" autocomplete="off" spellcheck="false"></textarea>
           </label>
           <label class="sim__field">
-            <span class="sim__label">{s.send.key.text}</span>{' '}
-            <input class="sim__input" name="key" autocomplete="off" spellcheck="false" aria-describedby="sim-key-hint" />{' '}
+            <span class="sim__label" id="sim-key-label">{s.send.key.text}</span>{' '}
+            <textarea class="sim__input" name="key" rows="1" tabindex="0" aria-labelledby="sim-key-label" aria-describedby="sim-key-hint" autocomplete="off" spellcheck="false"></textarea>{' '}
             <span class="sim__hint" id="sim-key-hint">{s.send.keyHint.text}</span>
           </label>
           <label class="sim__field">
-            <span class="sim__label">{s.send.data.text}</span>
-            <textarea class="sim__input sim__input--code" name="data" rows="4" autocomplete="off" spellcheck="false" aria-describedby="sim-data-hint"></textarea>{' '}
+            <span class="sim__label" id="sim-data-label">{s.send.data.text}</span>{' '}
+            <textarea class="sim__input sim__input--code" name="data" rows="4" tabindex="0" aria-labelledby="sim-data-label" aria-describedby="sim-data-hint" autocomplete="off" spellcheck="false"></textarea>{' '}
             <span class="sim__hint" id="sim-data-hint" data-sim-limit></span>
           </label>
           <button type="submit" class="button button--primary button--small">{s.send.submit.text}</button>
@@ -119,12 +119,12 @@ const scenarios = playgroundPage.scenarios.map((scenario, index) => ({ number: c
             <select class="sim__select" name="delivery" data-sim-replay-delivery></select>
           </label>
           <label class="sim__field">
-            <span class="sim__label">{s.replay.key.text}</span>
-            <input class="sim__input" name="key" autocomplete="off" spellcheck="false" />
+            <span class="sim__label" id="sim-replay-key-label">{s.replay.key.text}</span>{' '}
+            <textarea class="sim__input" name="key" rows="1" tabindex="0" aria-labelledby="sim-replay-key-label" autocomplete="off" spellcheck="false"></textarea>
           </label>
           <label class="sim__field">
-            <span class="sim__label">{s.replay.reason.text}</span>
-            <input class="sim__input" name="reason" autocomplete="off" spellcheck="false" />
+            <span class="sim__label" id="sim-reason-label">{s.replay.reason.text}</span>{' '}
+            <textarea class="sim__input" name="reason" rows="1" tabindex="0" aria-labelledby="sim-reason-label" autocomplete="off" spellcheck="false"></textarea>
           </label>
           <button type="submit" class="button button--secondary button--small">{s.replay.submit.text}</button>
           <p class="sim__verdict" data-sim-replay-verdict role="status"></p>

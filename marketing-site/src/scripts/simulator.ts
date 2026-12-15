@@ -110,17 +110,25 @@ class DeliverySimulator extends HTMLElement {
     addEventListener('pagehide', () => {
       for (const field of this.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')) field.value = '';
     }, { signal });
+    // Back from the page cache: the cleared fields get the scenario's event again.
+    addEventListener('pageshow', (event) => {
+      if (event.persisted) this.choose(this.preset);
+    }, { signal });
     const limit = this.querySelector('[data-sim-limit]');
     if (limit !== null) limit.textContent = fill(this.text.send.limit, { kib: illustrative.playgroundMaxDataBytes / 1024 });
 
     const stage = this.querySelector<HTMLElement>('[data-sim-timeline]')!;
+    // Redrawn in the next frame, never inside the observer's own delivery (no resize loop).
+    let frame = 0;
     const resize = new ResizeObserver(() => {
-      const wide = stage.getBoundingClientRect().width >= 600;
-      if (wide !== this.wide) {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const wide = stage.getBoundingClientRect().width >= 600;
+        if (wide === this.wide) return;
         this.wide = wide;
         this.drawTimeline();
         this.show(false);
-      }
+      });
     });
     resize.observe(stage);
     const visibility = new IntersectionObserver((entries) => this.onIntersect(entries[0]!.isIntersecting));
@@ -152,12 +160,12 @@ class DeliverySimulator extends HTMLElement {
     const preset = presets[index]!;
     const sent = preset.sends[0]!.event;
     const send = this.querySelector<HTMLFormElement>('[data-sim-send]')!;
-    (send.elements.namedItem('eventType') as HTMLInputElement).value = sent.eventType;
-    (send.elements.namedItem('key') as HTMLInputElement).value = sent.idempotencyKey;
+    (send.elements.namedItem('eventType') as HTMLTextAreaElement).value = sent.eventType;
+    (send.elements.namedItem('key') as HTMLTextAreaElement).value = sent.idempotencyKey;
     (send.elements.namedItem('data') as HTMLTextAreaElement).value = sent.data;
     const replay = this.querySelector<HTMLFormElement>('[data-sim-replay]')!;
-    (replay.elements.namedItem('key') as HTMLInputElement).value = 'replay-1';
-    (replay.elements.namedItem('reason') as HTMLInputElement).value = 'receiver fixed';
+    (replay.elements.namedItem('key') as HTMLTextAreaElement).value = 'replay-1';
+    (replay.elements.namedItem('reason') as HTMLTextAreaElement).value = 'receiver fixed';
     for (const verdict of this.querySelectorAll<HTMLElement>('.sim__verdict')) {
       verdict.textContent = '';
       delete verdict.dataset.state;
@@ -227,7 +235,7 @@ class DeliverySimulator extends HTMLElement {
   private onSend(event: Event): void {
     event.preventDefault();
     const form = event.target as HTMLFormElement;
-    const value = (name: string) => (form.elements.namedItem(name) as HTMLInputElement | HTMLTextAreaElement).value;
+    const value = (name: string) => (form.elements.namedItem(name) as HTMLTextAreaElement).value;
     const input = { eventType: value('eventType'), idempotencyKey: value('key'), data: value('data') };
     const verdict = checkEventInput(input);
     const out = this.querySelector<HTMLElement>('[data-sim-send-verdict]')!;
@@ -255,7 +263,7 @@ class DeliverySimulator extends HTMLElement {
   private onReplay(event: Event): void {
     event.preventDefault();
     const form = event.target as HTMLFormElement;
-    const value = (name: string) => (form.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement).value;
+    const value = (name: string) => (form.elements.namedItem(name) as HTMLTextAreaElement | HTMLSelectElement).value;
     const input = { idempotencyKey: value('key'), reason: value('reason') };
     const out = this.querySelector<HTMLElement>('[data-sim-replay-verdict]')!;
     const problem = checkReplayInput(input);

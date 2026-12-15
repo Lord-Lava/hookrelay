@@ -83,6 +83,13 @@ delivery-simulator:not([data-ready]) {
   font-size: var(--hr-text-sm);
 }
 
+.sim__input {
+  resize: vertical;
+  overflow-wrap: anywhere;
+  /* Grows with what is typed where supported; elsewhere a named, focusable field scrolls. */
+  field-sizing: content;
+}
+
 .sim__input--code {
   font-family: var(--hr-font-mono);
   font-size: var(--hr-text-code);
