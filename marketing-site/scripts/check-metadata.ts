@@ -195,5 +195,6 @@ if (import.meta.main) {
     ...robotsProblems(readFileSync(path.join(root, 'robots.txt'), 'utf8'), pages),
     ...formProblems(pages),
   ]);
-  for (const warning of warnings) console.warn(`check-metadata: warning: ${warning}`);
+  // A GitHub Actions annotation, so the notice is visible on the run's summary, not only in its log.
+  for (const warning of warnings) console.warn(process.env.GITHUB_ACTIONS === 'true' ? `::warning::${warning}` : `check-metadata: warning: ${warning}`);
 }

@@ -1,10 +1,10 @@
 // Renders the shared Open Graph image (plan 12.2: rendered in the pinned Playwright image from an
 // HTML template, 1200 x 630, text from the registry): the category label, the product name with its
 // mark, and the headline (one sentence a line), in the dark theme's colours and the self-hosted sans
-// face. Writes public/og/default.png and tools/og/default.inputs.sha256, the SHA-256 of everything
+// face. Writes public/og/default.png and tools/og/default.inputs.sha256: the SHA-256 of everything
 // the image is rendered from (the template with the registry strings, tokens, font and mark inlined,
-// the Playwright version and the pinned image). --check recomputes that hash and fails when it
-// differs from the recorded one, so the image cannot drift from the registry, the tokens or the
+// the Playwright version and the pinned image) and the SHA-256 of the image itself. --check fails
+// when either differs from the record, so the image cannot drift from the registry, the tokens or the
 // fonts; it renders nothing, so its result does not depend on the machine's rasteriser (pixels
 // differ between arm64 and amd64 Chromium). Render: scripts/og-in-container.sh; check (in the
 // gates, no browser): node scripts/og.ts --check.
@@ -55,6 +55,15 @@ export function inputHash(): string {
   return createHash('sha256').update(template()).update(`\nplaywright-core ${playwright.version}\n${image}\n`).digest('hex');
 }
 
+/** The SHA-256 of the committed image, recorded beside the input hash so a swapped file fails too. */
+export function pngHash(): string {
+  try {
+    return createHash('sha256').update(readFileSync(OUTPUT)).digest('hex');
+  } catch {
+    return '';
+  }
+}
+
 export async function render(file: string): Promise<void> {
   const { chromium } = await import('playwright-core');
   const browser = await chromium.launch();
@@ -73,16 +82,20 @@ if (import.meta.main) {
   if (!values.check) {
     await render(OUTPUT);
     mkdirSync(path.dirname(RECORD), { recursive: true });
-    writeFileSync(RECORD, `${inputHash()}  ${path.relative(SITE, OUTPUT)}\n`);
+    writeFileSync(RECORD, `${inputHash()}  inputs\n${pngHash()}  ${path.relative(SITE, OUTPUT)}\n`);
     console.log(`og: wrote ${path.relative(SITE, OUTPUT)} and ${path.relative(SITE, RECORD)}`);
   } else {
-    let recorded: string;
+    let lines: string[];
     try {
-      recorded = readFileSync(RECORD, 'utf8').split(/\s+/)[0] ?? '';
+      lines = readFileSync(RECORD, 'utf8').trim().split('\n').map((line) => line.split(/\s+/)[0] ?? '');
     } catch {
-      recorded = '';
+      lines = [];
     }
-    if (recorded !== inputHash()) {
+    if (lines[1] !== pngHash()) {
+      console.error(`og: ${path.relative(SITE, OUTPUT)} is not the image that was rendered (its SHA-256 differs from the record); run scripts/og-in-container.sh`);
+      process.exit(1);
+    }
+    if (lines[0] !== inputHash()) {
       console.error(`og: the inputs of ${path.relative(SITE, OUTPUT)} changed (registry, tokens, font, mark or renderer); run scripts/og-in-container.sh and commit both files`);
       process.exit(1);
     }

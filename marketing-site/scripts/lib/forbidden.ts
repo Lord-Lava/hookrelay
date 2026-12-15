@@ -48,7 +48,8 @@ export const FORBIDDEN: readonly ForbiddenRule[] = [
   // QUALIFIED rows without a published claim yet: their wording is refused until a claim or a
   // registered sentence carries it (B16, B17, B20, B21, D1, E11, E14, E18).
   { id: 'host-firewall', pattern: /host firewall|egress (?:firewall|filter)|outbound traffic (?:is )?restricted/i, why: 'infrastructure statement without a claim' },
-  { id: 'credential-storage', pattern: /never (?:stored|kept) unencrypted|credentials? (?:are |is )?encrypted|encrypted at rest/i, why: 'security statement without a claim' },
+  // B17's wording only; B4 (signing secrets encrypted at rest) is a SAFE row.
+  { id: 'credential-storage', pattern: /never (?:stored|kept) unencrypted|credentials? (?:are |is )?(?:never stored unencrypted|encrypted)/i, why: 'security statement without a claim' },
   { id: 'internal-endpoints', pattern: /(?:metrics|health) endpoints?|not exposed to the internet/i, why: 'infrastructure statement without a claim' },
   { id: 'backup-wording', pattern: /\bbackups?\b|tested restores?|restore drills?|continuously archived/i, why: 'backups' },
   { id: 'docs-live', pattern: /\bdocs\.[a-z0-9-]+\.[a-z]{2,}\b|documentation (?:site )?is (?:live|available)/i, why: 'developer surface' },
