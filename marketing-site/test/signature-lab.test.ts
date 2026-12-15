@@ -83,7 +83,7 @@ test('givenVectorA_whenSignedContentBuilt_thenIdDotTimestampDotRawBodyInUtf8', (
 test('givenVectorAKey_whenSigned_thenTheOpenSslResultOfTheContract', async () => {
   const signature = await computeSignature(decodeSecret(vectors.k1Secret)!, signedContent(vectors.id, vectors.timestamp, vectors.vectorABody));
   assert.equal(signature, vectors.vectorASignature);
-  assert.match(contractFile('docs/receiving-webhooks.md'), new RegExp(`# ${signature.slice(3).replace(/[+/]/g, '\\$&')}`));
+  assert.ok(contractFile('docs/receiving-webhooks.md').includes(`# ${signature.slice(3)}`), `the contract shows # ${signature.slice(3)}`);
 });
 
 // ==================== CONTRACT VERIFICATION CASES ====================
