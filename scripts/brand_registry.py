@@ -218,11 +218,18 @@ def normalise(text):
     return re.sub('[\u00ad\u200b-\u200d\u2060\ufeff]', '', text)
 
 
+# Around an accepted spelling that starts or ends with a letter or digit: no letter, digit, underscore
+# or hyphen, and no dot that continues into a word (a sentence's full stop is fine).
+TOKEN_BEFORE = r'(?<![\w-])(?<!\w\.)'
+TOKEN_AFTER = r'(?![\w-])(?!\.\w)'
+
+
 def spelling_pattern(spelling):
     """An exact spelling as a whole token: where it starts or ends with a letter or digit, it may not
-    run on into another one (hookrelay-dashboard is accepted, hookrelay-dashboardsuite is not)."""
-    before = NOT_ALNUM_BEFORE if spelling[0].isalnum() else ''
-    after = NOT_ALNUM_AFTER if spelling[-1].isalnum() else ''
+    run on into a longer identifier (hookrelay-dashboard is accepted, hookrelay-dashboardsuite,
+    hookrelay-dashboard.example and, for the spelling name: hookrelay, name: hookrelay-other are not)."""
+    before = TOKEN_BEFORE if spelling[0].isalnum() else ''
+    after = TOKEN_AFTER if spelling[-1].isalnum() else ''
     return re.compile(before + re.escape(spelling) + after)
 
 
