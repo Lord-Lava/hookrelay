@@ -15,7 +15,9 @@ Fails on:
   scope              a generated output or skipped file that does not exist, or a skipped path outside the roots
   asserted-value     a brand value outside the scanned roots that must equal the registry and does not:
                      the backend email product-name and from-name defaults (application.yml), the
-                     from-name default of deploy/compose.email.yml and of deploy/.env.prod.example
+                     from-name default of deploy/compose.email.yml and of deploy/.env.prod.example,
+                     the docs site's launch flag (docs-site/src/launch.ts, indexing.docs) and the
+                     sending subdomain of deploy/bin/deploy.sh's check_notify_sender (senders.subdomain)
   frozen-identifier  an identifier whose definedIn file no longer contains its value
 
 Usage: scripts/check-brand.py. Exit status 1 on any violation. Standard library only.
@@ -39,6 +41,12 @@ ASSERTED = (
      ('senders', 'fromName'), 'the email overlay from-name default'),
     ('deploy/.env.prod.example', r'^HOOKRELAY_EMAIL_FROM_NAME=(.*)$', ('senders', 'fromName'),
      'the example from-name'),
+    ('docs-site/src/launch.ts', r'^export const launched = (.*);$', ('indexing', 'docs'),
+     'the docs launch flag (indexed only once launched)'),
+    ('deploy/bin/deploy.sh', r'^\s+\[\[ \$domain =~ \^([a-z0-9-]+)\\\.\$label\(', ('senders', 'subdomain'),
+     'the production sending subdomain'),
+    ('deploy/bin/deploy.sh', r'^\s+\[\[ \$domain =~ \^([a-z0-9-]+)\\\.\$environment\\\.', ('senders', 'subdomain'),
+     'the beta and staging sending subdomain'),
 )
 
 
@@ -108,6 +116,8 @@ def asserted_value_violations(root, brand):
         expected = brand
         for key in keys:
             expected = expected[key]
+        if isinstance(expected, bool):
+            expected = 'true' if expected else 'false'
         try:
             text = (root / relative).read_text(encoding='utf-8')
         except OSError as error:

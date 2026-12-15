@@ -85,10 +85,21 @@ def validate(instance, schema, root=None, where='$'):
     return problems
 
 
+def registry_problems(brand):
+    """The rules a JSON Schema cannot state: the marketing site's origin is neither the product's domain
+    nor a subdomain of it (plan SEC-15), so the site never shares the product's cookies or origin."""
+    host = brand['marketing']['origin'].split('://', 1)[-1].lower()
+    domain = brand['domain'].lower()
+    if host == domain or host.endswith('.' + domain):
+        return [f'$.marketing.origin: {host} lies on the product domain {domain}; the marketing site needs its own']
+    return []
+
+
 def load_brand(path=BRAND_FILE, schema_path=SCHEMA_FILE):
-    """brand/brand.json, validated against brand/brand.schema.json."""
+    """brand/brand.json, validated against brand/brand.schema.json and registry_problems()."""
     brand = read_json(path)
     problems = validate(brand, read_json(schema_path))
+    problems = problems or registry_problems(brand)
     if problems:
         raise BrandError(f'{path}: ' + '; '.join(problems))
     return brand

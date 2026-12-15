@@ -26,8 +26,17 @@
     "siteDescription": "Developer documentation for HookRelay: send events with the machine API and receive signed webhooks with at-least-once delivery.",
     "pagesProject": "hookrelay-docs"
   },
+  "marketing": {
+    "origin": "https://marketing-site.invalid",
+    "description": "One API for durable events, signed webhook delivery, automatic retries and dead-letter replay."
+  },
+  "indexing": {
+    "docs": false,
+    "marketing": false
+  },
   "senders": {
-    "fromName": "HookRelay"
+    "fromName": "HookRelay",
+    "subdomain": "notify"
   },
   "contractSources": {
     "productName": "HookRelay",
