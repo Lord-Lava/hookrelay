@@ -14,10 +14,12 @@ concurrency:
 jobs:
   bench:
     # Capacity benchmarks (remediation step R5.4, docs/capacity/README.md): outbox drain, claim plan
-    # at 300,000 rows, dispatch throughput and slow-tenant isolation against Testcontainers. Shared
-    # runners make the timings noisy, so only lenient floors fail the job. This runner class is the
-    # reference environment of the approved targets (docs/capacity/README.md, maintainer decision
-    # 2026-12-02); other machines' results are non-reference.
+    # at 300,000 rows, dispatch throughput and slow-tenant isolation, and the lane of one hot
+    # endpoint (B4c) against Testcontainers. Shared runners make the timings noisy, so only lenient
+    # floors fail the job. This runner class is the reference environment of the approved targets
+    # (docs/capacity/README.md, maintainer decision 2026-12-02); other machines' results are
+    # non-reference. B4c's two ten-minute phase-a runs add about half an hour to a run that took
+    # 21 to 24 minutes, still within the timeout.
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:

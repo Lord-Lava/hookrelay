@@ -439,6 +439,8 @@ final class EngineInstance implements AutoCloseable {
    * @param drainTimeout longest drain on {@link #close()}
    * @param pollingInterval the dispatcher's {@code polling-interval}; null for the production
    *     default (250 ms)
+   * @param minClaimInterval the dispatcher's {@code min-claim-interval}; null for the production
+   *     default (25 ms, or {@code pollingInterval} when that is shorter)
    */
   record Settings(
       int workers,
@@ -448,7 +450,8 @@ final class EngineInstance implements AutoCloseable {
       Duration responseTimeout,
       Duration totalTimeout,
       Duration drainTimeout,
-      Duration pollingInterval) {
+      Duration pollingInterval,
+      Duration minClaimInterval) {
 
     static Settings defaults() {
       return new Settings(
@@ -459,6 +462,7 @@ final class EngineInstance implements AutoCloseable {
           Duration.ofSeconds(5),
           Duration.ofSeconds(10),
           Duration.ofSeconds(5),
+          null,
           null);
     }
 
@@ -471,7 +475,8 @@ final class EngineInstance implements AutoCloseable {
           responseTimeout,
           totalTimeout,
           drainTimeout,
-          newPollingInterval);
+          newPollingInterval,
+          minClaimInterval);
     }
 
     Settings withWorkers(int newWorkers) {
@@ -483,7 +488,8 @@ final class EngineInstance implements AutoCloseable {
           responseTimeout,
           totalTimeout,
           drainTimeout,
-          pollingInterval);
+          pollingInterval,
+          minClaimInterval);
     }
 
     Settings withRatePerProjectPerSecond(int newRate) {
@@ -495,7 +501,8 @@ final class EngineInstance implements AutoCloseable {
           responseTimeout,
           totalTimeout,
           drainTimeout,
-          pollingInterval);
+          pollingInterval,
+          minClaimInterval);
     }
 
     Settings withTimeouts(Duration newResponseTimeout, Duration newTotalTimeout) {
@@ -507,7 +514,21 @@ final class EngineInstance implements AutoCloseable {
           newResponseTimeout,
           newTotalTimeout,
           drainTimeout,
-          pollingInterval);
+          pollingInterval,
+          minClaimInterval);
+    }
+
+    Settings withMinClaimInterval(Duration newMinClaimInterval) {
+      return new Settings(
+          workers,
+          maxConcurrentPerProject,
+          ratePerProjectPerSecond,
+          claimLease,
+          responseTimeout,
+          totalTimeout,
+          drainTimeout,
+          pollingInterval,
+          newMinClaimInterval);
     }
 
     DeliveryDispatcherProperties dispatcher(String instanceId) {
@@ -522,7 +543,7 @@ final class EngineInstance implements AutoCloseable {
           instanceId,
           0,
           0,
-          null);
+          minClaimInterval);
     }
 
     /** Production transport defaults with these timeouts and a connection per worker. */
