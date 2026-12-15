@@ -99,6 +99,8 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
   pure check `src/scripts/signature-verify.ts`): WebCrypto verification of every published vector of the receiver
   contract, read from `contract/`; its words are in `src/content/lab.ts` and its preset values are inline code
   checked by `check-code.ts`. It stores, logs and sends nothing, and its controls appear only once its script runs.
+  Its verdict settles in over the shared duration tokens, which reduced motion and the page-level pause set to
+  zero; its script loads only on `/playground/` (budget 6 KB compressed).
 - **Figures** illustrate documented behaviour, are labelled "Illustrative" and are never product
   screens. The homepage shows a technical figure (Figure 4, a delivery record) where the dashboard
   capture will go in MW.7; dashboard captures are dark-first (decision 105).

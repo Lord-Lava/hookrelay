@@ -303,6 +303,21 @@ test.describe('signature lab: accessibility', () => {
     expect(durations).toEqual([]);
   });
 
+  test('givenPagePause_whenTheVerdictChanges_thenNothingAnimates', async ({ page }) => {
+    // Decision 201: the page-level "Pause animations" zeroes the duration tokens the verdict uses.
+    const lab = await openLab(page);
+    // A visitor's click (Playwright's own click scrolls the page to the sticky header).
+    const box = (await page.locator('.header__motion button').boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(page.locator('.header__motion button')).toHaveAttribute('aria-pressed', 'true');
+    await lab.getByRole('button', { name: 'Change the signature' }).click();
+    await expect(verdict(lab)).toHaveAttribute('data-state', 'rejected');
+    expect(await lab.evaluate((element) => element.getAnimations({ subtree: true }).length)).toBe(0);
+    const durations = await lab.evaluate((element) => [...element.querySelectorAll('*')]
+      .map((node) => getComputedStyle(node).transitionDuration).filter((value) => value.split(',').some((part) => Number.parseFloat(part) > 0)));
+    expect(durations).toEqual([]);
+  });
+
   for (const width of [320, 375, 390, 768, 1024, 1440]) {
     test(`givenWidth_${width}_whenLaidOut_thenTheLabFitsWithoutClippingOrSidewaysScrolling`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
@@ -448,7 +463,7 @@ test.describe('signature lab: privacy and loading', () => {
       await other.close();
     }
     // The lab's own scripts: not the delivery simulator's, which has its own budget (playground.spec.ts).
-    const own = scripts.filter((entry) => entry.url.startsWith(ORIGIN) && !elsewhere.has(entry.url) && !/copy-button|tab-set|Simulator/i.test(entry.url));
+    const own = scripts.filter((entry) => entry.url.startsWith(ORIGIN) && !elsewhere.has(entry.url) && !/copy-button|tab-set/i.test(entry.url) && !/Simulator/.test(entry.url));
     expect(own.length).toBeGreaterThan(0);
     expect(own.reduce((sum, entry) => sum + entry.bytes, 0)).toBeLessThanOrEqual(LAB_JS_BUDGET);
   });
