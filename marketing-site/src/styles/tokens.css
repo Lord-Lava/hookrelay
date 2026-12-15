@@ -141,6 +141,15 @@
   }
 }
 
+/* The page-level "Pause animations" control (src/scripts/motion.ts) zeroes them too, so every
+   transition built on them (the signature lab's verdict settling in, for example) stops moving. */
+:root[data-motion-paused] {
+  --hr-duration-fast: 0ms;
+  --hr-duration-base: 0ms;
+  --hr-duration-figure-step: 0ms;
+  --hr-duration-figure-dwell: 0ms;
+}
+
 /* Dark: the default */
 :root,
 :root[data-theme='dark'] {

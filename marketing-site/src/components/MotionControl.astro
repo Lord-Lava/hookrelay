@@ -1,0 +1,75 @@
+---
+// The page-level "Pause animations" control (authorisation section 10, plan 8.3): one toggle with
+// aria-pressed that pauses every animation of the page through src/scripts/motion.ts. Rendered only
+// on pages with motion; its space is reserved, but it stays invisible and inert until the script has
+// wired it, so a visitor without JavaScript never meets a dead control.
+import { chrome } from '../content/chrome.ts';
+---
+
+<motion-control>
+  <button type="button" class="motion" aria-pressed="false">
+    {/* Not pressed: pause bars. Pressed (animations paused): a play mark, on a filled ground, so the
+        state shows by shape as well as colour. */}
+    <svg class="motion__icon motion__pause" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M4.75 3.5h2v9h-2zM9.25 3.5h2v9h-2z" />
+    </svg>
+    <svg class="motion__icon motion__play" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M5 3.25v9.5L12.5 8z" />
+    </svg>
+    <span class="visually-hidden">{chrome.motion.pause.text}</span>
+  </button>
+</motion-control>
+
+<script src="../scripts/motion-control.ts"></script>
+
+<style>
+  motion-control {
+    display: inline-flex;
+  }
+
+  motion-control:not([data-ready]) {
+    visibility: hidden;
+  }
+
+  .motion {
+    display: grid;
+    place-items: center;
+    inline-size: 2.25rem;
+    block-size: 2.25rem;
+    border: 0;
+    border-radius: var(--hr-radius-full);
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--hr-color-border-subtle);
+    color: var(--hr-color-text-secondary);
+    cursor: pointer;
+    transition: background-color var(--hr-duration-fast) var(--hr-easing-standard), color var(--hr-duration-fast) var(--hr-easing-standard);
+  }
+
+  .motion:hover {
+    background: var(--hr-color-surface-hover);
+    color: var(--hr-color-text-primary);
+  }
+
+  .motion:focus-visible {
+    outline: var(--hr-focus-ring-width) solid var(--hr-color-focus-ring);
+    outline-offset: var(--hr-focus-ring-offset);
+  }
+
+  /* Pressed: animations are paused for the whole page. */
+  .motion[aria-pressed='true'] {
+    background: var(--hr-color-surface-hover);
+    box-shadow: inset 0 0 0 2px var(--hr-color-accent-line);
+    color: var(--hr-color-text-link);
+  }
+
+  .motion__icon {
+    inline-size: 1rem;
+    block-size: 1rem;
+    fill: currentColor;
+  }
+
+  .motion[aria-pressed='true'] .motion__pause,
+  .motion:not([aria-pressed='true']) .motion__play {
+    display: none;
+  }
+</style>

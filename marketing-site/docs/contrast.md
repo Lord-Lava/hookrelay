@@ -48,3 +48,23 @@ below its minimum. The System theme uses the light values when the device prefer
 | text-nav on surface-plate | header navigation over a listing | 4.5:1 | #d9d5cb on #0e0d0c: 13.25 | #47443d on #eae7df: 7.86 |
 | text-nav on surface-instrument | header navigation over a figure | 4.5:1 | #d9d5cb on #121110: 12.87 | #47443d on #ffffff: 9.71 |
 | text-primary on surface-plate | header wordmark over a listing | 4.5:1 | #f4f2ec on #0e0d0c: 17.34 | #151412 on #eae7df: 14.90 |
+| status-success on status-success-bg | signature lab: Accepted verdict and its glyph | 4.5:1 | #6fd4a6 on #0a2219: 9.27 | #0a573a on #e7f6ee: 7.72 |
+| status-danger on status-danger-bg | signature lab: Rejected verdict and its glyph | 4.5:1 | #ff9f8e on #2c110d: 8.89 | #84241a on #fbdad4: 7.15 |
+| surface-module on status-success | signature lab: tick inside the pass glyph | 3:1 | #1c1b18 on #6fd4a6: 9.55 | #f4f2ec on #0a573a: 7.70 |
+| surface-module on status-danger | signature lab: cross inside the fail glyph | 3:1 | #1c1b18 on #ff9f8e: 8.69 | #f4f2ec on #84241a: 8.34 |
+| status-success on surface-module | signature lab: pass glyph of a check | 3:1 | #6fd4a6 on #1c1b18: 9.55 | #0a573a on #f4f2ec: 7.70 |
+| status-danger on surface-module | signature lab: fail glyph of a check | 3:1 | #ff9f8e on #1c1b18: 8.69 | #84241a on #f4f2ec: 8.34 |
+| text-primary on surface-module | signature lab: check results, chosen vector | 4.5:1 | #f4f2ec on #1c1b18: 15.38 | #151412 on #f4f2ec: 16.45 |
+| text-primary on surface-instrument | signature lab: verdict before the first result | 4.5:1 | #f4f2ec on #121110: 16.85 | #151412 on #ffffff: 18.41 |
+| status-warning on status-warning-bg | signature lab: edited tag | 4.5:1 | #ffc46b on #2a1b07: 10.62 | #7f4700 on #ffe9c2: 6.31 |
+| code-string on surface-sunken | signature lab: field text | 4.5:1 | #d9d5cb on #0e0d0c: 13.25 | #47443d on #eae7df: 7.86 |
+| border-control on surface-sunken | signature lab: field edge | 3:1 | #7f7a6f on #0e0d0c: 4.55 | #7f7a6f on #eae7df: 3.46 |
+| accent-line on surface-module | signature lab: chosen vector edge | 3:1 | #78c3f2 on #1c1b18: 8.93 | #136fa8 on #f4f2ec: 4.85 |
+| text-primary on surface-plate | signature lab: dots of the signed content | 4.5:1 | #f4f2ec on #0e0d0c: 17.34 | #151412 on #eae7df: 14.90 |
+| text-tertiary on surface-plate | signature lab: signed content labels | 4.5:1 | #a19b8f on #0e0d0c: 7.03 | #625e55 on #eae7df: 5.23 |
+| status-warning-border on surface-plate | signature lab: underline of an edited segment | 3:1 | #f2a43a on #0e0d0c: 9.38 | #a35c00 on #eae7df: 4.16 |
+| code-key on surface-instrument | signature lab: the signed content expression | 4.5:1 | #a6d9fa on #121110: 12.51 | #0a466c on #ffffff: 9.97 |
+| status-success on surface-plate | signature lab: glyph of a matching v1 item | 3:1 | #6fd4a6 on #0e0d0c: 10.77 | #0a573a on #eae7df: 6.97 |
+| status-danger on surface-plate | signature lab: glyph of a differing v1 item | 3:1 | #ff9f8e on #0e0d0c: 9.80 | #84241a on #eae7df: 7.56 |
+| surface-plate on status-success | signature lab: tick inside a matching item glyph | 3:1 | #0e0d0c on #6fd4a6: 10.77 | #eae7df on #0a573a: 6.97 |
+| surface-plate on status-danger | signature lab: cross inside a differing item glyph | 3:1 | #0e0d0c on #ff9f8e: 9.80 | #eae7df on #84241a: 7.56 |

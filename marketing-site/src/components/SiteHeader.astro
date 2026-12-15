@@ -4,10 +4,17 @@
 // (popovertarget), dismisses on Escape and returns focus to its button.
 import Lockup from './Lockup.astro';
 import ThemeControl from './ThemeControl.astro';
+import MotionControl from './MotionControl.astro';
 import ProgrammeText from './ProgrammeText.astro';
 import { calls, navigation } from '../config/site.ts';
 import { chrome } from '../content/chrome.ts';
 
+interface Props {
+  /** The page has animations: show the page-level "Pause animations" control. */
+  motion?: boolean;
+}
+
+const { motion = false } = Astro.props;
 const current = Astro.url.pathname;
 ---
 
@@ -22,6 +29,7 @@ const current = Astro.url.pathname;
       </ul>
     </nav>
     <div class="header__actions">
+      {motion && <div class="header__motion"><MotionControl /></div>}
       <div class="header__theme"><ThemeControl /></div>
       <a class="button button--primary button--small header__cta" href={calls.primary}><ProgrammeText id={chrome.cta.id!} /></a>
       <button class="header__menu-button" type="button" popovertarget="site-menu" aria-label={chrome.menu.text}>
@@ -38,6 +46,7 @@ const current = Astro.url.pathname;
       </ul>
       <a class="button button--primary menu__cta" href={calls.primary}><ProgrammeText id={chrome.cta.id!} /></a>
     </nav>
+    {motion && <div class="menu__motion"><span>{chrome.motion.label.text}</span><MotionControl /></div>}
     <div class="menu__theme"><span>{chrome.theme.label.text}</span><ThemeControl /></div>
     <button class="menu__close" type="button" popovertarget="site-menu" popovertargetaction="hide">{chrome.closeMenu.text}</button>
   </div>
@@ -118,11 +127,13 @@ const current = Astro.url.pathname;
   }
 
   .header__cta,
-  .header__theme {
+  .header__theme,
+  .header__motion {
     display: none;
   }
 
-  .menu__theme {
+  .menu__theme,
+  .menu__motion {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -133,8 +144,9 @@ const current = Astro.url.pathname;
     color: var(--hr-color-text-secondary);
   }
 
-  /* Without JavaScript the theme control stays hidden, and so does its label. */
-  .menu__theme:has(theme-control[hidden]) {
+  /* Without JavaScript the theme and motion controls stay hidden, and so do their labels. */
+  .menu__theme:has(theme-control[hidden]),
+  .menu__motion:has(motion-control:not([data-ready])) {
     display: none;
   }
 
@@ -218,7 +230,8 @@ const current = Astro.url.pathname;
 
   @container page (min-width: 56.25rem) {
     .header__nav,
-    .header__theme {
+    .header__theme,
+    .header__motion {
       display: block;
     }
 

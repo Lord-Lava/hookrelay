@@ -42,3 +42,13 @@ export function collectCopy(value: unknown, into: Copy[] = []): Copy[] {
   else if (typeof value === 'object' && value !== null) for (const item of Object.values(value)) collectCopy(item, into);
   return into;
 }
+
+/** The same structure with each Copy entry replaced by its text (for a script that shows registered strings). */
+export type TextOf<T> = T extends Copy ? string : T extends readonly unknown[] ? { [K in keyof T]: TextOf<T[K]> } : { [K in keyof T]: TextOf<T[K]> };
+
+export function textOf<T>(value: T): TextOf<T> {
+  if (isCopy(value)) return value.text as TextOf<T>;
+  if (Array.isArray(value)) return value.map((item) => textOf(item)) as unknown as TextOf<T>;
+  if (typeof value === 'object' && value !== null) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, textOf(item)])) as unknown as TextOf<T>;
+  return value as TextOf<T>;
+}

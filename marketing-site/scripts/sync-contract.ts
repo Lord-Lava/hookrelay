@@ -1,7 +1,8 @@
 // Copies the released contract inputs into contract/ (plan MW-D13, MARKETING_CONTRACT_REF): the
 // claims register, the receiver contract and the documentation samples, each read with
 // `git show <ref>:<path>` at the tag of contract-ref.json, never from the working tree. The site
-// reads contract/ only. contract/manifest.json records the tag, its commit and every file's SHA-256.
+// reads contract/ only. contract/manifest.json records the tag, its commit and every file's SHA-256,
+// and the SHA-256 of each tripwire (backend sources the simulation engine ports; not copied).
 //
 // Usage (from marketing-site/, in a clone that has the tag; CI fetches it):
 //   node scripts/sync-contract.ts           write contract/ from the tag
@@ -19,12 +20,15 @@ export const CONTRACT_DIR = path.join(SITE_ROOT, 'contract');
 export interface ContractRef {
   ref: string;
   files: string[];
+  /** Files recorded by hash only (no copy): the backend sources the simulation engine ports. */
+  tripwires?: string[];
 }
 
 export interface Manifest {
   ref: string;
   commit: string;
   files: Record<string, { sha256: string }>;
+  tripwires?: Record<string, { sha256: string }>;
 }
 
 export function sha256(content: Buffer | string): string {
@@ -51,6 +55,11 @@ export function manifestProblems(directory = CONTRACT_DIR, wanted: ContractRef =
   if (manifest.ref !== wanted.ref) problems.push(`manifest is for ${manifest.ref}, contract-ref.json names ${wanted.ref}`);
   const listed = Object.keys(manifest.files).sort();
   if (JSON.stringify(listed) !== JSON.stringify([...wanted.files].sort())) problems.push('manifest files differ from contract-ref.json');
+  const tripwires = Object.keys(manifest.tripwires ?? {}).sort();
+  if (JSON.stringify(tripwires) !== JSON.stringify([...(wanted.tripwires ?? [])].sort())) problems.push('manifest tripwires differ from contract-ref.json');
+  for (const [file, entry] of Object.entries(manifest.tripwires ?? {})) {
+    if (!/^[0-9a-f]{64}$/.test(entry.sha256)) problems.push(`${file}: the tripwire hash is not a SHA-256`);
+  }
   for (const [file, entry] of Object.entries(manifest.files)) {
     const local = path.join(directory, localName(file));
     if (!existsSync(local)) problems.push(`${file}: missing from contract/`);
@@ -74,7 +83,11 @@ function snapshot(wanted: ContractRef): { manifest: Manifest; contents: Map<stri
     contents.set(file, content);
     files[file] = { sha256: sha256(content) };
   }
-  return { manifest: { ref: wanted.ref, commit, files }, contents };
+  const tripwires: Manifest['files'] = {};
+  for (const file of wanted.tripwires ?? []) tripwires[file] = { sha256: sha256(git(['show', `${commit}:${file}`])) };
+  const manifest: Manifest = { ref: wanted.ref, commit, files };
+  if (wanted.tripwires !== undefined) manifest.tripwires = tripwires;
+  return { manifest, contents };
 }
 
 function main(): number {

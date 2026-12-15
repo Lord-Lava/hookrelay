@@ -387,3 +387,11 @@ input {
     padding-inline: var(--hr-space-3);
   }
 }
+
+/* The page-level "Pause animations" control (src/scripts/motion.ts) pauses every CSS animation too,
+   so nonessential emphasis added later follows it without code of its own. */
+html[data-motion-paused] *,
+html[data-motion-paused] *::before,
+html[data-motion-paused] *::after {
+  animation-play-state: paused !important;
+}

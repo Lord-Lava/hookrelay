@@ -11,6 +11,24 @@
     "docs-site/samples/python/verify.py",
     "docs-site/samples/go/verify.go",
     "docs-site/samples/java/WebhookVerifier.java",
-    "docs-site/samples/shell/verify.sh"
-  ]
+    "docs-site/samples/shell/verify.sh",
+    "docs/openapi.yaml",
+    "backend/src/main/resources/application.yml"
+  ],
+  "tripwires": [
+    "backend/src/main/java/com/hookrelay/delivery/application/RetryScheduler.java",
+    "backend/src/main/java/com/hookrelay/delivery/application/RetryPolicyProperties.java",
+    "backend/src/main/java/com/hookrelay/delivery/application/DeliveryWorker.java",
+    "backend/src/main/java/com/hookrelay/delivery/application/DeliveryReplayService.java",
+    "backend/src/main/java/com/hookrelay/delivery/application/ReplayAdmissionLimiter.java",
+    "backend/src/main/java/com/hookrelay/delivery/application/ReplayAdmissionProperties.java",
+    "backend/src/main/java/com/hookrelay/delivery/repository/DeliveryStore.java",
+    "backend/src/main/java/com/hookrelay/delivery/transport/TransportResult.java",
+    "backend/src/main/java/com/hookrelay/delivery/domain/DeliveryStatus.java",
+    "backend/src/main/java/com/hookrelay/delivery/domain/DeliveryErrorCodes.java",
+    "backend/src/main/java/com/hookrelay/event/application/EventIngestionService.java",
+    "backend/src/main/java/com/hookrelay/delivery/repository/FanoutStore.java",
+    "backend/src/main/java/com/hookrelay/delivery/transport/SsrfSafeWebhookTransport.java"
+  ],
+  "$comment_tripwires": "Tripwires (MW.3 review M1): backend sources whose rules src/sim/engine.ts ports. Only their SHA-256 at the tag is recorded in contract/manifest.json (no copy); src/sim/ported-sources.json records the hashes the port was reviewed against, and npm run gates fails when the two differ, so a new tag that changes one of them forces a reviewed re-port."
 }

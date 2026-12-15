@@ -61,6 +61,46 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
   `securityTxt.contactApproved` in `src/config/site.ts` is false. The maintainer sets it once the
   reporting route is decided (decisions 168 and 173).
 - **Rebrand.** `npm run rebrand` builds a sentinel-brand copy and fails on any old spelling in it.
+- **Simulation** (MW.3). `src/sim/` is a pure TypeScript delivery engine (no DOM, network or clock;
+  seeded) that runs the policy of `src/sim/policy.generated.json`. `node scripts/gen-sim-policy.ts`
+  generates that file from `contract/` (the retry, transport and replay settings of the released
+  `application.yml`, the state machine and error codes of `docs/openapi.yaml`, and the claims) and
+  fails unless the configuration and the published claims agree; `--check` (in `npm run gates`)
+  fails when the committed file differs. Figure 1's animation is the engine's run of S1,
+  choreographed at build time (`src/sim/choreography.ts`); `npm run gates`
+  (`scripts/check-figure.ts`) fails if the built drawing and the run disagree. `scripts/record-in-container.sh OUT_DIR scripts/record-hero.ts` records the hero.
+  The backend sources the engine ports are tripwires of `contract-ref.json` (hash only), pinned in
+  `src/sim/ported-sources.json`; `tools/sim-parity/generate.sh` (JDK 25 and git) regenerates the
+  parity vectors of `src/sim/parity/` from the backend's own `RetryScheduler` at the tag.
+- **Delivery simulator** (`/playground/`; `Simulator.astro`, `src/scripts/simulator.ts`, the model
+  `src/sim/playground.ts`, `src/sim/narrate.ts` and `src/sim/event-input.ts`): the twelve scenarios
+  run through the same engine, deterministic (each scenario has its seed; an action never changes the
+  run before its moment), offline and without storage. Its words are in `src/content/simulator.ts`.
+  The event editor takes at most 16 KiB and 32 levels of nesting, refuses what the contract refuses
+  and what the engine does not compare as the backend does, and never says the live API would accept
+  an event. The instrument appears only once its script runs; the page's scenario list describes
+  every scenario without it. Its script loads only on `/playground/` (budget 15 KB compressed).
+- **Motion** (MW.3, authorisation section 10). Every moving component follows the page's motion
+  controller (`src/scripts/motion.ts`); pages with motion pass `motion` to `Base`, which shows the
+  page-level "Pause animations" toggle (`<motion-control>`, `aria-pressed`) in the header and the
+  phone menu. Precedence, the same for every component and tested in `e2e/motion.spec.ts`:
+  1. reduced motion (read live): no autoplay, no tweening, static states, discrete steps only;
+  2. the page-level pause: running animations stop and nothing autoplays; a component's own Play
+     is honoured for that component and survives a hidden tab or scrolling; pausing the page again
+     stops it; releasing the pause resumes what it (or a hidden tab or scrolling meanwhile)
+     stopped, and a pause that suppressed a one-time autoplay uses it up;
+  3. a component's own Pause: only its own Play resumes it;
+  4. hidden tab and off screen: automatic pause and resume, never against 1 to 3.
+  CSS animations (decoration only, never needed to reveal content: a paused one stays on its first
+  keyframe) pause, and the shared `--hr-duration-*` tokens are zero, through
+  `html[data-motion-paused]` (`src/styles/base.css`, `src/styles/tokens.css`). The choice lasts
+  as long as the page. `/how-it-works/` shows Figure 1 statically, without its script.
+- **Signature lab** (`/playground/#signature-lab`; `SignatureLab.astro`, `src/scripts/signature-lab.ts`, the
+  pure check `src/scripts/signature-verify.ts`): WebCrypto verification of every published vector of the receiver
+  contract, read from `contract/`; its words are in `src/content/lab.ts` and its preset values are inline code
+  checked by `check-code.ts`. It stores, logs and sends nothing, and its controls appear only once its script runs.
+  Its verdict settles in over the shared duration tokens, which reduced motion and the page-level pause set to
+  zero; its script loads only on `/playground/` (budget 6 KB compressed).
 - **Figures** illustrate documented behaviour, are labelled "Illustrative" and are never product
   screens. The homepage shows a technical figure (Figure 4, a delivery record) where the dashboard
   capture will go in MW.7; dashboard captures are dark-first (decision 105).
