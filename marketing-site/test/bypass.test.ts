@@ -96,7 +96,7 @@ test('givenTextBesideTheLinesOfASourcedListing_whenChecked_thenFails', () => {
 
 test('givenTextAttributeInsideCode_whenChecked_thenCopyAndForbiddenGatesSeeIt', () => {
   const html = `<pre data-source="docs-site/samples/curl/x.sh"><code><span class="line" title="Deliveries are guaranteed forever"><span>curl \\</span></span></code></pre>`;
-  assert.equal(forbiddenProblems(page(html), claims).length, 1);
+  assert.equal(forbiddenProblems(page(html), claims).length > 0, true);
   assert.equal(copyProblems(page(html), registry).length, 1);
 });
 

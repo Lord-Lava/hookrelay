@@ -16,11 +16,18 @@ export interface ClaimEntry {
   text: string;
 }
 
-export function forbiddenProblems(pages: Record<string, string>, claims: readonly ClaimEntry[]): string[] {
+/**
+ * Forbidden wording on the built pages. `allowed` holds the sentences of allowed-phrases.json: a block
+ * that is, as a whole, exactly one of them passes (MW-D02); a registered sentence inside longer text
+ * does not exempt the rest.
+ */
+export function forbiddenProblems(pages: Record<string, string>, claims: readonly ClaimEntry[], allowed: readonly string[] = []): string[] {
   const byId = new Map(claims.map((claim) => [claim.id, claim.text]));
+  const registered = new Set(allowed);
   const problems: string[] = [];
   for (const [page, html] of Object.entries(pages)) {
     for (const block of visibleBlocks(html)) {
+      if (registered.has(block.text)) continue;
       // Only a ClaimText span that shows exactly its claim is exempt (review finding R1).
       const text = withoutVerifiedClaims(block, byId);
       for (const hit of forbiddenIn(text)) problems.push(`${page}: forbidden (${hit.why}) "${hit.match}" in "${block.text}"`);
@@ -37,6 +44,7 @@ export function forbiddenProblems(pages: Record<string, string>, claims: readonl
 if (import.meta.main) {
   const { values } = parseArgs({ options: { dist: { type: 'string', default: 'dist' } } });
   const { claimEntries } = await import('./registry.ts');
+  const { allowedSentences } = await import('./check-ledger.ts');
   const root = path.resolve(values.dist);
-  process.exitCode = report('check-forbidden', [...forbiddenProblems(distPages(root), claimEntries()), ...assetProblems(root)]);
+  process.exitCode = report('check-forbidden', [...forbiddenProblems(distPages(root), claimEntries(), allowedSentences()), ...assetProblems(root)]);
 }
