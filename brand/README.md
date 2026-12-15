@@ -35,7 +35,7 @@ job, so an edited output, or a registry change without its outputs, fails the pu
 |---|---|
 | `docs-site/src/brand.ts` | The documentation site's only brand module (D-DD29). Same exports as before the registry: `brand`, `origins`, `repositoryLinks`, `contacts`, `wireContract`, `applyBrandTokens`, `applyBrand`. The `wireContract` values come from `frozen-identifiers.json`. |
 | `frontend/src/lib/brand.ts` | The dashboard's only brand module: titles, the sidebar and public-shell wordmark, copy, the audit log's system actor and the third-party notices heading. |
-| `backend/src/main/java/com/hookrelay/common/Brand.java` | `PRODUCT_NAME`: the webhook `User-Agent` (`<name>-Webhooks/1`), the email provider client's `User-Agent` and the default email product and sender name. |
+| `backend/src/main/java/com/hookrelay/common/Brand.java` | `PRODUCT_NAME`: the webhook `User-Agent` (`<name>-Webhooks/1`), the email provider client's `User-Agent` and the default email product and sender name. The build refuses a `productName` that is not an RFC 9110 token (a name with a space), since it is the product token of both `User-Agent`s. |
 | `config/keycloak/hookrelay-realm.local.json` | The local realm: the beta template rendered by `render()` of `deploy/keycloak/bin/render-realm.py` with the registry's name, `http://localhost:3001` and `verifyEmail` false. |
 | `brand/generated/tokens.css`, `brand/generated/tokens.json` | The design tokens (below). |
 

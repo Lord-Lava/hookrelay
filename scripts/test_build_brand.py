@@ -160,6 +160,26 @@ class BuildBrandTest(unittest.TestCase):
         self.assertEqual(['http://localhost:3001/auth/callback'], dashboard['redirectUris'])
         self.assertTrue(dashboard['name'].startswith(BRAND['productName'] + ' '))
 
+    def test_givenProductNameWithSpace_whenBackendModuleBuilt_thenRefused(self):
+        # Given: the name is the product token of the webhook and email User-Agents (RFC 9110 section 10.1.5)
+        brand = copy.deepcopy(BRAND)
+        brand['productName'] = 'Acme Relay'
+
+        # When / Then
+        with self.assertRaisesRegex(brand_registry.BrandError, 'RFC 9110 token'):
+            build_brand.brand_java(brand)
+
+    def test_givenHyphenatedProductName_whenBackendModuleBuilt_thenAccepted(self):
+        # Given
+        brand = copy.deepcopy(BRAND)
+        brand['productName'] = 'Acme-Relay'
+
+        # When
+        java = build_brand.brand_java(brand)
+
+        # Then
+        self.assertIn('PRODUCT_NAME = "Acme-Relay";', java)
+
     def test_givenBrandJava_whenGenerated_thenProductNameConstant(self):
         # When
         java = build_brand.outputs(BRAND, FROZEN, TOKENS)['backend/src/main/java/com/hookrelay/common/Brand.java']
