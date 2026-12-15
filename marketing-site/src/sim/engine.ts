@@ -164,7 +164,7 @@ interface Classified {
 }
 
 /** Why event data is refused: what the backend answers otherwise, or compares in a way the engine does not. */
-export type DataRefusalReason = 'not-json' | 'exponent' | 'negative-zero' | 'duplicate-name' | 'nul' | 'number-digits' | 'surrogate-name' | 'surrogate-value';
+export type DataRefusalReason = 'not-json' | 'exponent' | 'negative-zero' | 'duplicate-name' | 'nul' | 'number-digits' | 'surrogate-name' | 'surrogate-value' | 'nesting';
 
 /** Event data the engine does not simulate; `reason` tells the playground which explanation to show. */
 export class EventDataRefusal extends Error {
@@ -192,8 +192,9 @@ export class EventDataRefusal extends Error {
  * unpaired surrogate in a string value, which it accepts but fingerprints as "?" (the fingerprint
  * hashes the UTF-8 bytes, and Java's encoder replaces the surrogate).
  */
-export function canonicalJson(text: string, rules: Policy = defaultPolicy): string {
+export function canonicalJson(text: string, rules: Policy = defaultPolicy, maxDepth = Infinity): string {
   let index = 0;
+  let depth = 0;
   const refuse = (reason: DataRefusalReason, message: string): never => {
     throw new EventDataRefusal(reason, `engine: ${message}`);
   };
@@ -236,12 +237,16 @@ export function canonicalJson(text: string, rules: Policy = defaultPolicy): stri
     const character = text[index];
     if (character === '{' || character === '[') {
       const object = character === '{';
+      // Counted before recursing, so deeply nested input is refused rather than exhausting the stack.
+      depth += 1;
+      if (depth > maxDepth) refuse('nesting', `event data nested more than ${maxDepth} levels deep is not simulated`);
       index += 1;
       const parts: [string, string][] = [];
       const names = new Set<string>();
       space();
       if (text[index] === (object ? '}' : ']')) {
         index += 1;
+        depth -= 1;
         return object ? '{}' : '[]';
       }
       for (;;) {
@@ -265,6 +270,7 @@ export function canonicalJson(text: string, rules: Policy = defaultPolicy): stri
         else fail();
       }
       index += 1;
+      depth -= 1;
       if (!object) return `[${parts.map(([, item]) => item).join(',')}]`;
       parts.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
       return `{${parts.map(([name, member]) => `${JSON.stringify(name)}:${member}`).join(',')}}`;
@@ -514,7 +520,9 @@ export function simulate({ seed, scenario, policy: rules = defaultPolicy }: Simu
   };
 
   const requestReplay = (replay: ReplaySpec) => {
-    if (replay.reason.length < 1 || replay.reason.length > rules.replay.reasonMaxLength) {
+    // ReplayRequest counts code points.
+    const reasonLength = [...replay.reason].length;
+    if (reasonLength < 1 || reasonLength > rules.replay.reasonMaxLength) {
       throw new Error(`engine: a replay reason must have 1 to ${rules.replay.reasonMaxLength} characters`);
     }
     const candidates = deliveries.filter((candidate) => candidate.endpoint.id === replay.endpoint

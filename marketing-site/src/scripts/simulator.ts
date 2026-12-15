@@ -80,6 +80,8 @@ class DeliverySimulator extends HTMLElement {
   private inView = true;
   private timer = 0;
   private wide = true;
+  private frame = 0;
+  private finalDeliveries: State['deliveries'] = [];
   private times: number[] = [];
   private positions: number[] = [];
   private wiring: AbortController | null = null;
@@ -99,7 +101,17 @@ class DeliverySimulator extends HTMLElement {
     on('[data-sim-reset]', 'click', () => this.choose(this.preset));
     on('[data-sim-redraw]', 'click', () => {
       this.seedShift += 1;
+      if (this.rerun(true) === null) return;
+      this.seedShift -= 1;
       this.rerun(true);
+    });
+    // Enter in a one-line field sends its form, as in a text input.
+    on('.sim__forms', 'keydown', (event) => {
+      const target = event.target as HTMLElement;
+      if ((event as KeyboardEvent).key === 'Enter' && !(event as KeyboardEvent).shiftKey && target.matches('textarea[rows="1"]')) {
+        event.preventDefault();
+        target.closest('form')?.requestSubmit();
+      }
     });
     on('[data-action="previous"]', 'click', () => this.stepBy(-1));
     on('[data-action="next"]', 'click', () => this.stepBy(1));
@@ -119,10 +131,9 @@ class DeliverySimulator extends HTMLElement {
 
     const stage = this.querySelector<HTMLElement>('[data-sim-timeline]')!;
     // Redrawn in the next frame, never inside the observer's own delivery (no resize loop).
-    let frame = 0;
     const resize = new ResizeObserver(() => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
+      cancelAnimationFrame(this.frame);
+      this.frame = requestAnimationFrame(() => {
         const wide = stage.getBoundingClientRect().width >= 600;
         if (wide === this.wide) return;
         this.wide = wide;
@@ -145,6 +156,7 @@ class DeliverySimulator extends HTMLElement {
     this.wiring?.abort();
     this.wiring = null;
     for (const cleanup of this.cleanups.splice(0)) cleanup();
+    cancelAnimationFrame(this.frame);
     this.stop('none');
     delete this.dataset.ready;
   }
@@ -172,6 +184,8 @@ class DeliverySimulator extends HTMLElement {
     }
     const select = this.querySelector<HTMLSelectElement>('[data-sim-scenario]');
     if (select !== null) select.value = String(index);
+    // A new scenario preselects its dead-lettered delivery, not the previous scenario's choice.
+    this.querySelector<HTMLSelectElement>('[data-sim-replay-delivery]')?.replaceChildren();
     this.drawAnswers();
     this.rerun(true);
   }
@@ -194,6 +208,10 @@ class DeliverySimulator extends HTMLElement {
     this.stepList.forEach((step, index) => {
       for (let event = step.from; event <= step.to; event += 1) this.stepOfEvent[event] = index;
     });
+    this.finalDeliveries = stateAt(events, events.length - 1).deliveries;
+    // The narration keeps room for the run's longest step, so stepping does not move the page.
+    const longest = Math.max(1, ...this.stepList.map((step) => narrate(events, step, sendsOf({ preset, actions: this.actions }), this.text).length));
+    this.querySelector<HTMLElement>('[data-sim-narration]')?.style.setProperty('--sim-lines', String(longest));
     const found = focusAt === undefined ? -1 : this.stepList.findIndex(focusAt);
     this.current = found >= 0 ? found : toEnd ? this.stepList.length - 1 : Math.min(this.current, this.stepList.length - 1);
     this.drawTimeline();
@@ -209,8 +227,14 @@ class DeliverySimulator extends HTMLElement {
         ...answerPatternIds.map((id) => h('option', { value: id }, this.text.patterns[id])));
       select.value = endpoint.answers;
       select.addEventListener('change', () => {
+        const before = this.answers[endpoint.id];
         this.answers[endpoint.id] = select.value as AnswerPattern;
         this.stop('none');
+        if (this.rerun(true) === null) return;
+        // The engine refused the run (no scenario is known to): back to the answers shown before.
+        if (before === undefined) delete this.answers[endpoint.id];
+        else this.answers[endpoint.id] = before;
+        select.value = before ?? endpoint.answers;
         this.rerun(true);
       });
       return h('label', { class: 'sim__answer' }, h('span', {}, fill(this.text.endpoint, { id: endpoint.id })), select);
@@ -237,8 +261,15 @@ class DeliverySimulator extends HTMLElement {
     const form = event.target as HTMLFormElement;
     const value = (name: string) => (form.elements.namedItem(name) as HTMLTextAreaElement).value;
     const input = { eventType: value('eventType'), idempotencyKey: value('key'), data: value('data') };
-    const verdict = checkEventInput(input);
     const out = this.querySelector<HTMLElement>('[data-sim-send-verdict]')!;
+    let verdict: InputVerdict;
+    try {
+      verdict = checkEventInput(input);
+    } catch {
+      // Nothing the editor takes should reach here; if it does, say so instead of failing.
+      this.verdict(out, this.text.verdicts.notSimulated, true);
+      return;
+    }
     if (verdict.verdict !== 'simulated') {
       this.verdict(out, this.refusal(verdict), true);
       return;
@@ -307,6 +338,7 @@ class DeliverySimulator extends HTMLElement {
       case 'number-digits': return fill(v.numberDigits, { digits: policy.ingest.maxNumberDigits });
       case 'surrogate-name': return v.surrogateName;
       case 'surrogate-value': return v.surrogateValue;
+      case 'nesting': return fill(v.nesting, { depth: illustrative.playgroundMaxNesting });
       case 'exponent': return v.exponent;
       case 'negative-zero': return v.negativeZero;
       case 'duplicate-name': return v.duplicateName;
@@ -320,6 +352,8 @@ class DeliverySimulator extends HTMLElement {
     switch (problem) {
       case 'replay-key': return fill(v.replayKey, { min: key.minLength, max: key.maxLength });
       case 'reason-length': return fill(v.reason, { max: policy.replay.reasonMaxLength });
+      case 'reason-blank': return v.reasonBlank;
+      case 'reason-surrogate': return v.reasonSurrogate;
       case 'reason-control': return v.reasonControl;
       case 'reason-spaces': return v.reasonSpaces;
     }
@@ -376,8 +410,9 @@ class DeliverySimulator extends HTMLElement {
     this.renderToggle();
   }
 
+  /** Whether a paused playback may resume now. Reduced motion does not stop the visitor's own Play (it steps without tweening). */
   private mayRun(): boolean {
-    return !motion().state.reduced && !motion().state.hidden && this.inView && (!motion().state.paused || this.override);
+    return !motion().state.hidden && this.inView && (!motion().state.paused || this.override);
   }
 
   private onMotion(state: MotionState, previous: MotionState): void {
@@ -397,6 +432,7 @@ class DeliverySimulator extends HTMLElement {
 
   private onIntersect(visible: boolean): void {
     this.inView = visible;
+    this.toggleAttribute('data-in-view', visible);
     if (!visible && this.playing) this.stop('auto');
     else if (visible && this.pausedBy === 'auto' && this.mayRun()) this.start();
   }
@@ -447,10 +483,10 @@ class DeliverySimulator extends HTMLElement {
   private renderDeliveries(state: State): void {
     const d = this.text.deliveries;
     const body = this.querySelector('[data-sim-deliveries]')!;
-    if (state.deliveries.length === 0) {
-      body.replaceChildren(h('tr', {}, h('td', { colspan: '6' }, d.none)));
-      return;
-    }
+    // One row for each delivery of the whole run, so the table keeps its height from step to step.
+    const later = this.finalDeliveries.filter((final) => !state.deliveries.some((delivery) => delivery.id === final.id));
+    const pending = later.map((delivery) => h('tr', { 'data-endpoint': delivery.endpoint, 'data-later': '' },
+      h('td', {}, fill(this.text.endpoint, { id: delivery.endpoint })), h('td', { colspan: '5' }, d.notYet)));
     body.replaceChildren(...state.deliveries.map((delivery) => {
       const cycle = delivery.cycles.at(-1)!;
       const kind = delivery.status === 'DELIVERED' ? 'delivered' : delivery.status === 'DEAD_LETTERED' ? 'dead' : delivery.status === 'RETRY_SCHEDULED' ? 'retry' : 'pending';
@@ -464,7 +500,7 @@ class DeliverySimulator extends HTMLElement {
         h('td', {}, String(cycle.cycle)),
         h('td', {}, String(delivery.cycles.reduce((sum, entry) => sum + entry.attempts.length, 0))),
         h('td', {}, h('code', {}, next)));
-    }));
+    }), ...pending);
   }
 
   private renderHistory(state: State): void {
@@ -591,7 +627,10 @@ class DeliverySimulator extends HTMLElement {
           break;
         case 'replay-requested': {
           const y = laneY(event.endpoint) + 15;
-          mark(index, svg('rect', { class: 'replay-mark mark-shape', x: x - 4.5, y: y - 4.5, width: 9, height: 9, rx: 1.5, transform: `rotate(45 ${x.toFixed(1)} ${y})` }));
+          // Filled when the replay was admitted (202 or 200), hollow when it was refused.
+          const answer = this.events.slice(index + 1).find((next) => next.kind === 'replay-answered') as EventOf<'replay-answered'> | undefined;
+          const refused = answer !== undefined && answer.status !== 202 && answer.status !== 200;
+          mark(index, svg('rect', { class: `replay-mark${refused ? ' replay-mark--refused' : ''} mark-shape`, x: x - 4.5, y: y - 4.5, width: 9, height: 9, rx: 1.5, transform: `rotate(45 ${x.toFixed(1)} ${y})` }));
           break;
         }
         case 'replay-answered': {
@@ -605,7 +644,8 @@ class DeliverySimulator extends HTMLElement {
           break;
       }
     });
-    root.append(marks, svg('line', { class: 'cursor', x1: 0, x2: 0, y1: TOP - 4, y2: height - 4 }));
+    // The cursor is drawn under the marks, so it never covers their labels.
+    root.append(svg('line', { class: 'cursor', x1: 0, x2: 0, y1: TOP - 4, y2: height - 4 }), marks);
     stage.replaceChildren(root);
   }
 }

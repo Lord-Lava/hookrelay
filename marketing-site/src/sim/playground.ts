@@ -93,7 +93,11 @@ export const presets: readonly Preset[] = [
       { endpoint: 'B', at: 71, idempotencyKey: 'replay-b-1', reason: 'another reason' },
       // Repeats until the replay quota of the window is used (429 with Retry-After).
       ...Array.from({ length: defaultPolicy.replay.quotaRequests - 3 }, (_, index) => ({ endpoint: 'B', at: 72 + index, idempotencyKey: 'replay-b-1', reason: fixed })),
-      // After the replay window (one cycle horizon later): refused (409).
+      // After the replay window (one cycle horizon later): refused (409), not 404, because the
+      // event still exists: retention is off by default at v0.3.2, and even when it runs it keeps an
+      // event while a replay audit row of it is younger than the audit age (90 days by default),
+      // and B was replayed at 61 s. Replaying a delivery that was never replayed here could make
+      // the true answer 404 once retention runs; keep this request on B.
       { endpoint: 'B', at: defaultPolicy.replay.windowSeconds + defaultPolicy.replay.cycleHorizonSeconds, idempotencyKey: 'replay-b-2', reason: fixed },
     ] },
 ];

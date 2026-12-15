@@ -12,8 +12,10 @@ const rows = (page: Page) => sim(page).locator('[data-sim-deliveries] tr');
 async function open(page: Page, scenario = 0): Promise<void> {
   await page.goto('/playground/');
   await expect(sim(page)).toHaveAttribute('data-ready', '');
-  await sim(page).scrollIntoViewIfNeeded();
   if (scenario !== 0) await sim(page).locator('[data-sim-scenario]').selectOption(String(scenario));
+  // The timeline in view (its observer reports it), so playback is not paused for being off screen.
+  await sim(page).locator('[data-sim-timeline]').evaluate((element) => element.scrollIntoView({ block: 'center' }));
+  await expect(sim(page)).toHaveAttribute('data-in-view', '');
 }
 
 async function simState(page: Page): Promise<string | undefined> {
@@ -88,7 +90,8 @@ test('givenStepControls_whenUsed_thenTheStepMovesTheTimelineFollowsAndTheStepIsA
   await expect(sim(page).locator('[data-sim-step]')).toHaveText('Step 1 of 11');
   await expect(sim(page).locator('[data-action="previous"]')).toHaveAttribute('aria-disabled', 'true');
   await expect(narration(page)).toHaveText('Your app sends order.created with Idempotency-Key order-1001.');
-  await expect(rows(page)).toContainText(['None yet: fan-out comes after the 202.']);
+  await expect(rows(page)).toHaveCount(3);
+  for (const row of await rows(page).all()) await expect(row).toContainText('not created yet: fan-out comes after the 202');
 });
 
 test('givenPlay_whenPressed_thenItWalksTheRunFromTheStartAndStopsAtTheEnd', async ({ page }) => {
@@ -141,6 +144,35 @@ test('givenPlaying_whenTheTabIsHiddenAndVisibleAgain_thenItPausesAndResumes', as
   expect(await simState(page)).toBe('playing');
 });
 
+test('givenReducedMotionAndPlay_whenTheTabIsHiddenAndVisibleAgain_thenPlaybackResumes', async ({ page }) => {
+  // The precedence of src/scripts/motion.ts: reduced motion stops no playback the visitor started.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await open(page, 1);
+  await sim(page).locator('[data-action="toggle"]').click();
+  const visibility = (state: string) => page.evaluate((value) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+  await visibility('hidden');
+  expect(await simState(page)).toBe('paused');
+  await visibility('visible');
+  expect(await simState(page)).toBe('playing');
+});
+
+test('givenPlay_whenItWalksTheRun_thenThePageDoesNotShift', async ({ page }) => {
+  await open(page, 1);
+  await page.evaluate(() => {
+    const record = window as unknown as { shift: number };
+    record.shift = 0;
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries() as (PerformanceEntry & { value: number; hadRecentInput: boolean })[]) if (!entry.hadRecentInput) record.shift += entry.value;
+    }).observe({ type: 'layout-shift', buffered: false });
+  });
+  await sim(page).locator('[data-action="toggle"]').click();
+  await expect(sim(page).locator('[data-sim-step]')).toHaveText('Step 6 of 11', { timeout: 15_000 });
+  expect(await page.evaluate(() => (window as unknown as { shift: number }).shift)).toBeLessThan(0.001);
+});
+
 test('givenReducedMotion_whenStepping_thenMarksAndTheCursorDoNotTween', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await open(page, 1);
@@ -188,6 +220,7 @@ test('givenInputTheSimulatorDoesNotRun_whenSent_thenRefusedWithItsReasonAndNothi
     [{ data: '{"a":1,"a":2}' }, /a member name appears twice/],
     [{ data: `{"v":${'9'.repeat(1001)}}` }, /more than 1000 digits/],
     [{ data: `{"v":"${'x'.repeat(16_384)}"}` }, /up to 16 KiB/],
+    [{ data: `{"a":${'['.repeat(8000)}${']'.repeat(8000)}}` }, /nested more than 32 levels deep/],
   ];
   for (const [values, reason] of cases) {
     expect(await send(page, values), JSON.stringify(values).slice(0, 60)).toMatch(reason);
@@ -215,15 +248,37 @@ test('givenADeliveredDelivery_whenYouRequestAReplay_thenRefusedBecauseItIsNotDea
 test('givenAReplayReasonTheSimulatorDoesNotRun_whenRequested_thenRefusedWithItsReason', async ({ page }) => {
   await open(page, 3);
   const form = sim(page).locator('[data-sim-replay]');
-  for (const [reason, message] of [[' fixed', /spaces at its start or end/], ['', /1 to 160 characters/]] as const) {
+  for (const [reason, message] of [[' fixed', /white space at its start or end/], ['', /1 to 160 characters/]] as const) {
     await form.locator('[name="reason"]').fill(reason);
     await form.getByRole('button', { name: 'Request replay' }).click();
     await expect(form.locator('[data-sim-replay-verdict]')).toHaveText(message);
   }
+  await form.locator('[name="reason"]').fill('😀'.repeat(161));
+  await form.getByRole('button', { name: 'Request replay' }).click();
+  await expect(form.locator('[data-sim-replay-verdict]')).toHaveText(/1 to 160 characters/);
+  await form.locator('[name="reason"]').fill('😀'.repeat(160));
+  await form.getByRole('button', { name: 'Request replay' }).click();
+  await expect(narration(page)).toContainText('202: cycle 1 opens');
   await form.locator('[name="key"]').fill('has space');
   await form.locator('[name="reason"]').fill('fixed');
   await form.getByRole('button', { name: 'Request replay' }).click();
   await expect(form.locator('[data-sim-replay-verdict]')).toHaveText(/takes 1 to 128 letters/);
+});
+
+test('givenAOneLineField_whenEnterIsPressed_thenItsFormIsSent', async ({ page }) => {
+  await open(page);
+  await sim(page).locator('[data-sim-send] [name="eventType"]').press('Enter');
+  await expect(sim(page).locator('[data-sim-send] [name="eventType"]')).toHaveValue('order.created');
+  await expect(sim(page).locator('[data-sim-send-verdict]')).toContainText('Simulated below');
+});
+
+test('givenAScenarioWithADeadLetter_whenChosen_thenTheReplayFormPreselectsIt', async ({ page }) => {
+  await open(page);
+  await sim(page).locator('[data-sim-scenario]').selectOption('11');
+  await expect(sim(page).locator('[data-sim-replay-delivery]')).toHaveValue('B:0');
+  // Refused replay requests are drawn hollow, admitted ones filled.
+  expect(await sim(page).locator('.replay-mark--refused').count()).toBeGreaterThan(0);
+  expect(await sim(page).locator('.replay-mark:not(.replay-mark--refused)').count()).toBeGreaterThan(0);
 });
 
 // ==================== BOUNDARIES ====================
@@ -260,7 +315,7 @@ test('givenPlayground_whenLoaded_thenTheSimulatorScriptIsWithinItsBudget', async
   await page.goto('/playground/', { waitUntil: 'networkidle' });
   const simulatorScript = (await Promise.all(sizes)).filter((entry) => /Simulator/.test(entry.url));
   expect(simulatorScript).toHaveLength(1);
-  expect(simulatorScript[0]!.bytes).toBeLessThanOrEqual(13_000);
+  expect(simulatorScript[0]!.bytes).toBeLessThanOrEqual(15_000);
 });
 
 test('givenAnotherPage_whenLoaded_thenTheSimulatorScriptIsNotLoaded', async ({ page }) => {

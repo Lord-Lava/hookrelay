@@ -142,14 +142,14 @@ export const playgroundPage = {
   title: ui('Playground'),
   heading: positioning('See the outcomes your receiver has to handle.', 'retried-outcomes', 'dead-letter-when', 'replay-new-cycle'),
   lead: site('This page describes the delivery scenarios a receiver meets, with the published retry policy and the receiver contract’s known-answer vectors. Nothing on this page sends a request.'),
-  status: site('The simulator and the signature lab below run only in your browser, on synthetic data.'),
+  status: site('Every scenario is described below. With JavaScript, the simulator under the list runs them in your browser, on synthetic data.'),
   scenariosTitle: ui('Delivery scenarios'),
   // The simulator's twelve scenarios (src/sim/playground.ts), in its order.
   scenarios: [
     { title: ui('Successful delivery'), text: fact('One attempt gets a 2xx response, and the delivery is delivered.', 'only-2xx-delivered') },
     { title: ui('Mixed endpoint outcomes'), text: fact('One event reaches three endpoints: one succeeds at once, one is retried and succeeds, and one fails permanently, is dead-lettered and is replayed with a request.',
       'subscription-fanout', 'retried-outcomes', 'dead-letter-when', 'replay-new-cycle') },
-    { title: ui('A receiver that fails for hours'), text: fact('A receiver that answers 503 is retried on the published schedule until it answers 2xx.', 'retried-outcomes', 'retry-intervals', 'only-2xx-delivered') },
+    { title: ui('A receiver that fails for over an hour'), text: fact('A receiver that answers 503 is retried on the published schedule until it answers 2xx.', 'retried-outcomes', 'retry-intervals', 'only-2xx-delivered') },
     { title: ui('Permanent failure'), text: fact('A 400 or a 301 is not retried: the delivery is dead-lettered at once.', 'only-2xx-delivered', 'dead-letter-when') },
     { title: ui('Automatic retry'), text: fact('A 503 is retried, and the next attempt succeeds. When a 200 is lost on the way, the retry reaches a receiver that already processed its webhook-id.',
       'retried-outcomes', 'duplicate-causes', 'same-webhook-id') },

@@ -249,3 +249,42 @@ test('givenReplayInputs_whenChecked_thenTheReplayRequestRulesApply', () => {
   ];
   for (const [change, problem] of cases) assert.equal(checkReplayInput({ ...ok, ...change }), problem, JSON.stringify(change));
 });
+
+// ==================== C REVIEW REGRESSIONS ====================
+
+test('givenDeeplyNestedData_whenChecked_thenNotSimulatedInsteadOfOverflowingTheStack', () => {
+  // Review finding 1: 8,000 levels inside the 16 KiB bound overflowed the call stack; the API
+  // refuses deep nesting (its JSON reader's limit), so the simulator runs only shallow data.
+  const nested = (depth: number) => `{"a":${'['.repeat(depth)}${']'.repeat(depth)}}`;
+  assert.deepEqual(checkEventInput({ ...valid, data: nested(8000) }), { verdict: 'not-simulated', reason: 'nesting' });
+  assert.deepEqual(checkEventInput({ ...valid, data: nested(illustrative.playgroundMaxNesting) }), { verdict: 'not-simulated', reason: 'nesting' });
+  assert.equal(checkEventInput({ ...valid, data: nested(illustrative.playgroundMaxNesting - 1) }).verdict, 'simulated');
+});
+
+test('givenAReplayReasonOfAstralCharacters_whenChecked_thenCountedInCodePointsAsTheApiCounts', () => {
+  // Review finding 5: ReplayRequest counts code points.
+  const ok = { idempotencyKey: 'replay-a-1', reason: '😀'.repeat(policy.replay.reasonMaxLength) };
+  assert.equal(checkReplayInput(ok), null);
+  assert.equal(checkReplayInput({ ...ok, reason: '😀'.repeat(policy.replay.reasonMaxLength + 1) }), 'reason-length');
+});
+
+test('givenReplayReasonsTheApiTreatsOtherwise_whenChecked_thenRefusedOrNotSimulatedAsTheApiStripsJavaWhiteSpace', () => {
+  // Review findings 8 and 9: a lone surrogate is refused; C1 controls are refused; the API strips
+  // Java white space (not a no-break space) before it checks for control characters.
+  const ok = { idempotencyKey: 'replay-a-1', reason: 'fixed' };
+  assert.equal(checkReplayInput({ ...ok, reason: 'fix\ud800ed' }), 'reason-surrogate');
+  assert.equal(checkReplayInput({ ...ok, reason: 'fix\u0085ed' }), 'reason-control');
+  assert.equal(checkReplayInput({ ...ok, reason: '\tfixed' }), 'reason-spaces');
+  assert.equal(checkReplayInput({ ...ok, reason: ' fixed' }), 'reason-spaces');
+  // A no-break space is no Java white space: the API keeps it, as the engine does.
+  assert.equal(checkReplayInput({ ...ok, reason: '\u00a0fixed' }), null);
+  assert.equal(checkReplayInput({ ...ok, reason: ' \t ' }), 'reason-blank');
+});
+
+test('givenACycleThatEnded_whenInspected_thenNoScheduledRetryIsLeft', () => {
+  // Review finding 9: a delivered or dead-lettered cycle shows no next attempt.
+  for (const id of ['exhausted', 'retry', 'horizon']) {
+    const events = run({ preset: preset(id) });
+    for (const delivery of finalState(events).deliveries) for (const cycle of delivery.cycles) assert.equal(cycle.retry, undefined, id);
+  }
+});

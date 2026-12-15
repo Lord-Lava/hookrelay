@@ -8,7 +8,7 @@ import type { PlaygroundEvent, Step } from './playground.ts';
 /** The copy the narration uses, as strings (Copy.text), in the shape of src/content/simulator.ts. */
 export interface NarrationText {
   steps: Record<'sentWithKey' | 'sentWithoutKey' | 'committed' | 'accepted' | 'acceptedReplayed' | 'conflict' | 'fannedOut' | 'resigned' | 'attemptDelivered'
-    | 'attemptRetried' | 'attemptPermanent' | 'retry' | 'retryRaised' | 'retryClamped' | 'deadPermanent' | 'deadExhausted' | 'deadHorizon' | 'duplicate'
+    | 'attemptRetried' | 'attemptFinalRetryable' | 'attemptPermanent' | 'retry' | 'retryRaised' | 'retryClamped' | 'deadPermanent' | 'deadExhausted' | 'deadHorizon' | 'duplicate'
     | 'possibleDuplicate' | 'replayRequested' | 'replay202' | 'replay200' | 'replayNotDeadLettered' | 'replayReasonConflict' | 'replayOutsideWindow'
     | 'replayQuota' | 'replayUnknown', string>;
   answers: Record<'status' | 'retryAfter' | 'timeout' | 'tooSlow' | 'lost', string>;
@@ -75,7 +75,11 @@ export function narrate(events: readonly SimEvent[], step: Step, sends: readonly
         break;
       case 'attempt-finished': {
         const values = { n: event.attempt, endpoint: event.endpoint, answer: answerText(event, text) };
-        lines.push(fill(event.outcome === 'SUCCEEDED' ? s.attemptDelivered : event.outcome === 'RETRYABLE_FAILURE' ? s.attemptRetried : s.attemptPermanent, values));
+        // A retryable failure is retried only when a retry follows in the same step; the last
+        // attempt of a cycle is followed by its dead letter instead.
+        const retried = events.slice(step.from, step.to + 1).some((next) => next.kind === 'retry-scheduled');
+        lines.push(fill(event.outcome === 'SUCCEEDED' ? s.attemptDelivered : event.outcome === 'PERMANENT_FAILURE' ? s.attemptPermanent
+          : retried ? s.attemptRetried : s.attemptFinalRetryable, values));
         if (event.duplicate) lines.push(s.duplicate);
         else if (event.possibleDuplicate) lines.push(s.possibleDuplicate);
         if (event.attempt > 1) lines.push(s.resigned);

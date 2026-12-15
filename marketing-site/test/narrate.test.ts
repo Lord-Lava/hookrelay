@@ -86,3 +86,12 @@ test('givenIdempotentRepeatsAndConflicts_whenTold_thenTheAnswersAreNamed', () =>
   assert.ok(told('duplicate').flat().some((line) => line.startsWith('202 Accepted with Idempotent-Replayed: true')));
   assert.ok(told('conflict').flat().includes('409: the same Idempotency-Key with different content.'));
 });
+
+test('givenTheLastAttemptOfACycleFailsRetryably_whenTold_thenItIsNotSaidToBeRetried', () => {
+  // Review finding 2: attempt 8 of the exhaustion scenario and attempt 7 of the horizon scenario.
+  for (const [id, n] of [['exhausted', 8], ['horizon', 7]] as const) {
+    const last = told(id).at(-1)!;
+    assert.equal(last[0], `Attempt ${n} to endpoint A: 503, a failure that is normally retried.`, id);
+    assert.ok(!last.some((line) => line.includes('which is retried')), id);
+  }
+});

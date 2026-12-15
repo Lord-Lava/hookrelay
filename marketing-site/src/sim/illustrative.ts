@@ -15,6 +15,8 @@ export const illustrative = {
   answerDurationSeconds: 0.12,
   /** The most UTF-8 bytes of event data the playground's editor takes (far below the API's limit). */
   playgroundMaxDataBytes: 16_384,
+  /** The deepest nesting of event data the playground runs (far below what the API's JSON reader takes). */
+  playgroundMaxNesting: 32,
   /** How long after the inspected moment an action you take in the playground happens. */
   actionDelaySeconds: 1,
   /** How long after a dead letter a scripted "you replay" request comes in the playground's scenarios. */

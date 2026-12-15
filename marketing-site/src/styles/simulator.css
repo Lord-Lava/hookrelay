@@ -150,6 +150,7 @@ delivery-simulator:not([data-ready]) {
 .sim .cursor { stroke: var(--hr-color-accent-line); stroke-width: 1.5; }
 .sim .route-node { fill: var(--hr-color-route); }
 .sim .replay-mark { fill: var(--hr-color-accent-line); }
+.sim .replay-mark--refused { fill: var(--hr-color-surface-sunken); stroke: var(--hr-color-accent-line); stroke-width: 1.8; }
 
 /* The phone composition is drawn narrower, so its type is set larger to read at the same size. */
 .sim .sim__drawing--narrow .lane-label { font-size: 14px; }
@@ -279,6 +280,9 @@ delivery-simulator:not([data-ready]) {
 
 .sim__narration {
   display: grid;
+  align-content: start;
+  /* Room for the run's longest step (set by the script), so stepping does not move the page. */
+  min-block-size: calc(var(--sim-lines, 1) * 2.2lh);
   gap: var(--hr-space-2);
   margin: 0;
   padding: 0;
@@ -403,4 +407,12 @@ delivery-simulator:not([data-ready]) {
   .sim__table td {
     white-space: normal;
   }
+}
+
+.sim__input[rows='1'] {
+  resize: none;
+}
+
+.sim__table tr[data-later] td {
+  color: var(--hr-color-text-tertiary);
 }
