@@ -230,6 +230,86 @@
       ]
     },
     {
+      "name": "element around the second word",
+      "text": "Acme<span className=\"accent\">Widget</span>",
+      "findings": [
+        [
+          1,
+          "Acme<span className=\"accent\">Widget"
+        ]
+      ]
+    },
+    {
+      "name": "component around the second word",
+      "text": "Acme<Accent>Widget</Accent>",
+      "findings": [
+        [
+          1,
+          "Acme<Accent>Widget"
+        ]
+      ]
+    },
+    {
+      "name": "elements around both words",
+      "text": "<span>Acme</span><span>Widget</span>",
+      "findings": [
+        [
+          1,
+          "Acme</span><span>Widget"
+        ]
+      ]
+    },
+    {
+      "name": "HTML comment",
+      "text": "Acme<!-- -->Widget",
+      "findings": [
+        [
+          1,
+          "Acme<!-- -->Widget"
+        ]
+      ]
+    },
+    {
+      "name": "JSX comment",
+      "text": "Acme{/* split */}Widget",
+      "findings": [
+        [
+          1,
+          "Acme{/* split */}Widget"
+        ]
+      ]
+    },
+    {
+      "name": "hyphen character",
+      "text": "Acme\u2010Widget",
+      "findings": [
+        [
+          1,
+          "Acme\u2010Widget"
+        ]
+      ]
+    },
+    {
+      "name": "non-breaking hyphen",
+      "text": "Acme\u2011Widget",
+      "findings": [
+        [
+          1,
+          "Acme\u2011Widget"
+        ]
+      ]
+    },
+    {
+      "name": "en dash",
+      "text": "Acme\u2013Widget",
+      "findings": [
+        [
+          1,
+          "Acme\u2013Widget"
+        ]
+      ]
+    },
+    {
       "name": "inside a camelCase identifier",
       "text": "useAcmeWidget",
       "findings": [
@@ -301,6 +381,16 @@
     {
       "name": "unrelated",
       "text": "webhook relay",
+      "findings": []
+    },
+    {
+      "name": "text between two comments",
+      "text": "Acme<!-- a -->text<!-- -->Widget",
+      "findings": []
+    },
+    {
+      "name": "word between two elements",
+      "text": "<b>Acme</b> and <b>Widget</b>",
       "findings": []
     }
   ]

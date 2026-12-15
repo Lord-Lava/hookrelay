@@ -56,8 +56,10 @@ export const ALLOWLIST: Readonly<Record<string, string>> = {
 };
 
 const SKIPPED_DIRECTORIES = new Set(['node_modules', 'dist', 'build', '.astro', 'test-results', 'playwright-report']);
-// Between two words of a name: separators, <wbr>, empty inline elements and named entities.
-const JOINER = String.raw`(?:[-_.*\s\u00a0\u00ad\u200b-\u200d\u2060]|<wbr\s*/?>|<[a-z][a-z0-9]*\b[^<>]*>\s*</[a-z][a-z0-9]*\s*>|&[A-Za-z][A-Za-z0-9]*;)*`;
+// Between two words of a name: separators (with the Unicode hyphens and dashes U+2010 to U+2015),
+// opening and closing tags, HTML and JSX comments, and named entities. A comment ends at its first
+// terminator, so text between two comments never joins.
+const JOINER = String.raw`(?:[-_.*\s\u00a0\u00ad\u200b-\u200d\u2010-\u2015\u2060]|</?[a-z][a-z0-9.]*\b[^<>]*>|<!--(?:(?!-->)[\s\S])*-->|\{\s*/\*(?:(?!\*/)[\s\S])*\*/\s*\}|&[A-Za-z][A-Za-z0-9]*;)*`;
 
 function escape(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
