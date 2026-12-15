@@ -13,14 +13,17 @@ lists the variables it needs; `--plan` prints the sections); the record is
 [staging-deployment-report-2026-12-13.md](staging-deployment-report-2026-12-13.md). The runner's own
 section 13 assertions did not run that day (a command in the check script read the rest of the script
 from standard input; see the report's correction), while `deploy.sh`'s deployment smoke of section 13
-did: section 13 is pending a re-check with `scripts/deploy-staging.sh --recheck 13`. Section 22 is not
+did. On 2026-12-14 the upgrade to v0.3.2 ran section 13's assertions (ALL PASS at 21:28:34 UTC) and
+`scripts/deploy-staging.sh --recheck 13` passed them again at 21:29:23 UTC
+([GAME_DAY_2026-12-14.md](../verification/GAME_DAY_2026-12-14.md), section 1). Section 22 is not
 part of the runner. The game day (GD-1 to GD-7) is recorded separately in
 `docs/verification/GAME_DAY_<date>.md`. The Azure resources, DNS, the backup storage and the staging
 secret store were provisioned and verified by the maintainer on 2026-12-11 (section 1.1). The first
 release candidate was v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC); its game day of
-2026-12-13 did not qualify. The re-run's candidate is **v0.3.2** (the merge of pull request #120,
-`071beb8c`), with **v0.3.1** (`63afdb1b`) as N-1, the rollback release: the deployed host moves to it
-with `scripts/deploy-staging.sh --upgrade` and then `--recheck 13`
+2026-12-13 did not qualify. Game day 2's candidate was **v0.3.2** (the merge of pull request #120,
+`071beb8c`), with **v0.3.1** (`63afdb1b`) as N-1, the rollback release; game day 2 failed on 2026-12-14 and 15
+([GAME_DAY_2026-12-14.md](../verification/GAME_DAY_2026-12-14.md)). A deployed host moves to a new
+candidate with `scripts/deploy-staging.sh --upgrade` and then `--recheck 13`
 ([Upgrading a deployed host](#upgrading-a-deployed-host)); the runner deploys only the releases of
 its [pinned table](#the-release-table). R9.1 has passed (Gate B), and the monitoring stack (pull
 request #95) and the scripted real restore (pull request #97) are merged. Every command below was
@@ -92,14 +95,14 @@ check of this table was re-run for this document.
 | Item | State | Owner | Section |
 |---|---|---|---|
 | Backup of the staging identities | **Maintainer-approved deviation (2026-12-13):** the three identities (the staging host and logical-dump age identities and the staging SSH key) were verified and copied to a protected local laptop backup, and the maintainer accepted the residual risk | maintainer | handoff |
-| R9.1 gate PASS and a published release candidate | Gate B PASS, merged (pull request #92); the first candidate was **v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC)**. The game-day re-run's candidate is **v0.3.2** (`071beb8c`, released 2026-12-14 with its four digest assets after a green tag-push release run), N-1 **v0.3.1** (`63afdb1b`, released 2026-12-13); **pending:** the maintainer's confirmation of the [release table](#the-release-table)'s v0.3.2 entry against the pushed tag | maintainer | 3 |
-| Application deployment on `hr-staging` | **deployed 2026-12-13** (v0.3.0; `deploy.sh`'s deployment smoke passed). The runner's own section 13 assertions did not run ([report, correction](staging-deployment-report-2026-12-13.md#correction-2026-12-14)). **Pending:** the upgrade to v0.3.2 (`scripts/deploy-staging.sh --upgrade`, which ends with section 13's assertions for v0.3.2), then `scripts/deploy-staging.sh --recheck 13` ([Upgrading a deployed host](#upgrading-a-deployed-host)) | operator | 6, 7, 11, 13 |
+| R9.1 gate PASS and a published release candidate | Gate B PASS, merged (pull request #92); the first candidate was **v0.3.0, tagged on `262fa2f6` and released on 2026-12-12 (UTC)**. Game day 2's candidate was **v0.3.2** (`071beb8c`, released 2026-12-14 with its four digest assets after a green tag-push release run), N-1 **v0.3.1** (`63afdb1b`, released 2026-12-13); its record ([GAME_DAY_2026-12-14.md](../verification/GAME_DAY_2026-12-14.md)) does not show the maintainer's confirmation of the release table's v0.3.2 entry against the pushed tag; the next candidate is still to be chosen | maintainer | 3 |
+| Application deployment on `hr-staging` | **deployed 2026-12-13** (v0.3.0; `deploy.sh`'s deployment smoke passed). The runner's own section 13 assertions did not run ([report, correction](staging-deployment-report-2026-12-13.md#correction-2026-12-14)). **Upgraded to v0.3.2 on 2026-12-14** with `scripts/deploy-staging.sh --upgrade` (section 13 ALL PASS at 21:28:34 UTC), then `scripts/deploy-staging.sh --recheck 13` ALL PASS at 21:29:23 UTC ([GAME_DAY_2026-12-14.md](../verification/GAME_DAY_2026-12-14.md), section 1; [Upgrading a deployed host](#upgrading-a-deployed-host)) | operator | 6, 7, 11, 13 |
 | Publicly trusted certificates (four names) | issued and verified 2026-12-13 | operator | 12, 14 |
 | Keycloak realm configuration, test accounts | configured 2026-12-13; `gd-owner` and `gd-member` created with verified synthetic aliases, temporary administrator removed (delegated: done by the assistant on the maintainer's behalf) | operator | 15 |
 | Host egress policy on `hr-staging` | installed and verified 2026-12-13 | operator | 8, 16 |
 | Live backup access (stanza, first full backup, WAL archiving, logical dump upload) | verified 2026-12-13, including the off-host check of the logical dumps | operator | 17, 18 |
 | Restore drill on the staging host | PASS 2026-12-13 (isolated `--latest` drill); its read-and-list drill credential was created for it and revoked afterwards | operator, with the maintainer for Azure access | 19 |
-| Staging receiver deployment and its R8.3 acceptance check (criterion 13) | receiver deployed and the acceptance delivery verified 2026-12-13 (section 20, delegated); criterion 13 also needs section 13's empty `JAVA_TOOL_OPTIONS`, which is pending the re-check | operator | 12, 20 |
+| Staging receiver deployment and its R8.3 acceptance check (criterion 13) | receiver deployed and the acceptance delivery verified 2026-12-13 (section 20, delegated); criterion 13 also needs section 13's empty `JAVA_TOOL_OPTIONS`, which the v0.3.2 upgrade's section 13 assertions and the recheck passed on 2026-12-14 ([GAME_DAY_2026-12-14.md](../verification/GAME_DAY_2026-12-14.md), section 1) | operator | 12, 20 |
 | Monitoring stack (Prometheus, Alertmanager, Grafana) | decided 2026-12-12 (P1); merged on 2026-12-12 (pull request #95, ADR-040), so v0.3.0 includes it. Always-on services of `deploy/compose.prod.yml` on network `obs`: Prometheus `172.33.0.10` (also `edge` `.50` and `data` `.50` for its scrapes), Alertmanager `172.33.0.20`, Grafana `172.33.0.30`; no published port. Staging selects `HOOKRELAY_ALERT_RECEIVER=private` (`deploy/compose.alert-private.yml`: receivers `page` and `ticket` without integrations, no SMTP network); the SSH tunnel to `obs` is not yet exercised on a host | implementation step (merge) | [game day, section 2](staging-game-day.md#2-pre-registered-decisions), sections 2, 11, 13 |
 | Staging SOPS entry of the monitoring stack: `grafana-admin-password` (32 or more letters or digits, different from every other password; required on every host) | **in the staging store** (2026-12-13; the commit is in the private record). `alertmanager-smtp-password` and `alertmanager-heartbeat-url` exist only in email mode (beta, production) and are **not** in the staging store. The store is copied to the host only after the v0.3.0 checkout (section 10) | maintainer | 10, 11 |
 | Scripted real restore (`scripts/backup/restore-host.sh`, `restore-point.sh`) | decided 2026-12-12 (P9); merged on 2026-12-12 (pull request #97, R8.5/R8.6) and called by [restore-from-backup.md](../runbooks/restore-from-backup.md). It needs `HOOKRELAY_PG_VOLUME` and `HOOKRELAY_HOST_NAME` (section 11), the volume created before the first deployment (section 11) and the loaded firewall of the checkout (sections 7, 8); not yet run on a host | operator | [game day, GD-4](staging-game-day.md#gd-4-restore-under-load-destructive--runbook-restore-from-backup-g-a1) |
@@ -206,8 +209,8 @@ full commit its annotated tag points to:
 | Release | Commit | Note |
 |---|---|---|
 | v0.3.0 | `262fa2f66f80b7d87f049a013078b8dd7308f18c` | the first candidate (2026-12-13 deployment); now only an upgrade origin and N-1 of v0.3.1, since no entry precedes it |
-| v0.3.1 | `63afdb1ba963ad67515fa973b972dc39a9316501` | N-1 of the re-run |
-| v0.3.2 | `071beb8c7df6e7165181af8d6c3092c452a06655` | the re-run's candidate: the merge commit of pull request #120 on `main` |
+| v0.3.1 | `63afdb1ba963ad67515fa973b972dc39a9316501` | N-1 of game day 2 |
+| v0.3.2 | `071beb8c7df6e7165181af8d6c3092c452a06655` | game day 2's candidate (2026-12-14): the merge commit of pull request #120 on `main` |
 
 It refuses an `RC` or `N1` outside the table, an `N1` other than the entry right before `RC`, and a
 tag that GitHub resolves to another commit than its entry (the tag-move protection: sections 3 and
@@ -217,8 +220,8 @@ tag's own push at that commit, and its release must be published). It reads the 
 checkout of `main` that contains the table: the tree of a release tag carries the runner of its own
 time (v0.3.2's still pins only v0.3.0).
 
-**Before running, the maintainer confirms the v0.3.2 entry against the pushed tag**, which was not
-yet pushed when the entry was written:
+**Before a run, the maintainer confirms the candidate's entry against the pushed tag** (v0.3.2's
+entry was written before its tag was pushed; game day 2's record does not show this confirmation):
 
 ```bash
 git fetch --tags origin && git rev-parse 'v0.3.2^{commit}'

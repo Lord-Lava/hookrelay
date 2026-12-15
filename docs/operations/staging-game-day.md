@@ -10,24 +10,33 @@ R9.1 hand to staging (S-A1 to S-A5 on the Compose stack and G-A1 to G-A4,
 and how the evidence file `docs/verification/GAME_DAY_<date>.md` is written from the
 [template](../verification/game-day-template.md).
 
-**Status (2026-12-14): re-run pending.** The first game day ran on 2026-12-13 with v0.3.0 and did not
-qualify ([GAME_DAY_2026-12-13.md](../verification/GAME_DAY_2026-12-13.md)). The re-run's candidate is
+**Status (2026-12-15): game day 2 failed; a further run is pending.** Game day 2 ran on 2026-12-14
+and 15 with v0.3.2 and failed: criteria 1, 3 and 5 failed, criterion 7 was not measured, and
+criteria 9 and 13 were not met ([GAME_DAY_2026-12-14.md](../verification/GAME_DAY_2026-12-14.md)).
+The run was operated by a delegated assistant, so P4 is not met. The next run's candidate is still
+to be chosen.
+The first game day ran on 2026-12-13 with v0.3.0 and did not
+qualify ([GAME_DAY_2026-12-13.md](../verification/GAME_DAY_2026-12-13.md)). Game day 2's candidate was
 **v0.3.2** (`071beb8c`, the merge of pull request #120, with the fixes of R9.2-D5, D7, D8 and D9), and
-its N-1, the rollback release of GD-6, is **v0.3.1** (`63afdb1b`). Preconditions of the re-run, each
-recorded in the evidence file before slot 1:
+its N-1, the rollback release of GD-6, was **v0.3.1** (`63afdb1b`). Its preconditions, each to be
+recorded in its evidence file before slot 1, are listed below. Game day 2's record shows 2, 3 and 4
+met (the release published at 17:53 UTC, its four digest assets and signatures verified by the
+runner's section 6; section 13 ALL PASS at 21:28:34 UTC and the recheck at
+21:29:23 UTC; the stop-path rehearsal at 21:30:53 to 21:31:05 UTC); it does not show the maintainer's
+confirmation of precondition 1, and the maintainer did not operate the run:
 
-1. The maintainer confirmed the runner's release table against the pushed tag
+1. The maintainer confirms the runner's release table against the pushed tag
    ([staging-deployment.md, The release table](staging-deployment.md#the-release-table)):
    `git rev-parse 'v0.3.2^{commit}'` prints the table's v0.3.2 entry.
 2. v0.3.2's GitHub release is published with its four digest assets, and the release run of its tag
    push succeeded (staging-deployment.md, section 3; both seen on 2026-12-14, published 17:53 UTC).
 3. The staging host, deployed with v0.3.0, is upgraded with `scripts/deploy-staging.sh --upgrade`,
    and `scripts/deploy-staging.sh --recheck 13` then prints `SECTION 13: ALL PASS`
-   ([Upgrading a deployed host](staging-deployment.md#upgrading-a-deployed-host)). Until that passes,
-   section 13 is not verified on staging (its 2026-12-13 checkpoint was written without its
+   ([Upgrading a deployed host](staging-deployment.md#upgrading-a-deployed-host)). Until that passed,
+   section 13 was not verified on staging (its 2026-12-13 checkpoint was written without its
    assertions).
 4. The offline rehearsal of the stop path (GD-1, before slot 3) passes on the receiver with v0.3.2's
-   checkout. It stays required: GD-1 does not start without it.
+   checkout. It stays required for every run: GD-1 does not start without it.
 
 The environment was provisioned and verified on 2026-12-11
 ([staging-deployment.md, section 1](staging-deployment.md#1-readiness-record)). The maintainer's
@@ -1592,7 +1601,7 @@ following deploy-rollback-rollforward.md's "Rollback and roll-forward procedure"
 changes the backend image only: the checkout stays the candidate's, and with it `compose.prod.yml`'s
 external PostgreSQL volume, the one `HOOKRELAY_PG_VOLUME` names (GD-4's restored volume).
 `n1-image-digest.txt` is N-1's backend image as the runner installed it (section 7 of
-staging-deployment.md; v0.3.1's for the v0.3.2 re-run), so `N1` above must be the runner's `N1`.
+staging-deployment.md; v0.3.1's for game day 2), so `N1` above must be the runner's `N1`.
 Checking out `N1` itself is never done on the game day: it would change the firewall policy, the
 Compose files and the scripts the rest of the day runs from. For an N-1 before v0.3.0 it would also
 lose the data: its Compose file manages the volume `hookrelay-prod_postgres_data` itself

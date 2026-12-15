@@ -731,7 +731,7 @@ Spring-context tests could not load the application context. The `ConnectionFact
 
 (e) Decision: KEEP Netty. The exclusion rule (exclude only if no default path loads Netty) is not met.
 The exclusion, lockfile and metadata changes were reverted (the experiment patch and the failing
-test report are under `/tmp/hr-impl/R8.7/netty-experiment/`, not committed), and no `NettyAbsenceTest`
+test report were kept on the workstation and are not committed), and no `NettyAbsenceTest`
 exists. Tracking obligation: the eleven jars stay in the SBOM and in every scan; `scripts/check-dependency-records.py`
 requires this section. Revisit when `amqp-client` no longer touches Netty classes in its constructor
 or Netty becomes optional upstream; re-run the experiment in the amqp-client upgrade step.
