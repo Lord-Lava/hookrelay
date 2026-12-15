@@ -352,6 +352,72 @@ Statuses of the private management listener and of webhook receivers are not API
 are asserted directly; receiver statuses are proven for `webhooks.eventDelivered` by the transport
 tests named in `OpenApiContractTest`.
 
+## Retry parity fixtures (marketing simulation)
+
+The marketing site's simulation engine (`marketing-site/src/sim/`) ports the retry rules of a
+released backend and replays parity vectors through its TypeScript tests. The canonical vectors
+live in the backend test resources, `src/test/resources/com/hookrelay/delivery/application/`
+(maintainer decision 163):
+
+- `retry-scheduler-vectors.json`: `RetryScheduler.nextAttemptAt` over a grid of three policies,
+  attempts 1 to the schedule's length plus two, Retry-After hints (none, negative, zero, inside and
+  beyond the bound), fractional and boundary failure instants and two cycle deadlines, with the
+  jitter draw forced to its lowest and its highest value; it also records the policies (attempt
+  cap included) and the SHA-256 of `RetryScheduler.java` and `RetryPolicyProperties.java`. The
+  format is the site's own; its `ref` is always `main`, because this copy describes the tree it is
+  committed in (the site's copy names its pinned tag).
+- `retry-classification-vectors.json`: the error code and outcome of every HTTP status from 100 to
+  599 (`TransportResult`) and of the three transport failures the engine simulates
+  (`TransportException`). The site does not consume it yet; its `classify` tests are written by
+  hand. The `Retried` column of the error codes, which the engine reads from `docs/openapi.yaml`,
+  is pinned by `DeliveryErrorCodeContractTest`.
+
+`RetrySchedulerParityTest` (a pure unit test, shard N) regenerates both files in memory with
+`RetrySchedulerParityVectors` from the real classes and fails on any byte of difference, replays
+every vector through the real `RetryScheduler` under the policies the fixture records
+(independently of the generator's grid and rendering), checks that a seeded `Random` lands between
+each vector's low and high draw, that the grid still has its 2,470 vectors and covers every parity
+case (both boundaries of the deadline clamp, a zero and a positive margin, every kind of
+Retry-After, the last retry of the budget and attempts past the schedule) and that the recorded
+source hashes are those of the files in the tree. A change to the retry rules, or to either source
+file (a comment included), therefore fails the build until the fixtures are regenerated in the
+same reviewed pull request. Nothing couples the site to the backend at run or build time.
+
+Regenerate, from `backend/` with JDK 25, after reviewing the rule change:
+
+```bash
+./gradlew testClasses
+java -cp build/classes/java/main:build/classes/java/test \
+    com.hookrelay.delivery.application.RetrySchedulerParityVectors
+```
+
+Review the diff of both files: each changed vector is a behaviour change the site will have to
+port. Never edit the files by hand, and never change production retry behaviour to make them pass.
+A change to the grid (`RetrySchedulerParityVectors`) must be mirrored in the site's generator
+(`marketing-site/tools/sim-parity/RetrySchedulerVectors.java`).
+
+The site keeps its own copy (`marketing-site/src/sim/parity/retry-scheduler-vectors.json`, made by
+`marketing-site/tools/sim-parity/generate.sh` from the sources at its contract pin), its TypeScript
+parity tests and its source-hash tripwires; its copy describes the pinned release, not `main`. When
+the site's contract pin (`marketing-site/contract-ref.json`) moves to a new tag:
+
+1. After updating `ref` in `contract-ref.json` and syncing the contract snapshot, regenerate the
+   site's copy with its own `generate.sh` (it reads the tag from `contract-ref.json`).
+2. Compare it with the canonical copy at that tag, from the repository root; everything but
+   `$comment` and `ref` must be equal:
+
+   ```bash
+   git show <tag>:backend/src/test/resources/com/hookrelay/delivery/application/retry-scheduler-vectors.json |
+     python3 -c 'import json,sys; a=json.load(sys.stdin); b=json.load(open(sys.argv[1])); [d.pop(k) for d in (a,b) for k in ("$comment","ref")]; sys.exit(a != b)' \
+       marketing-site/src/sim/parity/retry-scheduler-vectors.json
+   ```
+
+   A difference means the two generators' grids diverged: fix the site's generator, not the
+   canonical fixture.
+3. If vectors changed since the old pin, re-port `nextAttemptAt` in
+   `marketing-site/src/sim/engine.ts` and update `marketing-site/src/sim/ported-sources.json` in
+   the same reviewed change (the site's tripwire gate requires it).
+
 ## Execution-layer suite (`delivery.execution`)
 
 Remediation step R3.5 adds scenarios that run one or two complete delivery engines against one
