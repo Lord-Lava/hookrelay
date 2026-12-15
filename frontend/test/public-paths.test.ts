@@ -21,6 +21,7 @@ describe('allowlist', () => {
     ['/auth/callback', true],
     ['/auth/logout', true],
     ['/auth/session-ended', true],
+    ['/auth/sign-in-unavailable', true],
     ['/invitations/accept', true],
     ['/invitations/stash', true],
     ['/healthz', true],

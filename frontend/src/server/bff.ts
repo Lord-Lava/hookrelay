@@ -8,7 +8,7 @@ import { createLogger, stdoutWriter } from '#server/log.ts';
 import type { LineWriter, Logger } from '#server/log.ts';
 import { InvitationStash } from '#server/invitations/stash.ts';
 import { createOidcClient } from '#server/oidc/client.ts';
-import type { OidcClient } from '#server/oidc/client.ts';
+import type { OidcClient, OidcClientOptions } from '#server/oidc/client.ts';
 import { LoginTransactions } from '#server/oidc/transactions.ts';
 import { TokenBucketLimiter } from '#server/security/rate-limit.ts';
 import { SessionStore, systemClock, systemRandom } from '#server/session/store.ts';
@@ -44,6 +44,8 @@ export interface BffDependencies {
   /** Used for the console requests; the global `fetch` by default. */
   readonly fetch?: typeof fetch;
   readonly write?: LineWriter;
+  /** The OIDC client's request deadlines; its defaults otherwise (tests shorten them). */
+  readonly oidcTimeouts?: OidcClientOptions;
 }
 
 export function createBff(config: DashboardConfig, dependencies: BffDependencies = {}): Bff {
@@ -57,7 +59,7 @@ export function createBff(config: DashboardConfig, dependencies: BffDependencies
     idleSeconds: config.sessionIdleSeconds,
     absoluteSeconds: config.sessionAbsoluteSeconds,
   });
-  const oidc = createOidcClient(config);
+  const oidc = createOidcClient(config, dependencies.oidcTimeouts);
   const counters = { refreshFailures: 0 };
   return {
     config,

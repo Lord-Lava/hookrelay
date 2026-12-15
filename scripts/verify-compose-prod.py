@@ -794,10 +794,72 @@ def with_repository_path(env_text, path):
                   flags=re.MULTILINE)
 
 
+# Keycloak's health check (game day 2026-12-14, S-A2, R9.2-GD2-IDENTITY-READINESS): /health/ready
+# holds Keycloak's database check, which hangs past the check's timeout and then answers 503 while the
+# database is unreachable. With 20 retries the container stayed healthy for the whole five-minute loss
+# of its database; the container must turn unhealthy within a minute of failing checks. Start-up is
+# covered by the start period instead, and the two together must outlast deploy.sh's
+# `up --wait --wait-timeout 300`, which fails as soon as a container is unhealthy.
+KEYCLOAK_READINESS_LOSS_SECONDS = 60
+DEPLOY_WAIT_SECONDS = 300
+# The database check of /health/ready needs both build options (https://www.keycloak.org/observability/health,
+# "Available Checks": Database requires metrics).
+KEYCLOAK_HEALTH_BUILD_OPTIONS = ('KC_HEALTH_ENABLED=true', 'KC_METRICS_ENABLED=true')
+DURATION_PART = re.compile(r'(\d+(?:\.\d+)?)(h|ms|m|s|us|µs|ns)')
+DURATION_UNITS = {'h': 3600.0, 'm': 60.0, 's': 1.0, 'ms': 1e-3, 'us': 1e-6, 'µs': 1e-6, 'ns': 1e-9}
+
+
+def duration_seconds(value):
+    """Seconds of a Compose duration as `docker compose config` writes it ('15s', '2m0s', '1m30.5s'),
+    or None when it is absent or not a duration."""
+    text = str(value or '')
+    parts = DURATION_PART.findall(text)
+    if not text or ''.join(number + unit for number, unit in parts) != text:
+        return None
+    return sum(float(number) * DURATION_UNITS[unit] for number, unit in parts)
+
+
+def check_keycloak_healthcheck(healthcheck):
+    """Keycloak's health check turns the container unhealthy within KEYCLOAK_READINESS_LOSS_SECONDS
+    of failing checks and lets a start outlast deploy.sh's wait; problems as strings."""
+    if healthcheck.get('disable'):
+        return ['keycloak health check is disabled']
+    interval, timeout = duration_seconds(healthcheck.get('interval')), duration_seconds(healthcheck.get('timeout'))
+    start_period = duration_seconds(healthcheck.get('start_period'))
+    retries = healthcheck.get('retries')
+    if (interval is None or timeout is None or start_period is None or isinstance(retries, bool)
+            or not isinstance(retries, int) or retries < 1):
+        return [f'keycloak health check sets no explicit interval, timeout, retries and start_period: {healthcheck}']
+    problems = []
+    # Docker starts the next check an interval after the previous one ended: while the check hangs to
+    # its timeout, `retries` failures take at most retries * (interval + timeout) from the loss; checks
+    # that fail at once after the start period reach unhealthy (retries - 1) intervals after it ends.
+    slowest = retries * (interval + timeout)
+    earliest = start_period + (retries - 1) * interval
+    if slowest > KEYCLOAK_READINESS_LOSS_SECONDS:
+        problems.append(f'keycloak turns unhealthy only after {retries} failed checks, up to {slowest:g} s: a lost '
+                        f'database must show within {KEYCLOAK_READINESS_LOSS_SECONDS} s (game day S-A2)')
+    if earliest < DEPLOY_WAIT_SECONDS:
+        problems.append(f'keycloak can turn unhealthy {earliest:g} s after its start, before deploy.sh\'s '
+                        f'{DEPLOY_WAIT_SECONDS} s wait ends: raise start_period')
+    return problems
+
+
+def check_keycloak_build(dockerfile):
+    """deploy/keycloak/Dockerfile builds with the health and metrics options (outside comments),
+    without which /health/ready has no database check."""
+    instructions = '\n'.join(line for line in dockerfile.splitlines() if not line.lstrip().startswith('#'))
+    words = set(instructions.split())
+    return [Violation('keycloak-service', f'deploy/keycloak/Dockerfile does not build with {option}: /health/ready '
+                      'would not check the database')
+            for option in KEYCLOAK_HEALTH_BUILD_OPTIONS if option not in words]
+
+
 def check_keycloak(config):
     """The keycloak service of step A.1 (G.1): optimized start with the file secret, the three
     tmpfs mounts of a read-only root, the hostname and proxy settings, the read-only realm import, the
-    management-port health check, PostgreSQL as its only dependency, and nothing depending on it."""
+    management-port health check (unhealthy within a minute of failing checks, a start period beyond
+    deploy.sh's wait), PostgreSQL as its only dependency, and nothing depending on it."""
     services = config.get('services', {})
     keycloak = services.get('keycloak')
     if keycloak is None:
@@ -851,6 +913,9 @@ def check_keycloak(config):
     probe = ' '.join(((keycloak.get('healthcheck') or {}).get('test')) or [])
     if '/dev/tcp/127.0.0.1/9000' not in probe or '/health/ready' not in probe:
         problem('keycloak has no health check of /health/ready on 127.0.0.1:9000')
+    elif keycloak.get('healthcheck'):
+        for detail in check_keycloak_healthcheck(keycloak['healthcheck']):
+            problem(detail)
     if set(keycloak.get('depends_on') or {}) != {'postgres'}:
         problem(f'keycloak depends on {sorted(keycloak.get("depends_on") or {})}, expected postgres only')
     for name, service in services.items():
@@ -3081,7 +3146,8 @@ def run_static():
     render_module = load_render_alertmanager()
     services = config['services']
     groups = {
-        'compose': check_config(config) + check_host_guards(COMPOSE_FILE.read_text(encoding='utf-8')),
+        'compose': (check_config(config) + check_host_guards(COMPOSE_FILE.read_text(encoding='utf-8'))
+                    + check_keycloak_build(KEYCLOAK_DOCKERFILE.read_text(encoding='utf-8'))),
         'smtp': (check_smtp_overlay(smtp_config)
                  + check_smtp_settings(ENV_EXAMPLE.read_text(encoding='utf-8'),
                                        KEYCLOAK_DOCKERFILE.read_text(encoding='utf-8'),

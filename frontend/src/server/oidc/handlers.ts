@@ -25,7 +25,7 @@ import {
 } from '#server/session/cookies.ts';
 import { hashId, isIssuedId } from '#server/session/store.ts';
 import type { SessionTokens } from '#server/session/store.ts';
-import { sessionTokens } from '#server/session/verify.ts';
+import { REFRESH_RETRY_AFTER_MS, sessionTokens } from '#server/session/verify.ts';
 
 /**
  * The BFF's sign-in, callback, sign-out and session-end route handlers (docs/FRONTEND_PLAN.md
@@ -242,4 +242,30 @@ export function handleSessionEnded(request: Request, bff: Bff): Response {
   const login = new URL('/auth/login', bff.config.dashboardOrigin);
   login.searchParams.set('returnTo', returnTo);
   return finish(bff, handled, 'session_ended', redirect(login.href, headers));
+}
+
+/**
+ * `GET /auth/sign-in-unavailable?returnTo=`: where a render sends the browser when the session's
+ * access token has expired and Keycloak cannot refresh it (game day 2026-12-14, S-A1: these renders
+ * answered 500). 503 with `Retry-After` and a "Try again" link to the validated `returnTo`. It changes
+ * no session and no cookie and only peeks at the store (no `lastSeenAt` update, no refresh): the
+ * session stays, so the next render after Keycloak's return refreshes it without a new sign-in, and
+ * a crafted link only shows this page, which says "still signed in" only to a live session.
+ */
+export function handleSignInUnavailable(request: Request, bff: Bff): Response {
+  const handled = begin(request, bff, '/auth/sign-in-unavailable');
+  const returnTo = validateReturnTo(new URL(request.url).searchParams.get('returnTo'), bff.config.dashboardOrigin);
+  const cookieValue = readCookie(request.headers.get('cookie'), SESSION_COOKIE);
+  const signedIn = isIssuedId(cookieValue) && bff.sessions.peek(hashId(cookieValue)) !== null;
+  const page: HtmlPage = {
+    title: 'Sign-in is temporarily unavailable',
+    paragraphs: [
+      'The dashboard needs the sign-in service to continue, and the sign-in service cannot be reached right now.',
+      signedIn ? 'You are still signed in. Try again in a few seconds.' : 'Try again in a few seconds.',
+      `Request ID: ${handled.requestId}`,
+    ],
+    actions: [{ kind: 'link', href: returnTo, label: 'Try again' }],
+  };
+  const headers = new Headers({ 'Retry-After': String(REFRESH_RETRY_AFTER_MS / 1000) });
+  return finish(bff, handled, 'sign_in_unavailable', htmlResponse(page, 503, headers));
 }

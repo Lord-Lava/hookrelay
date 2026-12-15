@@ -18,7 +18,6 @@ export const ERROR_KINDS = [
   'BackendError',
   'ConfigError',
   'OidcGrantError',
-  'RefreshUnavailableError',
   'SessionEndedError',
 ] as const;
 

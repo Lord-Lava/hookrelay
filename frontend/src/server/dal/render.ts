@@ -10,8 +10,8 @@ import { toCurrentUser } from '#server/dal/current-user.ts';
 import type { CurrentUser } from '#server/dal/current-user.ts';
 import { hashId, isIssuedId } from '#server/session/store.ts';
 import type { Session } from '#server/session/store.ts';
-import { loginPath, sessionEndedPath } from '#server/session/verify.ts';
-import type { RequestContext } from '#server/session/verify.ts';
+import { loginPath, sessionEndedPath, signInUnavailablePath } from '#server/session/verify.ts';
+import type { RequestContext, VerifyResult } from '#server/session/verify.ts';
 
 /**
  * The decisions of the session DAL without Next.js (docs/FRONTEND_PLAN.md section 5.3 steps 3 and
@@ -38,18 +38,41 @@ export type Rendered<T> = { readonly kind: 'ok'; readonly value: T } | RenderRed
 /** A console call without the parts that the render supplies (access token and request ID). */
 export type ConsoleCall<T> = Omit<BackendCall<T>, 'accessToken' | 'requestId'>;
 
+/** Where a render goes when the session is not live (`verified.kind` is not `live`). */
+function notLiveLocation(verified: Exclude<VerifyResult, { readonly kind: 'live' }>, returnTo: string): string {
+  switch (verified.kind) {
+    case 'none':
+      return loginPath(returnTo);
+    case 'ended':
+      return sessionEndedPath(returnTo, verified.fresh);
+    case 'unavailable':
+      return signInUnavailablePath(returnTo);
+  }
+}
+
 /**
  * `verifySession`: the live session, its access token refreshed when it expires within 30
- * seconds; without a session cookie, sign-in; with a dead one, `/auth/session-ended`.
+ * seconds; without a session cookie, sign-in; with a dead one, `/auth/session-ended`; with an
+ * expired access token that Keycloak cannot refresh, `/auth/sign-in-unavailable` (the session is
+ * kept, so the page renders again once Keycloak answers; game day S-A1).
  */
 export async function verifyForRender(bff: Bff, request: RenderRequest): Promise<Rendered<Session>> {
   const verified = await bff.verifier.verify(request.sessionCookie, request);
   if (verified.kind === 'live') {
     return { kind: 'ok', value: verified.session };
   }
-  const location =
-    verified.kind === 'none' ? loginPath(request.returnTo) : sessionEndedPath(request.returnTo, verified.fresh);
-  return { kind: 'redirect', location };
+  return { kind: 'redirect', location: notLiveLocation(verified, request.returnTo) };
+}
+
+/**
+ * `peekSession` of a public page: the live session, or null without any redirect, also when Keycloak
+ * cannot refresh an expired access token. The invitation page then shows its sign-in step, whose
+ * script still removes the invitation token from the address bar and stashes it; a redirect would
+ * keep the token in the URL's fragment on the target page (review of the S-A1 fix).
+ */
+export async function peekForRender(bff: Bff, request: RenderRequest): Promise<Session | null> {
+  const verified = await bff.verifier.verify(request.sessionCookie, request);
+  return verified.kind === 'live' ? verified.session : null;
 }
 
 /**

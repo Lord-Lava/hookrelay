@@ -145,7 +145,9 @@ COMPLIANT_CONFIG = {
             'volumes': [{'type': 'bind', 'source': '/etc/hookrelay/runtime/keycloak-import',
                          'target': '/opt/keycloak/data/import', 'read_only': True}],
             'healthcheck': {'test': ['CMD-SHELL', "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready "
-                                                  "HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]},
+                                                  "HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"],
+                            'interval': '15s', 'timeout': '3s', 'retries': 3, 'start_period': '5m0s',
+                            'start_interval': '5s'},
             'deploy': {'resources': {'limits': {'memory': '1073741824', 'pids': 512}}},
             'stop_grace_period': '30s',
             'depends_on': {'postgres': {'condition': 'service_healthy', 'required': True}},
@@ -1871,6 +1873,75 @@ class KeycloakPolicyTest(unittest.TestCase):
 
                 # Then
                 self.assertIn('keycloak-service', rules(violations))
+
+    def test_givenKeycloakSlowToReportALostDatabase_whenChecked_thenViolation(self):
+        # Game day 2026-12-14, S-A2: with 20 retries of 15 s the container stayed healthy for the whole
+        # five-minute loss of its database, while every readiness check failed.
+        mutations = {
+            'the retries before the fix': lambda health: health.update(retries=20, start_period='2m0s'),
+            'a long interval': lambda health: health.update(interval='1m0s'),
+            'a long timeout': lambda health: health.update(timeout='30s'),
+            'no interval': lambda health: health.pop('interval'),
+            'no retries': lambda health: health.pop('retries'),
+            'retries as a boolean': lambda health: health.update(retries=True),
+            'not a duration': lambda health: health.update(timeout='soon'),
+            'disabled': lambda health: health.update(disable=True),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                # Given
+                config = compliant()
+                mutate(config['services']['keycloak']['healthcheck'])
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertIn('keycloak-service', rules(violations))
+
+    def test_givenKeycloakStartPeriodEndingBeforeTheDeployWait_whenChecked_thenViolation(self):
+        # Given: checks that fail at once reach unhealthy two intervals after the start period; with
+        # 250 s that is 280 s, before deploy.sh's `up --wait --wait-timeout 300` gives up
+        config = compliant()
+        config['services']['keycloak']['healthcheck']['start_period'] = '4m10s'
+
+        # When
+        violations = verify.check_config(config)
+
+        # Then
+        self.assertIn(verify.Violation('keycloak-service', "keycloak can turn unhealthy 280 s after its start, before "
+                                       "deploy.sh's 300 s wait ends: raise start_period"), violations)
+
+    def test_givenComposeDurations_whenParsed_thenSeconds(self):
+        # Given / When / Then: the forms `docker compose config` writes, and values that are none
+        for value, seconds in (('15s', 15.0), ('3s', 3.0), ('2m0s', 120.0), ('5m0s', 300.0), ('1m30.5s', 90.5),
+                               ('500ms', 0.5), ('1h0m0s', 3600.0), ('', None), (None, None), ('15', None),
+                               ('15s soon', None), ('soon', None)):
+            with self.subTest(value=value):
+                self.assertEqual(verify.duration_seconds(value), seconds)
+
+    def test_givenKeycloakDockerfileWithoutHealthOrMetrics_whenChecked_thenViolation(self):
+        # The database check of /health/ready needs both build options (Keycloak 26.8 health guide).
+        dockerfile = verify.KEYCLOAK_DOCKERFILE.read_text(encoding='utf-8')
+        for option in verify.KEYCLOAK_HEALTH_BUILD_OPTIONS:
+            for label, text in (('removed', dockerfile.replace(option, option.replace('=true', '=false'))),
+                                ('only in a comment', '\n'.join(
+                                    line if option not in line or line.lstrip().startswith('#') else '# ' + line
+                                    for line in dockerfile.splitlines()))):
+                with self.subTest(option=option, change=label):
+                    # When
+                    violations = verify.check_keycloak_build(text)
+
+                    # Then
+                    self.assertEqual([option], [option for option in verify.KEYCLOAK_HEALTH_BUILD_OPTIONS
+                                                if any(option in violation.detail for violation in violations)])
+
+    def test_givenRepositoryKeycloakDockerfile_whenChecked_thenNoViolation(self):
+        # When
+        violations = verify.check_keycloak_build(verify.KEYCLOAK_DOCKERFILE.read_text(encoding='utf-8'))
+
+        # Then
+        self.assertEqual([], violations)
 
     def test_givenBackendAddressesKeycloakOffTheEdgeAlias_whenChecked_thenViolation(self):
         # PR #48 review, comment 1: the service name keycloak resolves to Keycloak's data address for

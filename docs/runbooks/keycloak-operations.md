@@ -58,6 +58,18 @@ State of the container, the database and the edge (all three should be `running`
 docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml ps keycloak postgres caddy
 ```
 
+Keycloak's `healthy` is its readiness on the management port, database check included
+(`deploy/compose.prod.yml`, amended 2026-12-15 after game day S-A2): three failed checks in a row,
+at most 54 seconds after Keycloak loses its database, make it `unhealthy` (follow [keycloak-outage.md](keycloak-outage.md)), and a
+start or restart has a 300-second start period, checked every 5 seconds, before failures count.
+`docker compose up --wait` (deploy.sh) fails as soon as a container is `unhealthy`: a PostgreSQL
+outage longer than about 30 seconds while Keycloak runs (a slow recreation of `postgres` in a
+deployment included) can make Keycloak `unhealthy` until the database is back and the next check
+passes; wait for `healthy` and run the deployment again (it is idempotent). Measured locally with
+Keycloak 26.8.2 on 2026-12-15: a recreation of `postgres` with 6 seconds without the database left
+Keycloak `healthy`; 60 seconds without it made Keycloak `unhealthy` after 61 seconds and `healthy`
+again 10 seconds later, without a restart.
+
 The image in use and the reference the deployment expects:
 
 ```shell

@@ -5,7 +5,7 @@ import { after, before, beforeEach, describe, test } from 'node:test';
 
 import { isBackendError } from '#server/backend/problems.ts';
 import type { Bff } from '#server/bff.ts';
-import { endForRender, loadCurrentUser, verifyForRender } from '#server/dal/render.ts';
+import { endForRender, loadCurrentUser, peekForRender, verifyForRender } from '#server/dal/render.ts';
 import type { RenderRequest } from '#server/dal/render.ts';
 import type { Environment } from '#server/config.ts';
 import { SESSION_COOKIE } from '#server/session/cookies.ts';
@@ -90,6 +90,56 @@ describe('verifyForRender', () => {
 
     // Then
     assert.deepEqual(verified, { kind: 'redirect', location: `/auth/session-ended?returnTo=${ENCODED_RETURN_TO}` });
+  });
+
+  test('givenKeycloakUnreachableWithExpiredAccessToken_whenVerifiedForRender_thenRedirectToSignInUnavailableAndSessionKept', async () => {
+    // Given: S-A1, Keycloak stopped after the access token expired
+    const { request } = await signedIn();
+    clock.advance(301_000);
+    oidc.behaviour.tokenEndpointDown = true;
+
+    // When
+    const verified = await verifyForRender(bff, request);
+
+    // Then: the page asks to wait and try again instead of the 500 error page
+    assert.deepEqual(verified, { kind: 'redirect', location: `/auth/sign-in-unavailable?returnTo=${ENCODED_RETURN_TO}` });
+    assert.equal(bff.sessions.size, 1);
+  });
+});
+
+describe('peekForRender', () => {
+  test('givenNoSessionCookie_whenPeekedForRender_thenNoSession', async () => {
+    // When
+    const peeked = await peekForRender(bff, renderRequest(undefined));
+
+    // Then
+    assert.equal(peeked, null);
+  });
+
+  test('givenLiveSession_whenPeekedForRender_thenSession', async () => {
+    // Given
+    const { request, session } = await signedIn();
+
+    // When
+    const peeked = await peekForRender(bff, request);
+
+    // Then
+    assert.deepEqual(peeked, session);
+  });
+
+  test('givenKeycloakUnreachableWithExpiredAccessToken_whenPeekedForRender_thenNoSessionWithoutRedirectAndSessionKept', async () => {
+    // Given: the invitation page of a signed-in user during S-A1; a redirect would carry the
+    // invitation token in the URL fragment to the target page
+    const { request } = await signedIn();
+    clock.advance(301_000);
+    oidc.behaviour.tokenEndpointDown = true;
+
+    // When
+    const peeked = await peekForRender(bff, request);
+
+    // Then
+    assert.equal(peeked, null);
+    assert.equal(bff.sessions.size, 1);
   });
 });
 

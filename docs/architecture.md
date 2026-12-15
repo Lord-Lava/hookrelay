@@ -4787,7 +4787,7 @@ verified (Q-F13).
    Because `register()` builds that object from the instrumentation copy, a route handler or page
    that catches one of its errors holds a different copy of the error's class, and `instanceof` is
    false. Every error class of the BFF (`SessionEndedError`, `BackendError`, `OidcGrantError`,
-   `RefreshUnavailableError`, `ConfigError`) carries its kind under
+   `ConfigError`; `RefreshUnavailableError` until 2026-12-15, note 6) carries its kind under
    `Symbol.for('hookrelay.dashboard.error-kind')`, and code tests errors only with the guard that
    the class's module exports (`src/server/errors.ts`); an ESLint rule forbids `instanceof` with
    these classes. The independent review of F.2 found this on the built server (2026-12-07): with
@@ -4795,8 +4795,8 @@ verified (Q-F13).
    unreachable token endpoint gave 400 "Sign-in expired" instead of 502 "Sign-in is unavailable".
    `test/cross-bundle.test.ts` loads a second instance of `src/server` through Node module hooks,
    and `npm run test:standalone` runs the built standalone server in CI.
-4. **Route handlers on Web types.** `/auth/login`, `/auth/callback`, `/auth/logout` and
-   `/auth/session-ended` bind handlers of `src/server/oidc/handlers.ts` that use only `Request`,
+4. **Route handlers on Web types.** `/auth/login`, `/auth/callback`, `/auth/logout`,
+   `/auth/session-ended` and `/auth/sign-in-unavailable` (2026-12-15) bind handlers of `src/server/oidc/handlers.ts` that use only `Request`,
    `Response` and `Set-Cookie` strings (`src/server/session/cookies.ts`), so they are unit-tested
    without Next.js against a fake realm (`frontend/test/support/fake-oidc.ts`). `proxy.ts` imports
    `next/server.js` with its file extension, which Node's ESM loader needs because the `next` package
@@ -4815,8 +4815,20 @@ verified (Q-F13).
    built server.
 6. **Refresh outcomes.** `invalid_grant`, any other refusal or invalid answer, or an expired refresh
    token ends the session; an unreachable Keycloak keeps it and the current access token is used
-   while it is still valid, after which the render fails with an error rather than a sign-out
-   (`RefreshUnavailableError`, recognised with `isRefreshUnavailableError`). A grant that succeeds
+   while it is still valid, after which the request gets a defined answer rather than a sign-out.
+   *Amended 2026-12-15* (game day of 2026-12-14, scenario S-A1, defect R9.2-GD2-CONSOLE-REFRESH):
+   the render failed with an error (`RefreshUnavailableError`), which Next.js answered with the
+   500 page, about 5 s after each console request, while S-A1 forbids console 5xx. Now the
+   verifier returns the result `unavailable` instead of throwing, so every caller must handle it:
+   a render (307) or Server Action (303) redirects to `/auth/sign-in-unavailable?returnTo=`, a route
+   handler that answers 503 with `Retry-After: 10` and "Try again" and changes no session or cookie;
+   the event-data route answers 503 with `Retry-After`; "Stay signed in" keeps extending the BFF
+   session; the invitation page's `peekSession` treats it as no session (its sign-in step), because
+   a redirect would carry the invitation token of the URL fragment to the target page. The refresh grant has its own 4-second deadline, Keycloak's 5xx answers (an OAuth error
+   body included: Keycloak without its database, S-A2) count as unavailable rather than as a
+   refusal, and after an unavailable answer no refresh is attempted for 10 seconds, so a console
+   page answers at once instead of waiting again. The kept session refreshes once Keycloak answers
+   (its sessions survive a restart). A grant that succeeds
    after the session was deleted (a sign-out in another tab while it ran) also ends the session:
    its tokens are dropped and the render does not continue as signed in (PR #53 review, BFF
    finding 4). An unreachable token

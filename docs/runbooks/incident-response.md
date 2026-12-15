@@ -41,6 +41,14 @@ curl -s http://127.0.0.1:9093/api/v2/alerts
 docker compose ps
 ```
 
+An `unhealthy` `keycloak` means Keycloak is not ready, a lost database included (it turns
+`unhealthy` at most 54 seconds after the loss; Keycloak's own metrics are not scraped, so no alert fires for
+it): sign-in and dashboard sessions are affected, ingestion and delivery are not
+([keycloak-outage.md](keycloak-outage.md)). Signed-in dashboard users then see "Sign-in is
+temporarily unavailable" (503 on `/auth/sign-in-unavailable`) once their access token has expired,
+and keep their session for when Keycloak is back: say so in the customer message instead of
+asking them to sign in again.
+
 The state of the pipeline in PostgreSQL:
 
 ```sql

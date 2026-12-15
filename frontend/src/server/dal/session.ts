@@ -7,7 +7,7 @@ import { cache } from 'react';
 import type { IdleDeadline } from '#lib/idle-session.ts';
 import { getBff } from '#server/bff.ts';
 import type { CurrentUser } from '#server/dal/current-user.ts';
-import { consoleCallerFor, endForRender, loadCurrentUser, verifyForRender } from '#server/dal/render.ts';
+import { consoleCallerFor, endForRender, loadCurrentUser, peekForRender, verifyForRender } from '#server/dal/render.ts';
 import type { ConsoleCaller, Rendered, RenderRequest } from '#server/dal/render.ts';
 import { actionEntry, normaliseRequestId } from '#server/log.ts';
 import type { ActionOutcome } from '#server/log.ts';
@@ -99,13 +99,12 @@ export async function organizationIdFromPath(): Promise<string | null> {
 }
 
 /**
- * The live session of a public page without any redirect: null when there is no cookie or the
- * session has ended (the invitation accept page shows the sign-in step instead).
+ * The live session of a public page without any redirect: null when there is no cookie, the
+ * session has ended or Keycloak cannot refresh its expired access token (the invitation accept page
+ * shows the sign-in step instead).
  */
 export async function peekSession(): Promise<Session | null> {
-  const request = await renderRequest();
-  const verified = await getBff().verifier.verify(request.sessionCookie, request);
-  return verified.kind === 'live' ? verified.session : null;
+  return peekForRender(getBff(), await renderRequest());
 }
 
 /** The console calls of a session that {@link peekSession} found. */

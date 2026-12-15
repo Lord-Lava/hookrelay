@@ -10,6 +10,7 @@ import type { Outcome } from '#server/log.ts';
 import { REQUEST_ID_HEADER } from '#server/security/forwarded.ts';
 import { readCookie, SESSION_COOKIE } from '#server/session/cookies.ts';
 import { hashId, isIssuedId } from '#server/session/store.ts';
+import { REFRESH_RETRY_AFTER_MS } from '#server/session/verify.ts';
 
 /**
  * `GET /projects/{projectId}/events/{eventId}/data` (docs/FRONTEND_PLAN.md F.6 H.2 and H.3): the
@@ -22,7 +23,8 @@ import { hashId, isIssuedId } from '#server/session/store.ts';
  * The rules of the rest of the BFF apply: a GET, so the proxy's Origin check (unsafe methods only)
  * does not run and the session cookie (`SameSite=Lax`) is the credential; without a live session the
  * answer is 401, never a sign-in redirect, because the page fetches it; a console 401 ends the
- * session. Every answer is `no-store` and `nosniff`; errors are fixed sentences.
+ * session; an expired access token that Keycloak cannot refresh is 503 with `Retry-After` and keeps
+ * the session. Every answer is `no-store` and `nosniff`; errors are fixed sentences.
  */
 
 export const EVENT_DATA_ROUTE = '/projects/[projectId]/events/[eventId]/data';
@@ -44,6 +46,7 @@ const ERRORS: Readonly<Record<number, string>> = {
   404: 'This event was not found.',
   429: 'Too many requests. Try again shortly.',
   502: 'HookRelay could not read this event. Try again.',
+  503: 'Sign-in is temporarily unavailable. Try again in a few seconds.',
 };
 
 function plain(status: number): Response {
@@ -77,6 +80,12 @@ export async function handleEventData(request: Request, bff: Bff, params: EventD
   const eventId = params.eventId.toLowerCase();
   const cookie = readCookie(request.headers.get('cookie'), SESSION_COOKIE);
   const verified = await bff.verifier.verify(cookie, { requestId, method: 'GET' });
+  if (verified.kind === 'unavailable') {
+    // The access token expired and Keycloak cannot refresh it; the session stays (game day S-A1).
+    const unavailable = plain(503);
+    unavailable.headers.set('Retry-After', String(REFRESH_RETRY_AFTER_MS / 1000));
+    return finish(unavailable, 'sign_in_unavailable');
+  }
   if (verified.kind !== 'live') {
     return finish(plain(401), 'session_ended');
   }

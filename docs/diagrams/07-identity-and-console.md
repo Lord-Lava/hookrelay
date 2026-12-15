@@ -1293,7 +1293,7 @@ sequenceDiagram
     alt no live session
         R-->>U: 307 /auth/session-ended?returnTo=
     else less than 30 s of access-token life left
-        R->>R: refresh once per session (7.22), invalid_grant ends the session,<br/>Keycloak unreachable with the token expired gives the error page
+        R->>R: refresh once per session (7.22), invalid_grant ends the session,<br/>Keycloak unreachable with the token expired: 307 /auth/sign-in-unavailable (503, session kept)
     end
     R->>C: GET /v1/console/me, Bearer access token, X-Request-Id, no cookie
     alt 200 (validated with zod)
@@ -1342,6 +1342,8 @@ stateDiagram-v2
     Refreshing --> Live: refresh grant, rotated tokens stored
     Refreshing --> Ended: invalid_grant, refused or invalid answer,<br/>or the refresh token expired
     Refreshing --> Live: Keycloak unreachable, token still valid
+    Refreshing --> Unavailable: Keycloak unreachable, slower than 4 s or 5xx,<br/>token expired (307 /auth/sign-in-unavailable)
+    Unavailable --> Refreshing: the first request 10 s or more after the failed attempt
     Refreshing --> Ended: the entry was deleted while the grant ran<br/>(sign-out in another tab); the new tokens are dropped
     Live --> Ended: backend 401 (endSessionForRender)
     Live --> Ended: sign-out (POST /auth/logout)

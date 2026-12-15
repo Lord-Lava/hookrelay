@@ -14,6 +14,7 @@ export const PUBLIC_PATHS: ReadonlySet<string> = new Set([
   '/auth/callback',
   '/auth/logout',
   '/auth/session-ended',
+  '/auth/sign-in-unavailable',
   '/invitations/accept',
   '/invitations/stash',
   '/healthz',

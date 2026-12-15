@@ -149,6 +149,23 @@ function redirectTarget(response: Response): string {
   return target.pathname + target.search;
 }
 
+/**
+ * The protected page, requested every 250 ms until `done` accepts the answer, at most `deadlineMs`
+ * (bounded polling instead of a fixed wait; the answers before the accepted one are discarded).
+ */
+async function pollPage(browser: Browser, done: (response: Response) => boolean, deadlineMs: number): Promise<Response> {
+  const deadline = performance.now() + deadlineMs;
+  for (;;) {
+    const response = await browser.get(PROTECTED_PATH);
+    if (done(response)) {
+      return response;
+    }
+    await response.arrayBuffer();
+    assert.ok(performance.now() < deadline, `the page still answered ${response.status} after ${deadlineMs} ms`);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
 /** The default idle timeout of the configuration (HOOKRELAY_SESSION_IDLE_SECONDS unset: 1,800 seconds). */
 const IDLE_MS = 1_800_000;
 
@@ -569,6 +586,53 @@ describe('standalone server', () => {
     assert.equal(new URL(back.headers.get('location') ?? '', origin).hash, '#appearance');
     assert.equal(browser.cookies.get('__Host-hr_theme'), undefined);
     assertSecurityHeaders(back, 'the theme route GET');
+  });
+
+  test('givenKeycloakUnreachableWithExpiredAccessToken_whenProtectedPageRequested_thenSignInUnavailablePageAndRecoveryWithoutSignIn', async () => {
+    // Given: S-A1 of the game day of 2026-12-14 (the built server answered 500 here): a session with
+    // a one-second access token, and a token endpoint that stops answering right after the sign-in
+    consoleApi.meStatus = 200;
+    oidc.behaviour.accessTokenSeconds = 1;
+    const browser = new Browser();
+    await browser.signIn(PROTECTED_PATH);
+    delete oidc.behaviour.accessTokenSeconds;
+    oidc.behaviour.tokenEndpointDown = true;
+    const session = browser.cookies.get('__Host-hr_session');
+
+    // When: the page until its access token has expired (bounded polling), the page it redirects to,
+    // and the page again while refreshes are paused
+    const render = await pollPage(browser, (response) => response.status === 307, 5_000);
+    const unavailable = await browser.get(redirectTarget(render));
+    const grants = oidc.tokenRequests.length;
+    const startedAgain = performance.now();
+    const again = await browser.get(PROTECTED_PATH);
+    const againMs = performance.now() - startedAgain;
+
+    // Then: a redirect from the console page (never a 5xx there), a 503 page that keeps the session,
+    // and no grant attempt while the refreshes are paused
+    assert.equal(redirectTarget(render), `/auth/sign-in-unavailable?returnTo=${encodeURIComponent(PROTECTED_PATH)}`);
+    assert.equal(unavailable.status, 503);
+    assert.equal(unavailable.headers.get('retry-after'), '10');
+    assertSecurityHeaders(unavailable, 'the sign-in unavailable page');
+    const page = await unavailable.text();
+    assert.match(page, /Sign-in is temporarily unavailable/);
+    assert.match(page, /You are still signed in/);
+    assert.ok(page.includes(`<a href="${PROTECTED_PATH}">Try again</a>`));
+    assert.equal(again.status, 307);
+    assert.equal(oidc.tokenRequests.length, grants);
+    assert.ok(againMs < 1_000, `the render while refreshes are paused took ${Math.round(againMs)} ms`);
+    assert.equal(browser.cookies.get('__Host-hr_session'), session);
+
+    // When: Keycloak answers again; the page is polled until the pause (REFRESH_RETRY_AFTER_MS, 10 s) ends
+    oidc.behaviour.tokenEndpointDown = false;
+    const recovered = await pollPage(browser, (response) => response.status !== 307, 15_000);
+
+    // Then: one refresh grant of the kept session, and the page renders without a new sign-in
+    assert.equal(recovered.status, 200);
+    assert.ok((await recovered.text()).includes(FAKE_ME.email));
+    assert.equal(oidc.tokenRequests.length, grants + 1);
+    assert.equal(oidc.tokenRequests.at(-1)?.form.get('grant_type'), 'refresh_token');
+    assert.equal(browser.cookies.get('__Host-hr_session'), session);
   });
 
   test('givenTheRunsAbove_whenServerOutputRead_thenNoTokenCodeOrSecretAndNoUnhandledError', () => {

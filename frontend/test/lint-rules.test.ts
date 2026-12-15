@@ -204,7 +204,6 @@ describe('errors thrown across Next.js bundles', () => {
     BackendError: '#server/backend/problems.ts',
     ConfigError: '#server/config.ts',
     OidcGrantError: '#server/oidc/client.ts',
-    RefreshUnavailableError: '#server/session/verify.ts',
     SessionEndedError: '#server/backend/problems.ts',
   };
   for (const kind of ERROR_KINDS) {
