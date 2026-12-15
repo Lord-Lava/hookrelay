@@ -2,8 +2,9 @@
 // own RetryScheduler and RetryPolicyProperties, compiled unchanged from the release tag, over a grid
 // of inputs with the jitter draw forced to its lowest and highest value, and prints the results as
 // JSON. The engine's tests replay every vector through src/sim/engine.ts (test/sim-parity.test.ts).
-// Run by tools/sim-parity/generate.sh; nothing here is part of the site build or of the backend.
-package com.hookrelay.delivery.application;
+// Run by tools/sim-parity/generate.sh, which places it in RetryScheduler's package (read from the
+// tripwire path) so it can use the package-private constructor that takes a fixed Random; nothing
+// here is part of the site build or of the backend.
 
 import java.time.Duration;
 import java.time.Instant;

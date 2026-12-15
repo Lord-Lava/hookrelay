@@ -51,7 +51,10 @@ test('givenBackendDefaultPolicy_whenComparedWithTheGeneratedPolicy_thenTheSame',
 test('givenVectors_whenTheirSourcesAreCompared_thenTheyCameFromThePinnedBackendFiles', () => {
   const tripwires = (JSON.parse(manifest) as { ref: string; tripwires: Record<string, { sha256: string }> });
   assert.equal(parity.ref, tripwires.ref);
-  for (const [file, sha256] of Object.entries(parity.sources)) assert.equal(tripwires.tripwires[file]?.sha256, sha256, file);
+  for (const [name, sha256] of Object.entries(parity.sources)) {
+    const entry = Object.entries(tripwires.tripwires).find(([file]) => file.endsWith(`/${name}`));
+    assert.equal(entry?.[1].sha256, sha256, name);
+  }
 });
 
 // ==================== PORTED SOURCES (TRIPWIRES) ====================
@@ -62,13 +65,13 @@ test('givenCommittedTripwires_whenCompared_thenTheEngineWasReviewedAgainstEveryO
 
 test('givenBackendSourceChangedAtANewTag_whenChecked_thenTheGateAsksForAReport', () => {
   const changed = JSON.parse(manifest) as { tripwires: Record<string, { sha256: string }> };
-  const file = 'backend/src/main/java/com/hookrelay/delivery/application/ReplayAdmissionLimiter.java';
+  const file = Object.keys(changed.tripwires).find((candidate) => candidate.endsWith('/ReplayAdmissionLimiter.java'))!;
   changed.tripwires[file] = { sha256: '0'.repeat(64) };
-  assert.deepEqual(portedSourceProblems(JSON.stringify(changed), ported), [`${file}: changed at v0.3.2; re-port its rules and update src/sim/ported-sources.json`]);
+  assert.deepEqual(portedSourceProblems(JSON.stringify(changed), ported), ['ReplayAdmissionLimiter.java: changed at v0.3.2; re-port its rules and update src/sim/ported-sources.json']);
 });
 
 test('givenNewTripwireNotReviewed_whenChecked_thenFails', () => {
   const changed = JSON.parse(manifest) as { tripwires: Record<string, { sha256: string }> };
-  changed.tripwires['backend/src/main/java/Other.java'] = { sha256: '1'.repeat(64) };
+  changed.tripwires['backend/src/main/java/example/Other.java'] = { sha256: '1'.repeat(64) };
   assert.equal(portedSourceProblems(JSON.stringify(changed), ported).length, 1);
 });

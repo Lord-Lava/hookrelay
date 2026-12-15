@@ -293,13 +293,15 @@ export function portedSourceProblems(manifestText: string, portedText: string): 
   const manifest = JSON.parse(manifestText) as { ref: string; tripwires?: Record<string, { sha256: string }> };
   const ported = JSON.parse(portedText) as { ref: string; files: Record<string, string> };
   const problems: string[] = [];
-  const tripwires = manifest.tripwires ?? {};
-  if (Object.keys(tripwires).length === 0) problems.push('contract/manifest.json records no tripwires');
-  for (const [file, entry] of Object.entries(tripwires)) {
-    if (ported.files[file] === undefined) problems.push(`${file}: a tripwire the engine was not reviewed against`);
-    else if (ported.files[file] !== entry.sha256) problems.push(`${file}: changed at ${manifest.ref}; re-port its rules and update src/sim/ported-sources.json`);
+  // The record names each source by its file name (the tripwires' names are distinct).
+  const tripwires = new Map(Object.entries(manifest.tripwires ?? {}).map(([file, entry]) => [path.posix.basename(file), entry.sha256]));
+  if (tripwires.size === 0) problems.push('contract/manifest.json records no tripwires');
+  if (tripwires.size !== Object.keys(manifest.tripwires ?? {}).length) problems.push('two tripwires share a file name');
+  for (const [name, sha256] of tripwires) {
+    if (ported.files[name] === undefined) problems.push(`${name}: a tripwire the engine was not reviewed against`);
+    else if (ported.files[name] !== sha256) problems.push(`${name}: changed at ${manifest.ref}; re-port its rules and update src/sim/ported-sources.json`);
   }
-  for (const file of Object.keys(ported.files)) if (tripwires[file] === undefined) problems.push(`${file}: reviewed but no longer a tripwire`);
+  for (const name of Object.keys(ported.files)) if (!tripwires.has(name)) problems.push(`${name}: reviewed but no longer a tripwire`);
   return problems;
 }
 
