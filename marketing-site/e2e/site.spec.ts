@@ -587,9 +587,9 @@ test.describe('copy and figures', () => {
     await page.goto('/');
     await expect(page.locator('.hero__note')).toHaveText(wording);
     await expect(page.locator('#beta-heading')).toHaveText(wording);
-    await expect(page.locator('.faq__item', { hasText: 'Is it generally available?' }).locator('p')).toHaveText(wording);
+    await expect(page.locator('.faq__item', { hasText: 'Can I use it today?' }).locator('p')).toHaveText(wording);
     await page.goto('/faq/');
-    await expect(page.locator('.faq-item', { hasText: 'Is it generally available?' }).locator('p')).toHaveText(wording);
+    await expect(page.locator('.faq-item', { hasText: 'Can I use it today?' }).locator('p')).toHaveText(wording);
     await page.goto('/early-access/');
     await expect(page.locator('.ea__access')).toHaveText(wording);
     // Joining is never presented as access: the no-access statement stays beside the form.

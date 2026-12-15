@@ -286,7 +286,7 @@ export const beta = {
 export const faq = {
   heading: ui('Questions'),
   items: [
-    { q: ui('Is it generally available?'), a: programme('access-line') },
+    { q: ui('Can I use it today?'), a: programme('access-line') },
     { q: ui('Can a delivery arrive more than once?'), a: claim('at-least-once') },
     { q: ui('Are deliveries ordered?'), a: claim('no-ordering') },
     { q: ui('How long does it keep retrying?'), a: claim('retry-schedule') },

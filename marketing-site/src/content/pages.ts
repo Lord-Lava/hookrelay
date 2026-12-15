@@ -113,7 +113,7 @@ export const faqPage = {
   heading: ui('Questions and answers'),
   groups: [
     { title: ui('The waitlist'), items: [
-      { q: ui('Is it generally available?'), a: programme('access-line') },
+      { q: ui('Can I use it today?'), a: programme('access-line') },
     ] },
     { title: ui('Delivery'), items: [
       { q: ui('What does a 202 mean?'), a: claim('accepted-is-durable') },
