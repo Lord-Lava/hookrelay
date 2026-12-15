@@ -75,3 +75,19 @@ export function codeTokens(line: string): Token[] {
   }
   return tokens;
 }
+
+/**
+ * The one hand-written illustration of the site: a 202 response with illustrative values, labelled so
+ * on the page. scripts/check-code.ts allows a listing marked data-illustrative="response-202" only
+ * when it shows exactly these lines.
+ */
+export const RESPONSE_202: readonly (readonly Token[])[] = [
+  [{ kind: 'status', text: 'HTTP 202 Accepted' }],
+  [{ kind: 'key', text: 'Idempotent-Replayed' }, { kind: 'plain', text: ': false' }],
+  [],
+  [{ kind: 'plain', text: '{' }],
+  [{ kind: 'plain', text: '  ' }, { kind: 'key', text: '"eventId"' }, { kind: 'plain', text: ': ' }, { kind: 'string', text: '"0f8d2c6e-6b1a-4c43-9a57-2a9e3b6c1d40"' }, { kind: 'plain', text: ',' }],
+  [{ kind: 'plain', text: '  ' }, { kind: 'key', text: '"createdAt"' }, { kind: 'plain', text: ': ' }, { kind: 'string', text: '"2026-12-03T10:15:30.123456Z"' }, { kind: 'plain', text: ',' }],
+  [{ kind: 'plain', text: '  ' }, { kind: 'key', text: '"status"' }, { kind: 'plain', text: ': ' }, { kind: 'string', text: '"ACCEPTED"' }],
+  [{ kind: 'plain', text: '}' }],
+];

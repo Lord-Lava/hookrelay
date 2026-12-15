@@ -17,6 +17,12 @@ export const brand = {
   domain: 'hook-relay.dev',
 } as const;
 
+/**
+ * Hosts under the brand domain that the built site may name (scripts/check-publication.ts fails on
+ * any other). None yet: the documentation link stays null until DD.6 launches docs.<domain>.
+ */
+export const publicHosts: readonly string[] = [];
+
 /** Site routes. Every internal link on the site comes from here. */
 export const routes = {
   home: '/',

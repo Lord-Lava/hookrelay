@@ -16,12 +16,14 @@ export function registryCopy(): Copy[] {
 export function registryStrings(): string[] {
   return [
     ...registryCopy().map((entry) => entry.text),
-    ...claims.map((claim) => applyBrandTokens(claim.text)),
+    ...claims.filter((claim) => claim.status === 'published').map((claim) => applyBrandTokens(claim.text)),
     ...loadStatements().map((statement) => statement.sentence),
     brand.productName, brand.wordmark, ...navigation.map((item) => item.label),
   ].map((text) => text.replace(/\s+/g, ' ').trim());
 }
 
 export function claimEntries(): { id: string; text: string }[] {
-  return claims.map((claim) => ({ id: claim.id, text: applyBrandTokens(claim.text).replace(/\s+/g, ' ').trim() }));
+  // Only published claims are registered: a pending one pasted into markup must fail the gates.
+  return claims.filter((claim) => claim.status === 'published')
+    .map((claim) => ({ id: claim.id, text: applyBrandTokens(claim.text).replace(/\s+/g, ' ').trim() }));
 }

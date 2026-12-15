@@ -1,15 +1,15 @@
 // Code on the built pages comes from the released contract (review finding R2): every <pre> names
 // its source with data-source and shows contiguous whole lines of that contract file, or is an
-// allowlisted illustration (data-illustrative, labelled "Illustrative values" on the page); every
-// inline <code> value occurs verbatim in a contract file (test vectors, header names, codes).
+// allowlisted illustration (data-illustrative, labelled "Illustrative values" on the page) showing
+// exactly its recorded lines; every inline <code> value is a whole token of one contract file.
 // Usage (from marketing-site/, after the build): node scripts/check-code.ts [--dist dist]
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { distPages, report } from './lib/dist.ts';
 import { codeBlocks } from './lib/text.ts';
 
-/** The illustrations the site may show (hand-written, labelled on the page). */
-export const ILLUSTRATIONS = ['response-202'];
+/** The illustrations the site may show (hand-written, labelled on the page): id to exact lines. */
+export type Illustrations = Readonly<Record<string, readonly string[]>>;
 
 function contiguous(lines: readonly string[], file: string): boolean {
   const all = file.replace(/\n$/, '').split('\n');
@@ -20,18 +20,31 @@ function contiguous(lines: readonly string[], file: string): boolean {
   return false;
 }
 
-export function codeProblems(pages: Record<string, string>, files: Readonly<Record<string, string>>, illustrations: readonly string[]): string[] {
-  const everything = Object.values(files).join('\n');
+function wholeToken(value: string, file: string): boolean {
+  const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`).test(file);
+}
+
+export function codeProblems(pages: Record<string, string>, files: Readonly<Record<string, string>>, illustrations: Illustrations): string[] {
   const problems: string[] = [];
   for (const [page, html] of Object.entries(pages)) {
     for (const block of codeBlocks(html)) {
       const label = `${page}: code "${block.text.trim().slice(0, 50)}"`;
       if (block.inline) {
-        if (!everything.includes(block.text.trim())) problems.push(`${label} occurs in no contract file`);
+        // A whole token of one contract file, not a fragment of the files joined (review N3).
+        if (!Object.values(files).some((file) => wholeToken(block.text.trim(), file))) problems.push(`${label} occurs in no contract file`);
+        continue;
+      }
+      // With .line children, the lines must be the whole text: nothing may sit beside them (review N1).
+      if (block.lineSpans && block.text.replace(/\n$/, '') !== block.lines.join('') && block.text.replace(/\n$/, '') !== block.lines.join('\n')) {
+        problems.push(`${label} has text outside its lines`);
         continue;
       }
       if (block.illustrative !== null) {
-        if (!illustrations.includes(block.illustrative)) problems.push(`${label} is an unlisted illustration "${block.illustrative}"`);
+        const expected = illustrations[block.illustrative];
+        const shown = block.lines.map((line) => line.replace(/\u00a0/g, ' ').replace(/ $/, ''));
+        if (expected === undefined) problems.push(`${label} is an unlisted illustration "${block.illustrative}"`);
+        else if (shown.join('\n') !== expected.join('\n')) problems.push(`${label} differs from illustration "${block.illustrative}"`);
         continue;
       }
       if (block.source === null) {
@@ -50,6 +63,8 @@ if (import.meta.main) {
   const { values } = parseArgs({ options: { dist: { type: 'string', default: 'dist' } } });
   const { loadRef } = await import('./sync-contract.ts');
   const { contractFile } = await import('../src/content/contract.ts');
+  const { RESPONSE_202 } = await import('../src/content/samples.ts');
   const files = Object.fromEntries(loadRef().files.map((file) => [file, contractFile(file)]));
-  process.exitCode = report('check-code', codeProblems(distPages(path.resolve(values.dist)), files, ILLUSTRATIONS));
+  const illustrations = { 'response-202': RESPONSE_202.map((line) => line.map((token) => token.text).join('')) };
+  process.exitCode = report('check-code', codeProblems(distPages(path.resolve(values.dist)), files, illustrations));
 }

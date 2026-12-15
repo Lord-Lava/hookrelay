@@ -154,7 +154,7 @@ const l = lifecycle.labels;
       </g>
     </svg>
 
-    <svg class="fig fig--narrow" viewBox="0 0 360 626" role="img" aria-labelledby="fig1-title fig1-desc-narrow">
+    <svg class="fig fig--narrow" viewBox="0 0 360 638" role="img" aria-labelledby="fig1-title fig1-desc-narrow">
       <desc id="fig1-desc-narrow">{lifecycle.description.text}</desc>
 
       <rect class="node" x="12" y="12" width="156" height="60" rx="6" />
@@ -165,11 +165,16 @@ const l = lifecycle.labels;
       <rect class="node" x="192" y="12" width="156" height="60" rx="6" />
       <text class="t-title" x="206" y="38">{l.accept.text}</text>
       <text class="t-label" x="206" y="58">{l.validate.text}</text>
-      <path class="route route--trunk" d="M60 100 V81" />
+      <Step n={1} x={180} y={52} />
+      <!-- The 202 leaves Accept after the commit (step 2) and returns to your app (step 3). -->
+      <path class="route route--trunk" d="M232 72 V88 H60 V81" />
       <polygon class="head head--trunk" points="60,72 56,81 64,81" />
-      <text class="t-code" x="70" y="91">{l.accepted.text}</text>
-      <path class="route route--trunk" d="M270 72 V93" />
-      <polygon class="head head--trunk" points="270,100 266,92 274,92" />
+      <text class="t-code" x="70" y="104">{l.accepted.text}</text>
+      <Step n={3} x={176} y={100} />
+      <path class="route route--trunk" d="M270 72 V105" />
+      <polygon class="head head--trunk" points="270,112 266,104 274,104" />
+      <Step n={2} x={290} y={92} />
+      <g transform="translate(0 12)">
 
       <rect class="node node--store" x="12" y="100" width="336" height="150" rx="6" />
       <text class="t-title" x="26" y="124">{l.postgres.text}</text>
@@ -232,6 +237,7 @@ const l = lifecycle.labels;
       <Glyph kind="delivered" x={210} y={531} size={0.66} />
       <text class="pill-text pill-text--delivered" x="221" y="535">{l.cycle1Delivered.text}</text>
       <text class="t-small t-final" x="272" y="558" text-anchor="middle">{l.final.text}</text>
+      </g>
       </g>
     </svg>
   </div>

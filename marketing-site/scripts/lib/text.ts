@@ -1,7 +1,7 @@
 // The visible text of a built page as blocks, for the copy, forbidden-phrase and programme gates
 // (independent review findings R1, R2, R4 of 2026-12-15). A block is the whole text of one element
 // that is not inline (a paragraph, a list item, a heading, a button, an SVG <text> or <desc>, a
-// <noscript>, the document title), with the text of its inline descendants joined in, so a phrase
+// <noscript>, the document title; <template> content too), with the text of its inline descendants joined in, so a phrase
 // split across <em> or <span> elements is judged as one sentence. Every string attribute a reader
 // or assistive technology meets (aria-* text, title, alt, placeholder, value, label, the strings the
 // custom elements show) and every <meta> content except the technical ones is a block of its own.
@@ -26,6 +26,8 @@ export interface CodeBlock {
   text: string;
   /** Line texts of a <pre> (its .line children, or its text split at newlines). */
   lines: string[];
+  /** Whether the lines came from .line children (then they must make up the whole text). */
+  lineSpans: boolean;
   inline: boolean;
   source: string | null;
   illustrative: string | null;
@@ -33,7 +35,7 @@ export interface CodeBlock {
 
 const INLINE = new Set(['a', 'abbr', 'b', 'bdi', 'bdo', 'cite', 'data', 'dfn', 'em', 'i', 'kbd', 'mark', 'q', 's', 'samp', 'small',
   'span', 'strong', 'sub', 'sup', 'time', 'u', 'var', 'wbr', 'br', 'tspan']);
-const SKIP = new Set(['script', 'style', 'template']);
+const SKIP = new Set(['script', 'style']);
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
 const TEXT_ATTRIBUTES = new Set(['title', 'alt', 'placeholder', 'label', 'data-copied', 'data-failed', 'data-label', 'data-tab-label']);
 const ARIA_REFERENCES = new Set(['aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-flowto', 'aria-details',
@@ -117,7 +119,7 @@ function parse(html: string): Parsed {
     if (open.code) {
       const text = decode(open.code.parts.join(''));
       const lines = open.code.lines.length > 0 ? open.code.lines : text.replace(/\n$/, '').split('\n');
-      code.push({ text, lines, inline: open.code.inline, source: open.code.source, illustrative: open.code.illustrative });
+      code.push({ text, lines, lineSpans: open.code.lines.length > 0, inline: open.code.inline, source: open.code.source, illustrative: open.code.illustrative });
     }
     if (open.block) {
       const text = normalise(open.block.parts.join(''));
@@ -156,11 +158,10 @@ function parse(html: string): Parsed {
       continue;
     }
     const attrs = attributes(rest ?? '');
-    if (!nearest('code')) {
-      for (const value of attributeBlocks(tag, attrs)) {
-        const normalised = normalise(value);
-        if (normalised !== '') blocks.push({ text: normalised, tag: `${tag}[attribute]`, spans: [] });
-      }
+    // Text attributes count everywhere, inside code too (review N1).
+    for (const value of attributeBlocks(tag, attrs)) {
+      const normalised = normalise(value);
+      if (normalised !== '') blocks.push({ text: normalised, tag: `${tag}[attribute]`, spans: [] });
     }
     const selfClosing = (rest ?? '').trimEnd().endsWith('/') || VOID.has(tag);
     if (selfClosing) {

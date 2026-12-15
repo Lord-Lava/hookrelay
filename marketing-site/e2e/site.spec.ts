@@ -274,14 +274,15 @@ test.describe('keyboard', () => {
     await page.keyboard.press('Enter');
     const menu = page.locator('#site-menu');
     await expect(menu).toBeVisible();
-    const order = menu.locator('a, button:not([hidden])');
-    const expected = await order.evaluateAll((elements) => elements.filter((element) => (element as HTMLElement).offsetParent !== null).map((element) => element.textContent?.trim()));
+    // Every visible control of the menu, in document order, is a Tab stop (re-review N10).
+    const order = menu.locator('a, button, input, [tabindex]:not([tabindex="-1"])');
+    const expected = await order.evaluateAll((elements) => elements.filter((element) => (element as HTMLElement).offsetParent !== null && (element as HTMLElement).tabIndex >= 0).map((element) => element.textContent?.trim()));
     const reached: (string | undefined)[] = [];
     for (let step = 0; step < expected.length; step += 1) {
       await page.keyboard.press('Tab');
       reached.push(await page.evaluate(() => document.activeElement?.textContent?.trim()));
     }
-    expect(reached.slice(0, 4)).toEqual(expected.slice(0, 4));
+    expect(reached).toEqual(expected);
     expect(await page.evaluate(() => document.getElementById('site-menu')?.contains(document.activeElement))).toBe(true);
   });
 

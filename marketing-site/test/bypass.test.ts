@@ -73,14 +73,43 @@ test('givenShortLabelNamingThePartnerProgramme_whenChecked_thenPasses', () => {
 
 test('givenCodeNotFromTheContract_whenChecked_thenFails', () => {
   const files = { 'docs-site/samples/curl/x.sh': 'curl \\\n  --data x\n' };
-  assert.equal(codeProblems(page('<p>Delivery is <code>exactly-once, SLA 99.99%</code></p>'), files, []).length, 1);
-  assert.equal(codeProblems(page('<pre data-source="docs-site/samples/curl/x.sh"><code><span>curl --edited</span></code></pre>'), files, []).length, 1);
-  assert.equal(codeProblems(page('<pre><code>anything</code></pre>'), files, []).length, 1);
+  assert.equal(codeProblems(page('<p>Delivery is <code>exactly-once, SLA 99.99%</code></p>'), files, {}).length, 1);
+  assert.equal(codeProblems(page('<pre data-source="docs-site/samples/curl/x.sh"><code><span>curl --edited</span></code></pre>'), files, {}).length, 1);
+  assert.equal(codeProblems(page('<pre><code>anything</code></pre>'), files, {}).length, 1);
 });
 
 test('givenCodeFromTheContractOrAnAllowlistedIllustration_whenChecked_thenPasses', () => {
   const files = { 'docs-site/samples/curl/x.sh': '#!/bin/sh\ncurl \\\n  --data x\n', 'docs/receiving-webhooks.md': 'secret `whsec_ABC=`' };
   const html = '<pre data-source="docs-site/samples/curl/x.sh"><code><span class="line"><span>curl \\</span></span><span class="line"><span>  --data x</span></span></code></pre>'
     + '<p><code>whsec_ABC=</code></p><pre data-illustrative="response-202"><code>HTTP 202 Accepted</code></pre>';
-  assert.deepEqual(codeProblems(page(html), files, ['response-202']), []);
+  assert.deepEqual(codeProblems(page(html), files, { 'response-202': ['HTTP 202 Accepted'] }), []);
+});
+
+// Re-review findings N1 to N4 and N7 (2026-12-15).
+const sourced = { 'docs-site/samples/curl/x.sh': 'curl \\\n  --data x\n', 'docs/receiving-webhooks.md': 'secret `whsec_ABC=` header webhook-id' };
+const realLine = '<span class="line"><span>curl \\</span></span>';
+
+test('givenTextBesideTheLinesOfASourcedListing_whenChecked_thenFails', () => {
+  const html = `<pre data-source="docs-site/samples/curl/x.sh"><code>${realLine}We deliver exactly once</code></pre>`;
+  assert.equal(codeProblems(page(html), sourced, {}).length, 1);
+});
+
+test('givenTextAttributeInsideCode_whenChecked_thenCopyAndForbiddenGatesSeeIt', () => {
+  const html = `<pre data-source="docs-site/samples/curl/x.sh"><code><span class="line" title="Deliveries are guaranteed forever"><span>curl \\</span></span></code></pre>`;
+  assert.equal(forbiddenProblems(page(html), claims).length, 1);
+  assert.equal(copyProblems(page(html), registry).length, 1);
+});
+
+test('givenIllustrationWithOtherContent_whenChecked_thenFails', () => {
+  const html = '<pre data-illustrative="response-202"><code><span class="line">HTTP 200 OK</span></code></pre>';
+  assert.equal(codeProblems(page(html), sourced, { 'response-202': ['HTTP 202 Accepted'] }).length, 1);
+});
+
+test('givenInlineCodeThatIsOnlyAFragment_whenChecked_thenFails', () => {
+  assert.equal(codeProblems(page('<p><code>hook-i</code></p>'), sourced, {}).length, 1);
+  assert.deepEqual(codeProblems(page('<p><code>webhook-id</code> and <code>whsec_ABC=</code></p>'), sourced, {}), []);
+});
+
+test('givenTemplateContent_whenChecked_thenItIsGatedLikeAnyText', () => {
+  assert.equal(forbiddenProblems(page('<template><p>Guaranteed delivery.</p></template>'), claims).length, 1);
 });
