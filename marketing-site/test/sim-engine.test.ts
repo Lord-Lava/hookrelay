@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { classify, nextAttemptAt, simulate, type EventOf, type Response, type Scenario, type SimEvent } from '../src/sim/engine.ts';
+import { canonicalJson, classify, EventDataRefusal, nextAttemptAt, simulate, type EventOf, type Response, type Scenario, type SimEvent } from '../src/sim/engine.ts';
 import { illustrative } from '../src/sim/illustrative.ts';
 import { policy } from '../src/sim/policy.ts';
 import { sfc32 } from '../src/sim/random.ts';
@@ -584,12 +584,72 @@ test('givenEngineSource_whenScanned_thenNoPolicyNumberIsTyped', () => {
   // Comments and error messages explain numbers; only code may not type one.
   const source = readFileSync(new URL('../src/sim/engine.ts', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
     .replace(/new Error\(`[^`]*`\)|new Error\('[^']*'\)/g, '')
-    .replace(/function uuid[\s\S]*?\n\}\n/, '');
+    .replace(/function uuid[\s\S]*?\n\}\n/, '')
+    // Milliseconds per second is a unit, defined once.
+    .replace('const MS_PER_SECOND = 1000;', '');
   const policyNumbers = new Set([...policy.retry.scheduleSeconds, policy.retry.maxAttempts, policy.retry.cycleHorizonSeconds, policy.retry.maxRetryAfterSeconds,
     policy.retry.deadlineMarginSeconds, policy.transport.responseTimeoutSeconds, policy.transport.totalTimeoutSeconds, policy.ingest.idempotencyWindowSeconds,
-    policy.replay.quotaRequests, policy.replay.quotaWindowSeconds, policy.replay.reasonMaxLength, policy.receiver.timestampToleranceSeconds, 24, 30, 86400, 3600]);
+    policy.replay.quotaRequests, policy.replay.quotaWindowSeconds, policy.replay.reasonMaxLength, policy.receiver.timestampToleranceSeconds,
+    policy.ingest.maxNumberDigits, policy.ingest.maxDataBytes, policy.ingest.eventType.maxLength, 24, 30, 86400, 3600]);
   const literals = [...source.matchAll(/(?<![\w.])(\d+)(?![\w.])/g)].map((match) => Number(match[1]));
   // HTTP status classes are the classification itself, not policy (408 and 429 are named codes).
-  const allowed = new Set([0, 1, 2, 3, 4, 12, 15, 16, 20, 32, 100, 200, 300, 400, 408, 429, 500, 599, 1000]);
+  const allowed = new Set([0, 1, 2, 3, 4, 12, 15, 16, 20, 32, 100, 200, 300, 400, 408, 429, 500, 599]);
   assert.deepEqual(literals.filter((value) => policyNumbers.has(value) && !allowed.has(value)), []);
+});
+
+// ==================== EVENT DATA REFUSALS (AUTHORISATION SECTION 11) ====================
+
+function refusal(data: string, rules = policy): EventDataRefusal {
+  try {
+    canonicalJson(data, rules);
+  } catch (error) {
+    assert.ok(error instanceof EventDataRefusal, String(error));
+    return error;
+  }
+  assert.fail(`${data} was accepted`);
+}
+
+test('givenLoneSurrogateInAMemberName_whenCanonicalised_thenRefusedBecauseTheBackendAnswers400', () => {
+  // The backend's JSON reader refuses a broken surrogate pair in a property name (400).
+  for (const data of ['{"\\ud800":1}', '{"a":{"\\udc00":true}}']) {
+    const error = refusal(data);
+    assert.equal(error.reason, 'surrogate-name', data);
+    assert.match(error.message, /member name/);
+    assert.match(error.message, /400/);
+  }
+});
+
+test('givenLoneSurrogateInAStringValue_whenCanonicalised_thenRefusedBecauseTheFingerprintTurnsItIntoAQuestionMark', () => {
+  // The backend accepts it, but its UTF-8 fingerprint replaces the unpaired surrogate with "?".
+  for (const data of ['{"v":"\\ud800"}', '{"v":["\\udc00x"]}']) {
+    const error = refusal(data);
+    assert.equal(error.reason, 'surrogate-value', data);
+    assert.match(error.message, /string value/);
+    assert.match(error.message, /"\?"/);
+    assert.doesNotMatch(error.message, /400/);
+  }
+});
+
+test('givenEachRefusedInput_whenCanonicalised_thenTheRefusalNamesItsReason', () => {
+  const cases: [string, EventDataRefusal['reason']][] = [
+    ['{"a":', 'not-json'], ['{"a":1e2}', 'exponent'], ['{"a":-0.0}', 'negative-zero'], ['{"a":1,"a":2}', 'duplicate-name'],
+    ['{"v":"\\u0000"}', 'nul'], ['{"\\u0000":1}', 'nul'], [`{"v":${'9'.repeat(1001)}}`, 'number-digits'],
+  ];
+  for (const [data, reason] of cases) assert.equal(refusal(data).reason, reason, data);
+});
+
+test('givenPolicyWithAnotherDigitLimit_whenCanonicalised_thenTheLimitComesFromThePolicy', () => {
+  // The 1,000 is the contract's (createEvent's 400), not a number typed in the engine.
+  const rules = { ...policy, ingest: { ...policy.ingest, maxNumberDigits: 5 } };
+  assert.equal(canonicalJson('{"v":12345}', rules), '{"v":12345}');
+  assert.equal(canonicalJson('{"v":-1.2345}', rules), '{"v":-1.2345}');
+  assert.equal(refusal('{"v":123456}', rules).reason, 'number-digits');
+  assert.match(refusal('{"v":1.23456}', rules).message, /over 5 digits/);
+});
+
+test('givenReplayOfAnEndpointWithDeliveriesOfSeveralEvents_whenUnnamed_thenTheRefusalExplainsWhy', () => {
+  const scenario: Scenario = { endpoints: [{ id: 'A', responses: [{ kind: 'status', status: 410 }] }],
+    submissions: [{ at: 0, idempotencyKey: 'k1', ...order }, { at: 1, idempotencyKey: 'k2', eventType: 'order.created', data: '{"orderId":"ord_2"}' }],
+    replays: [{ endpoint: 'A', at: 100, idempotencyKey: 'r1', reason: 'fixed' }] };
+  assert.throws(() => simulate({ seed: 1, scenario }), /deliveries of several events.*one delivery/);
 });

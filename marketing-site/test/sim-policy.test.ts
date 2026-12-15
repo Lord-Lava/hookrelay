@@ -110,3 +110,28 @@ test('givenJitterClaimChanged_whenGenerated_thenRefusedBecauseTheBackendHardCode
   // H4: RetryScheduler draws from [step/2, step + step/2]; the claim is checked against that, never its source.
   assert.throws(() => generatePolicy(edited((copy) => editClaim(copy, 'retry-intervals', '±50 %', '±40 %'))), /jitter/);
 });
+
+// ==================== EVENT INPUT LIMITS (PLAYGROUND, AUTHORISATION SECTION 11) ====================
+
+test('givenContractSnapshot_whenGenerated_thenTheEventInputLimitsOfCreateEvent', () => {
+  const { ingest } = generatePolicy(inputs);
+  assert.deepEqual(ingest.eventType, { maxLength: 128, pattern: '^[a-z0-9]+([._-][a-z0-9]+)*$' });
+  assert.deepEqual(ingest.idempotencyKey, { minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+$' });
+  assert.equal(ingest.maxDataBytes, 262_144);
+  // The 400 of createEvent; the backend reads it from its JSON mapper (Jackson's StreamReadConstraints default).
+  assert.equal(ingest.maxNumberDigits, 1000);
+});
+
+test('givenEventTypeClaimChanged_whenGenerated_thenRefusedBecauseTheSchemaDisagrees', () => {
+  assert.throws(() => generatePolicy(edited((copy) => editClaim(copy, 'event-type-format', 'at most 128 characters', 'at most 64 characters'))), /event type length/);
+});
+
+test('givenDataLimitChanged_whenGenerated_thenRefusedBecauseTheClaimDisagrees', () => {
+  const changed = edited((copy) => { copy.applicationYml = copy.applicationYml.replace('max-payload-bytes: 262144', 'max-payload-bytes: 131072'); });
+  assert.throws(() => generatePolicy(changed), /event data limit/);
+});
+
+test('givenDigitLimitChanged_whenGenerated_thenTheLimitFollowsTheContract', () => {
+  const changed = edited((copy) => { copy.openapi = copy.openapi.replace('a number with more than 1000 digits in plain notation', 'a number with more than 900 digits in plain notation'); });
+  assert.equal(generatePolicy(changed).ingest.maxNumberDigits, 900);
+});
