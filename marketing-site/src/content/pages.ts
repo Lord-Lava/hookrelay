@@ -142,7 +142,7 @@ export const playgroundPage = {
   title: ui('Playground'),
   heading: positioning('See the outcomes your receiver has to handle.', 'retried-outcomes', 'dead-letter-when', 'replay-new-cycle'),
   lead: site('This page describes the delivery scenarios a receiver meets, with the published retry policy and the receiver contract’s known-answer vectors. Nothing on this page sends a request.'),
-  status: site('Every scenario is described below. With JavaScript, the simulator under the list runs them in your browser, on synthetic data.'),
+  status: site('Every scenario is described below. With JavaScript, the simulator under the list runs them in your browser, on synthetic data, and the signature lab further down checks signatures in your browser too.'),
   scenariosTitle: ui('Delivery scenarios'),
   // The simulator's twelve scenarios (src/sim/playground.ts), in its order.
   scenarios: [

@@ -447,7 +447,8 @@ test.describe('signature lab: privacy and loading', () => {
       await other.goto(path, { waitUntil: 'networkidle' });
       await other.close();
     }
-    const own = scripts.filter((entry) => entry.url.startsWith(ORIGIN) && !elsewhere.has(entry.url) && !/copy-button|tab-set/i.test(entry.url));
+    // The lab's own scripts: not the delivery simulator's, which has its own budget (playground.spec.ts).
+    const own = scripts.filter((entry) => entry.url.startsWith(ORIGIN) && !elsewhere.has(entry.url) && !/copy-button|tab-set|Simulator/i.test(entry.url));
     expect(own.length).toBeGreaterThan(0);
     expect(own.reduce((sum, entry) => sum + entry.bytes, 0)).toBeLessThanOrEqual(LAB_JS_BUDGET);
   });
