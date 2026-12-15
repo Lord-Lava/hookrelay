@@ -372,6 +372,15 @@ COMPLIANT_CADDYFILE = '''{
 \t\t}
 \t\trespond `{"type":"about:blank","title":"Service Unavailable","status":503,"detail":"Database is temporarily unavailable"}` 503
 \t}
+\thandle_errors 413 502 504 {
+\t\theader {
+\t\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"
+\t\t\tX-Content-Type-Options "nosniff"
+\t\t\t-Server
+\t\t\t-Via
+\t\t}
+\t\theader Referrer-Policy "no-referrer"
+\t}
 \tlog {
 \t\toutput stdout
 \t\tformat filter {
@@ -3760,9 +3769,9 @@ class LiveAssertionListTest(unittest.TestCase):
 DATABASE_PROBLEM = {'type': 'about:blank', 'title': 'Service Unavailable', 'status': 503,
                     'detail': 'Database is temporarily unavailable'}
 OWN_503_BLOCK_START = '\thandle_errors 503 {\n'
-# The error routes and loggers of `caddy adapt` of deploy/caddy/Caddyfile in the pinned Caddy 2.11.9
-# image (host api.example.com), trimmed to what adapted_own_503_problems reads.
-ADAPTED_ERRORS = json.loads(r'''{"routes": [{"match": [{"host": ["api.example.com"]}], "handle": [{"handler": "subroute", "routes": [{"handle": [{"handler": "subroute", "routes": [{"handle": [{"handler": "headers", "response": {"deferred": true, "delete": ["Server", "Via"], "set": {"Strict-Transport-Security": ["max-age=31536000; includeSubDomains"], "X-Content-Type-Options": ["nosniff"]}}}, {"handler": "headers", "response": {"set": {"Cache-Control": ["no-store"], "Content-Type": ["application/problem+json"], "Referrer-Policy": ["no-referrer"], "Retry-After": ["2"]}}}, {"body": "{\"type\":\"about:blank\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"Database is temporarily unavailable\"}", "handler": "static_response", "status_code": 503}]}]}], "match": [{"expression": "{http.error.status_code} in [503]"}]}]}], "terminal": true}]}''')
+# The error routes of `caddy adapt` of deploy/caddy/Caddyfile in the pinned Caddy 2.11.9 image (host
+# api.example.com): the own 503's route, then the header-only route of the own 413, 502 and 504.
+ADAPTED_ERRORS = json.loads(r'''{"routes": [{"handle": [{"handler": "subroute", "routes": [{"handle": [{"handler": "subroute", "routes": [{"handle": [{"handler": "headers", "response": {"deferred": true, "delete": ["Server", "Via"], "set": {"Strict-Transport-Security": ["max-age=31536000; includeSubDomains"], "X-Content-Type-Options": ["nosniff"]}}}, {"handler": "headers", "response": {"set": {"Cache-Control": ["no-store"], "Content-Type": ["application/problem+json"], "Referrer-Policy": ["no-referrer"], "Retry-After": ["2"]}}}, {"body": "{\"type\":\"about:blank\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"Database is temporarily unavailable\"}", "handler": "static_response", "status_code": 503}]}]}], "match": [{"expression": "{http.error.status_code} in [503]"}]}, {"handle": [{"handler": "subroute", "routes": [{"handle": [{"handler": "headers", "response": {"deferred": true, "delete": ["Server", "Via"], "set": {"Strict-Transport-Security": ["max-age=31536000; includeSubDomains"], "X-Content-Type-Options": ["nosniff"]}}}, {"handler": "headers", "response": {"set": {"Referrer-Policy": ["no-referrer"]}}}]}]}], "match": [{"expression": "{http.error.status_code} in [413, 502, 504]"}]}]}], "match": [{"host": ["api.example.com"]}], "terminal": true}]}''')
 
 
 def adapted(errors=None, logs=None, servers=None):
@@ -3778,6 +3787,16 @@ def adapted(errors=None, logs=None, servers=None):
 def own_503_handlers(errors):
     """The handler list of the adapted own-503 route (subroute, subroute, route)."""
     return errors['routes'][0]['handle'][0]['routes'][0]['handle'][0]['routes'][0]['handle']
+
+
+def own_errors_route(errors):
+    """The adapted route of Caddy's own 413, 502 and 504 (the second route of the site's subroute)."""
+    return errors['routes'][0]['handle'][0]['routes'][1]
+
+
+def own_errors_handlers(errors):
+    """The handler list of the adapted route of Caddy's own 413, 502 and 504."""
+    return own_errors_route(errors)['handle'][0]['routes'][0]['handle']
 
 
 class EdgeOwn503Test(unittest.TestCase):
@@ -3923,7 +3942,10 @@ class EdgeOwn503Test(unittest.TestCase):
             for handler in own_503_handlers(errors):
                 ((handler.get('response') or {}).get('delete') or []).clear()
 
-        for mutate in (other_status, other_host, other_body, no_retry_after, server_kept):
+        def server_set(errors):
+            [handler for handler in own_503_handlers(errors) if handler['handler'] == 'headers'][-1]['response']['set']['Server'] = ['Caddy']
+
+        for mutate in (other_status, other_host, other_body, no_retry_after, server_kept, server_set):
             with self.subTest(mutation=mutate.__name__):
                 # Given
                 errors = copy.deepcopy(ADAPTED_ERRORS)
@@ -3993,6 +4015,171 @@ class EdgeOwn503Test(unittest.TestCase):
 
         # Then
         self.assertLess(names.index('live-edge-own-503'), names.index('live-no-secrets-in-logs'))
+
+
+OWN_ERRORS_BLOCK = ('\thandle_errors 413 502 504 {\n\t\theader {\n'
+                    '\t\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"\n'
+                    '\t\t\tX-Content-Type-Options "nosniff"\n\t\t\t-Server\n\t\t\t-Via\n\t\t}\n'
+                    '\t\theader Referrer-Policy "no-referrer"\n\t}\n')
+
+
+class EdgeOwnErrorsTest(unittest.TestCase):
+    """Caddy's own 413, 502 and 504 of the API site (follow-up of R9.2-D2): a header-only error route gives
+    them the edge headers (HSTS, nosniff, Referrer-Policy no-referrer, no Server) and keeps Caddy's status
+    and empty body."""
+
+    # ==================== SOURCE CHECK TESTS ====================
+
+    def test_givenRepositoryApiSite_whenRead_thenOneHeaderOnlyRouteForTheOwnErrors(self):
+        # Given
+        caddyfiles, files = caddy_files()
+        site = files['hookrelay-site.caddy']
+
+        # When
+        blocks = verify.handle_errors_blocks(site)
+
+        # Then: the 503's route and the header-only route, nothing else
+        self.assertEqual(sorted([['503'], ['413', '502', '504']]), sorted(arguments for arguments, _ in blocks))
+
+    def test_givenRepositoryApiSiteWithAResponseInTheOwnErrorsRoute_whenChecked_thenViolation(self):
+        # Given: the committed files, the own-errors route of the API site answering itself
+        caddyfiles, files = caddy_files()
+        route = 'handle_errors 413 502 504 {\n\timport edge-headers\n'
+        self.assertEqual(1, files['hookrelay-site.caddy'].count(route))
+        changed = dict(files, **{'hookrelay-site.caddy': files['hookrelay-site.caddy'].replace(route, route + '\trespond 500\n')})
+
+        for name, text in caddyfiles.items():
+            with self.subTest(caddyfile=name):
+                # When
+                accepted = verify.check_caddyfile(text, reader(files))
+                refused = verify.check_caddyfile(text, reader(changed))
+
+                # Then: the committed route passes the header-only rule, the changed one does not
+                self.assertEqual([], accepted)
+                self.assertTrue(any('header directives only' in v.detail for v in refused), refused)
+
+    def test_givenApiSiteWithoutTheOwnErrorsRoute_whenChecked_thenViolation(self):
+        # Given: the site before this change, Caddy's own 413, 502 and 504 without edge headers
+        self.assertIn(OWN_ERRORS_BLOCK, COMPLIANT_CADDYFILE)
+        caddyfile = COMPLIANT_CADDYFILE.replace(OWN_ERRORS_BLOCK, '', 1)
+
+        # When
+        violations = verify.check_caddyfile(caddyfile)
+
+        # Then
+        self.assertTrue(any(v.rule == 'caddy-edge' and 'handle_errors blocks' in v.detail for v in violations),
+                        violations)
+
+    def test_givenOwnErrorsRouteDeviations_whenChecked_thenViolation(self):
+        mutations = {
+            'without 504': ('handle_errors 413 502 504 {', 'handle_errors 413 502 {'),
+            'every status': ('handle_errors 413 502 504 {', 'handle_errors {'),
+            'a response of its own': ('\t\theader Referrer-Policy "no-referrer"\n\t}\n',
+                                      '\t\theader Referrer-Policy "no-referrer"\n\t\trespond 500\n\t}\n'),
+            'an error handler': ('\t\theader Referrer-Policy "no-referrer"\n\t}\n',
+                                 '\t\theader Referrer-Policy "no-referrer"\n\t\terror "gone" 410\n\t}\n'),
+            'no Referrer-Policy': ('\t\theader Referrer-Policy "no-referrer"\n\t}\n', '\t}\n'),
+            'other Referrer-Policy': ('header Referrer-Policy "no-referrer"\n\t}\n', 'header Referrer-Policy "origin"\n\t}\n'),
+            'no HSTS': ('\t\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"\n\t\t\tX-Content-Type-Options "nosniff"\n\t\t\t-Server\n\t\t\t-Via',
+                        '\t\t\tX-Content-Type-Options "nosniff"\n\t\t\t-Server\n\t\t\t-Via'),
+            'short HSTS': ('\t\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"\n\t\t\tX-Content-Type-Options "nosniff"\n\t\t\t-Server\n\t\t\t-Via',
+                           '\t\t\tStrict-Transport-Security "max-age=600; includeSubDomains"\n\t\t\tX-Content-Type-Options "nosniff"\n\t\t\t-Server\n\t\t\t-Via'),
+            'no nosniff': ('\t\t\tX-Content-Type-Options "nosniff"\n\t\t\t-Server\n\t\t\t-Via', '\t\t\t-Server\n\t\t\t-Via'),
+            'Server banner kept': ('\t\t\t-Server\n\t\t\t-Via', '\t\t\t-Via'),
+            'Server set again': ('\t\theader Referrer-Policy "no-referrer"\n', '\t\theader Referrer-Policy "no-referrer"\n\t\theader Server "Caddy"\n'),
+        }
+        for name, (old, new) in mutations.items():
+            with self.subTest(mutation=name):
+                # Given: the change applied to the own-errors route only
+                self.assertIn(old, OWN_ERRORS_BLOCK)
+                caddyfile = COMPLIANT_CADDYFILE.replace(OWN_ERRORS_BLOCK, OWN_ERRORS_BLOCK.replace(old, new, 1), 1)
+
+                # When
+                violations = verify.check_caddyfile(caddyfile)
+
+                # Then
+                self.assertIn('caddy-edge', rules(violations), name)
+
+    # ==================== ADAPTED CONFIGURATION TESTS ====================
+
+    def test_givenAdaptedRepositoryConfiguration_whenOwnErrorsChecked_thenNoProblem(self):
+        # Given / When
+        problems = verify.adapted_own_errors_problems(adapted(), 'api.example.com')
+
+        # Then
+        self.assertEqual([], problems)
+
+    def test_givenAdaptedOwnErrorsDeviations_whenChecked_thenProblem(self):
+        def other_statuses(errors):
+            own_errors_route(errors)['match'][0]['expression'] = '{http.error.status_code} in [413, 502]'
+
+        def own_response(errors):
+            own_errors_handlers(errors).append({'handler': 'static_response', 'status_code': 500})
+
+        def no_referrer_policy(errors):
+            for handler in own_errors_handlers(errors):
+                ((handler.get('response') or {}).get('set') or {}).pop('Referrer-Policy', None)
+
+        def no_hsts(errors):
+            for handler in own_errors_handlers(errors):
+                ((handler.get('response') or {}).get('set') or {}).pop('Strict-Transport-Security', None)
+
+        def server_kept(errors):
+            for handler in own_errors_handlers(errors):
+                ((handler.get('response') or {}).get('delete') or []).clear()
+
+        def server_set(errors):
+            own_errors_handlers(errors)[-1]['response']['set']['Server'] = ['Caddy']
+
+        for mutate in (other_statuses, own_response, no_referrer_policy, no_hsts, server_kept, server_set):
+            with self.subTest(mutation=mutate.__name__):
+                # Given
+                errors = copy.deepcopy(ADAPTED_ERRORS)
+                mutate(errors)
+
+                # When
+                problems = verify.adapted_own_errors_problems(adapted(errors), 'api.example.com')
+
+                # Then
+                self.assertNotEqual([], problems)
+
+    # ==================== LIVE RESPONSE TESTS ====================
+
+    EDGE_HEADERS = {'strict-transport-security': 'max-age=31536000; includeSubDomains',
+                    'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer'}
+
+    def test_givenCaddysOwn413WithTheEdgeHeaders_whenCompared_thenNoProblem(self):
+        # Given / When
+        problems = verify.own_error_problems(413, dict(self.EDGE_HEADERS, **{'content-length': '0'}), b'', 413)
+
+        # Then
+        self.assertEqual([], problems)
+
+    def test_givenOtherEdgeResponses_whenComparedWithTheOwn413_thenProblem(self):
+        cases = {
+            'the old edge': (413, {'server': 'Caddy', 'content-length': '0'}, b''),
+            'no HSTS': (413, {k: v for k, v in self.EDGE_HEADERS.items() if k != 'strict-transport-security'}, b''),
+            'no Referrer-Policy': (413, {k: v for k, v in self.EDGE_HEADERS.items() if k != 'referrer-policy'}, b''),
+            'Server banner': (413, dict(self.EDGE_HEADERS, server='Caddy'), b''),
+            'the API\'s 413': (413, dict(self.EDGE_HEADERS, **{'x-request-id': 'r1'}), b'{"status":413}'),
+            'a body': (413, self.EDGE_HEADERS, b'too large'),
+            'not the cap': (401, self.EDGE_HEADERS, b''),
+        }
+        for name, (status, headers, body) in cases.items():
+            with self.subTest(case=name):
+                # When
+                problems = verify.own_error_problems(status, headers, body, 413)
+
+                # Then
+                self.assertNotEqual([], problems)
+
+    def test_givenLiveAssertions_whenListed_thenOwn413CheckedWithTheEdgeAndBeforeTheLogScan(self):
+        # Given / When
+        names = list(verify.LIVE_ASSERTIONS)
+
+        # Then
+        self.assertEqual(names.index('live-edge-hides-console') + 1, names.index('live-edge-own-413'))
+        self.assertLess(names.index('live-edge-own-413'), names.index('live-no-secrets-in-logs'))
 
 
 if __name__ == '__main__':

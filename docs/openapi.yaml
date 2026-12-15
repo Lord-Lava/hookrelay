@@ -139,12 +139,11 @@ info:
     (health_uri /actuator/health/readiness on the management port; defect R9.2-D2): its
     handle_errors route answers the ServiceUnavailable problem with Retry-After and the edge's
     headers, while a 503 that the backend itself sends passes through unchanged and the 502 and
-    504 stay body-less. Caddy answers its own errors without the main route's headers: the 503
-    route sets them again, but the 413, 502 and 504, which no error route matches, get Caddy's
-    default answer with no Strict-Transport-Security, X-Content-Type-Options or Referrer-Policy and
-    with Server: Caddy (measured with the pinned Caddy 2.11.9 on 2026-12-15). The statement above
-    that the edge adds Strict-Transport-Security to every response is therefore not yet true for
-    those three; a follow-up gives them the edge headers. The retention job is disabled by default, so a
+    504 stay body-less. Caddy answers its own errors without the main route's headers, so its
+    error routes set them again: the 503 route with the problem body, and a header-only route for
+    the 413, 502 and 504 that keeps Caddy's status and empty body and adds Strict-Transport-Security,
+    X-Content-Type-Options and Referrer-Policy and removes the Server banner (measured with the pinned
+    Caddy 2.11.9 on 2026-12-15). The retention job is disabled by default, so a
     deployment without it keeps events, and their history, until it is enabled. Requests that
     match no operation are described in full by the x-unmatched-requests extension at the end of
     this document, the console's included.

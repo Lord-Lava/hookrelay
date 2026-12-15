@@ -96,7 +96,9 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
   trusts forwarded headers. It routes only to a ready backend (readiness on 9090, every 5 s); with no
   ready backend it answers 503 itself with the API's database problem document, `Retry-After: 2` and
   `Cache-Control: no-store` (the `handle_errors 503` route of `hookrelay-site.caddy`, R9.2-D2), while a
-  503 of the backend passes through unchanged and its own 502 and 504 stay body-less. Its
+  503 of the backend passes through unchanged and its own 413, 502 and 504 stay body-less but carry
+  the edge headers (a header-only `handle_errors 413 502 504` route: error routes start without the
+  main route's headers). Its
   access log deletes `X-Api-Key`, `Authorization`, `Proxy-Authorization` and cookies, and replaces
   credential query values (Keycloak's action tokens, `id_token_hint` and the others listed in
   `snippets/edge-hardening.caddy`) with `REDACTED`. Its global logger `edge-errors` (both

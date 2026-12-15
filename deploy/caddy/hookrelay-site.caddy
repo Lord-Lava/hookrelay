@@ -65,10 +65,10 @@ reverse_proxy backend:8080 {
 # it was stored, and it gets the API's database 503 (components.responses.ServiceUnavailable of
 # docs/openapi.yaml): the same problem body as the backend's, without its timestamp, with
 # Retry-After 2 and Cache-Control no-store. Error routes run with the headers of the main route
-# cleared (checked against the pinned image: Caddy's own 502, 503 and 413 carry no edge header), so
+# cleared (checked against the pinned image: without an error route Caddy's own 502, 503 and 413 carried no edge header), so
 # this route sets the edge headers again. A 503 that the backend itself sends is its response, not an
 # error, and passes through unchanged; Caddy's own 502 and 504 (the request may have been processed)
-# and every other status of its own are not matched here and keep Caddy's default, body-less answer.
+# keep Caddy's body-less answer (the route below only adds the edge headers).
 # With error routes on the server, Caddy logs every error at DEBUG, on all three sites: the Caddyfiles'
 # logger edge-errors keeps those entries (scripts/verify-compose-prod.py checks both, and `caddy adapt`).
 handle_errors 503 {
@@ -80,4 +80,15 @@ handle_errors 503 {
 		Cache-Control "no-store"
 	}
 	respond `{"type":"about:blank","title":"Service Unavailable","status":503,"detail":"Database is temporarily unavailable"}` 503
+}
+
+# Caddy's other own errors on this site (follow-up of R9.2-D2): 413 (the request_body cap above), 502 (the
+# upstream cannot be dialled or its connection fails) and 504 (no response header within
+# response_header_timeout). The route only sets the edge headers that error routes start without
+# (HSTS, nosniff, Referrer-Policy no-referrer, no Server or Via banner) and writes no response, so
+# Caddy keeps its status code and its empty body (checked against the pinned image: same status,
+# Content-Length 0). 502 and 504 get no problem body on purpose: the request may have been processed.
+handle_errors 413 502 504 {
+	import edge-headers
+	header Referrer-Policy "no-referrer"
 }

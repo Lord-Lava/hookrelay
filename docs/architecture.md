@@ -3843,6 +3843,21 @@ readiness check on a single instance (changes D-11). Caddy's own 413, 502 and 50
 of the edge headers and carry `Server: Caddy` (measured the same day); a follow-up gives them the
 edge headers.
 
+**Amendment (2026-12-15, follow-up of R9.2-D2): edge headers on Caddy's other own errors.** The API
+site gets a second, header-only error route, `handle_errors 413 502 504`: it imports `edge-headers`
+and sets `Referrer-Policy: no-referrer`, and writes no response, so Caddy keeps its status code and
+its empty body (measured with the pinned image: 413 for a body above the cap, 502 for a refused
+dial, 504 for a missing response header; each now with HSTS, nosniff and `Referrer-Policy`, without
+`Server`). 502 and 504 keep no problem body on purpose, because the request may have been processed.
+Rule `caddy-edge` requires exactly the two error routes and a route of header directives only for
+these statuses, rule `caddy-validate` checks the adapted handlers, and the live smoke's
+`live-edge-own-413` checks the 413 (announced with `Expect: 100-continue`, so no megabyte is sent).
+502 and 504 are not exercised live, since they need an upstream that fails while its health check
+passes. Not covered: the sign-in and dashboard sites' own errors, and the 400 and 431 that Go's HTTP
+server answers before any route; neither is part of the API contract. Alternative rejected: one
+catch-all header-only route for every other status (it would also give edge headers to any future
+error status of the site, but the matched set would no longer be the reviewed list).
+
 **Amendment (2026-12-15, follow-up of R9.2-D2): `deploy.sh` applies Caddy's configuration files.** Caddy
 reads its configuration only when it starts (`admin off`), and every file of `deploy/caddy/` is a
 single-file bind mount. A checkout replaces a changed file with a new one, while the running

@@ -75,8 +75,10 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
                         1 MiB (the configured 1MB is 1,000,000 bytes), sets the slow-client timeouts and header cap, disables the admin API,
                         has a global (default, error) logger that deletes the credential, cookie and
                         Referer headers and replaces or deletes every query value either site redacts,
-                        proxies only to backend:8080 and strips client forwarded headers; the smoke
-                        Caddyfile shares the same site snippet
+                        proxies only to backend:8080 and strips client forwarded headers; Caddy's own
+                        503 answers the API's database problem (R9.2-D2) and its own 413, 502 and
+                        504 keep their status and empty body with the edge headers (a header-only error
+                        route, follow-up of R9.2-D2); the smoke Caddyfile shares the same site snippet
   caddy-dashboard-site  the dashboard site of F.3 (H.3): HSTS, nosniff and its own Referrer-Policy
                         same-origin (never no-referrer, so never hookrelay-site.caddy), no Server or Via,
                         a body cap of at most 1MB and of at most 1KiB for /invitations/stash*, only
@@ -138,6 +140,10 @@ with its volumes:
   live-edge-hides-console     with the console enabled, /v1/console/me, /v1;x/console/me,
                               /v1/console;x/me and /v1/%63onsole/me answer 404 at the edge, while the
                               backend's own listener answers the console's 401 Bearer challenge
+  live-edge-own-413           a POST /v1/events announcing a body above the edge's 1MB cap (Content-Length
+                              with Expect: 100-continue, no body sent) gets Caddy's own 413 with an empty
+                              body, HSTS, nosniff, Referrer-Policy no-referrer and no Server, Via or
+                              X-Request-Id (follow-up of R9.2-D2)
   live-liveness-unpublished   the liveness probe answers 200 inside the backend container and 9090
                               has no host binding (that only Caddy may open it over edge is the
                               host policy's job, proved by deploy/egress/verify-egress.sh)
@@ -441,6 +447,11 @@ OWN_503_HEADERS = {'Content-Type': 'application/problem+json', 'Cache-Control': 
 # pinned image: the API site's handle_errors moves the error entries of all three sites there), so the
 # global options keep them visible through a logger of their own.
 ERROR_LOGGER_NAMESPACE = 'http.log.error'
+# Caddy's other own errors on the API site (follow-up of R9.2-D2): a header-only error route gives them the edge
+# headers, which error routes start without, and keeps Caddy's status and empty body.
+OWN_ERROR_STATUSES = ('413', '502', '504')
+OWN_ERROR_HEADERS = {'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+                     'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer'}
 BOGONS_V4 = ('0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
              '172.16.0.0/12', '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '192.168.0.0/16',
              '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/4', '240.0.0.0/4')
@@ -1833,12 +1844,17 @@ def check_own_503(body, problem=None, retry_after=None):
         require(False, f'DETAIL or RETRY_AFTER_SECONDS not found in {DATABASE_UNAVAILABILITY.relative_to(ROOT)}')
         return found
     blocks = handle_errors_blocks(body)
-    require(len(blocks) == 1 and blocks[0][0] == ['503'],
+    require(sorted(arguments for arguments, _ in blocks) == sorted([['503'], list(OWN_ERROR_STATUSES)]),
             f'handle_errors blocks {[arguments for arguments, _ in blocks]}, expected exactly one for status 503 '
-            '(Caddy\'s own 503 answers the API\'s database problem; 502, 504 and every other status keep Caddy\'s answer)')
-    if len(blocks) != 1:
+            f'and one for {" ".join(OWN_ERROR_STATUSES)} (Caddy\'s own 503 answers the API\'s database problem; its '
+            f'own {", ".join(OWN_ERROR_STATUSES)} keep Caddy\'s answer with the edge headers; no other status is matched)')
+    own_errors = [inner for arguments, inner in blocks if arguments == list(OWN_ERROR_STATUSES)]
+    if len(own_errors) == 1:
+        found += check_own_error_headers(own_errors[0])
+    own_503 = [inner for arguments, inner in blocks if arguments == ['503']]
+    if len(own_503) != 1:
         return found
-    inner = blocks[0][1]
+    inner = own_503[0]
     expected = dict(OWN_503_HEADERS, **{'Retry-After': str(retry_after)})
     for name, value in expected.items():
         require(re.search(rf'^\s*{re.escape(name)}\s+"{re.escape(value)}"\s*$', inner, re.MULTILINE),
@@ -1857,18 +1873,52 @@ def check_own_503(body, problem=None, retry_after=None):
     return found
 
 
-def adapted_own_503_problems(adapted, host, problem, retry_after):
-    """Problems of `caddy adapt` JSON for the own 503: the :443 server's error routes are exactly one
-    route for host, matching status 503 only, with the problem body, its headers and the edge headers,
-    and the global loggers take the error namespace as check_global_options requires."""
-    problems = []
+def check_own_error_headers(inner):
+    """Caddy's own 413, 502 and 504 of the API site (follow-up of R9.2-D2): a route of header directives only, which
+    sets the edge headers and removes the Server banner (and sets none), and writes no response of its own,
+    so Caddy keeps its status and empty body. The directive scan counts braces per line, also inside quoted
+    values; rule caddy-validate's check of the adapted handlers (adapted_own_errors_problems) is exact."""
+    found = []
+
+    def require(condition, detail):
+        if not condition:
+            found.append(Violation('caddy-edge', detail))
+
+    label = f'Caddy\'s own {", ".join(OWN_ERROR_STATUSES)}'
+    depth, directives = 0, []
+    for line in inner.splitlines():
+        words = line.split()
+        if not words or words[0].startswith('#'):
+            continue
+        if depth == 0 and words[0] != '}':
+            directives.append(words[0])
+        depth += line.count('{') - line.count('}')
+    require(directives and set(directives) == {'header'},
+            f'{label}: the error route has directives {directives}, expected header directives only '
+            '(no respond, error, reverse_proxy or other handler: Caddy keeps its status and empty body)')
+    for name, value in OWN_ERROR_HEADERS.items():
+        if name == 'Strict-Transport-Security':
+            hsts = re.search(r'Strict-Transport-Security\s+"max-age=(\d+);\s*includeSubDomains"', inner)
+            require(hsts and int(hsts.group(1)) >= 31_536_000,
+                    f'{label} do not set Strict-Transport-Security (error routes start without the edge headers)')
+        else:
+            require(re.search(rf'^\s*(header\s+)?{re.escape(name)}\s+"{re.escape(value)}"\s*$', inner, re.MULTILINE),
+                    f'{label} do not set {name} "{value}"')
+    require(re.search(r'^\s*-Server\s*$', inner, re.MULTILINE), f'{label} do not remove the Server banner')
+    require(not re.search(r'^\s*(header\s+)?Server\s', inner, re.MULTILINE), f'{label} set a Server header')
+    return found
+
+
+def adapted_error_routes(adapted, host):
+    """(problems, {match expressions: [handler, ...]}) of `caddy adapt` JSON: the :443 server must be the
+    only one with error routes, and they must be exactly one route for host."""
     servers = (((adapted.get('apps') or {}).get('http') or {}).get('servers') or {})
     with_errors = {name: server for name, server in servers.items() if (server.get('errors') or {}).get('routes')}
     if len(with_errors) != 1 or ':443' not in next(iter(with_errors.values())).get('listen', []):
-        return [f'servers with error routes {sorted(with_errors)}, expected only the :443 server']
+        return [f'servers with error routes {sorted(with_errors)}, expected only the :443 server'], {}
     routes = next(iter(with_errors.values()))['errors']['routes']
     if len(routes) != 1 or routes[0].get('match') != [{'host': [host]}]:
-        return [f'error routes {[route.get("match") for route in routes]}, expected one route for host {host}']
+        return [f'error routes {[route.get("match") for route in routes]}, expected one route for host {host}'], {}
 
     def walk(node, matches):
         for route in node.get('routes', []):
@@ -1879,28 +1929,68 @@ def adapted_own_503_problems(adapted, host, problem, retry_after):
                 else:
                     yield current, handler
 
-    handlers = list(walk({'routes': [dict(routes[0], match=[])]}, []))
-    expressions = sorted({tuple(matches) for matches, _ in handlers})
-    if expressions != [('{http.error.status_code} in [503]',)]:
-        problems.append(f'error handlers run under {expressions}, expected only {{http.error.status_code}} in [503]')
-    responses = [handler for _, handler in handlers if handler.get('handler') == 'static_response']
+    groups = {}
+    for matches, handler in walk({'routes': [dict(routes[0], match=[])]}, []):
+        groups.setdefault(tuple(matches), []).append(handler)
+    return [], groups
+
+
+def response_headers_of(handlers):
+    """(set, deleted) response headers of the headers handlers among handlers."""
+    headers, deleted = {}, set()
+    for handler in handlers:
+        if handler.get('handler') == 'headers':
+            response = handler.get('response') or {}
+            headers.update({name: values for name, values in (response.get('set') or {}).items()})
+            deleted.update(response.get('delete') or [])
+    return headers, deleted
+
+
+def adapted_own_errors_problems(adapted, host):
+    """Problems of `caddy adapt` JSON for Caddy's own 413, 502 and 504 (follow-up of R9.2-D2): their error handlers
+    are headers handlers only, which set the edge headers and delete Server."""
+    problems, groups = adapted_error_routes(adapted, host)
+    if problems:
+        return problems
+    expression = f'{{http.error.status_code}} in [{", ".join(OWN_ERROR_STATUSES)}]'
+    handlers = groups.get((expression,), [])
+    kinds = sorted({handler.get('handler') for handler in handlers})
+    if kinds != ['headers']:
+        return [f'error handlers under {expression}: {kinds}, expected headers handlers only']
+    headers, deleted = response_headers_of(handlers)
+    wrong = {name: headers.get(name) for name, value in OWN_ERROR_HEADERS.items() if headers.get(name) != [value]}
+    if wrong or 'Server' not in deleted or 'Server' in headers:
+        return [f'own {", ".join(OWN_ERROR_STATUSES)} headers differ: {wrong}, Server deleted: {"Server" in deleted}, '
+                f'set: {"Server" in headers}']
+    return []
+
+
+def adapted_own_503_problems(adapted, host, problem, retry_after):
+    """Problems of `caddy adapt` JSON for the own 503: the :443 server's error routes are exactly one
+    route for host, whose handlers run under status 503 or Caddy's own 413, 502 and 504 only; the 503's
+    carry the problem body, its headers and the edge headers (adapted_own_errors_problems checks the
+    others), and the global loggers take the error namespace as check_global_options requires."""
+    problems, groups = adapted_error_routes(adapted, host)
+    if problems:
+        return problems
+    expected_expressions = sorted([('{http.error.status_code} in [503]',),
+                                   (f'{{http.error.status_code}} in [{", ".join(OWN_ERROR_STATUSES)}]',)])
+    if sorted(groups) != expected_expressions:
+        problems.append(f'error handlers run under {sorted(groups)}, expected only {expected_expressions}')
+    handlers = groups.get(('{http.error.status_code} in [503]',), [])
+    responses = [handler for handler in handlers if handler.get('handler') == 'static_response']
     try:
         bodies = [(json.loads(handler.get('body', '')), handler.get('status_code')) for handler in responses]
     except ValueError:
         bodies = []
     if bodies not in ([(problem, 503)], [(problem, '503')]):
         problems.append(f'static responses {bodies}, expected the API\'s database problem with status 503')
-    headers, deleted = {}, set()
-    for _, handler in handlers:
-        if handler.get('handler') == 'headers':
-            response = handler.get('response') or {}
-            headers.update({name: values for name, values in (response.get('set') or {}).items()})
-            deleted.update(response.get('delete') or [])
+    headers, deleted = response_headers_of(handlers)
     expected = dict(OWN_503_HEADERS, **{'Retry-After': str(retry_after),
                                         'Strict-Transport-Security': 'max-age=31536000; includeSubDomains'})
     wrong = {name: headers.get(name) for name, value in expected.items() if headers.get(name) != [value]}
-    if wrong or 'Server' not in deleted:
-        problems.append(f'own 503 headers differ: {wrong}, Server deleted: {"Server" in deleted}')
+    if wrong or 'Server' not in deleted or 'Server' in headers:
+        problems.append(f'own 503 headers differ: {wrong}, Server deleted: {"Server" in deleted}, set: {"Server" in headers}')
     logs = ((adapted.get('logging') or {}).get('logs') or {})
     error_logs = [name for name, log in logs.items()
                   if ERROR_LOGGER_NAMESPACE in (log.get('include') or []) and log.get('level') == 'DEBUG']
@@ -2912,7 +3002,8 @@ def caddy_validate(image, caddy_dir):
             found.append(Violation('caddy-validate', 'the API\'s database problem constants were not found'))
         else:
             found += [Violation('caddy-validate', f'caddy adapt of {name}: {detail}')
-                      for detail in adapted_own_503_problems(adapted, 'api.example.com', problem, retry_after)]
+                      for detail in adapted_own_503_problems(adapted, 'api.example.com', problem, retry_after)
+                      + adapted_own_errors_problems(adapted, 'api.example.com')]
     return found
 
 
@@ -3390,7 +3481,8 @@ def load_compose_helpers():
 
 
 LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live-email-fake-provider', 'live-fresh-start', 'live-published-ports', 'live-tls-401-hsts',
-                   'live-edge-hides-management', 'live-edge-hides-console', 'live-liveness-unpublished',
+                   'live-edge-hides-management', 'live-edge-hides-console', 'live-edge-own-413',
+                   'live-liveness-unpublished',
                    'live-read-only',
                    'live-prod-profile', 'live-secrets-as-files', 'live-least-privilege',
                    'live-ingest-through-edge', 'live-broker-policies', 'live-auth-discovery',
@@ -3722,6 +3814,19 @@ class Live:
             return response.status, response_headers(response.getheaders()), response.read()
         finally:
             connection.close()
+
+    def oversized_post(self, path, length, timeout=10, host=API_HOST):
+        """POST path through Caddy with Content-Length length and Expect: 100-continue, never sending the
+        body: Caddy's request_body cap answers before reading it, so a cap test needs no megabyte upload
+        (which the server may reset while it is still being sent). Returns (status, headers, body)."""
+        context = ssl.create_default_context(cafile=str(self.cafile))
+        with socket.create_connection(('127.0.0.1', self.port), timeout=timeout) as raw, \
+                context.wrap_socket(raw, server_hostname=host) as connection:
+            connection.sendall((f'POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n'
+                                f'Content-Length: {length}\r\nExpect: 100-continue\r\n\r\n').encode())
+            response = http.client.HTTPResponse(connection, method='POST')
+            response.begin()
+            return response.status, response_headers(response.getheaders()), response.read()
 
     def keycloak_http(self, path, token):
         """Status line of GET path on Keycloak's own listener (127.0.0.1:8080 inside its container, bash
@@ -4069,6 +4174,21 @@ def own_503_problems(status, headers, body, problem, retry_after):
         document = None
     if document != problem:
         problems.append(f'body is not the API\'s database problem {problem}')
+    return problems
+
+
+def own_error_problems(status, headers, body, expected_status):
+    """How a response differs from Caddy's own error expected_status with the edge headers (follow-up of R9.2-D2):
+    Caddy's status, an empty body, HSTS, nosniff, Referrer-Policy no-referrer, no Server banner and no
+    X-Request-Id (the request never reached the API); an empty list when it matches."""
+    if status != expected_status:
+        return [f'HTTP {status}, expected {expected_status}']
+    expected = {name.lower(): value for name, value in OWN_ERROR_HEADERS.items()}
+    problems = [f'{name}: {headers.get(name)!r}, expected {value!r}' for name, value in expected.items()
+                if headers.get(name) != value]
+    problems += [f'{name} present' for name in ('server', 'via', 'x-request-id') if name in headers]
+    if body:
+        problems.append(f'a body of {len(body)} bytes, expected none')
     return problems
 
 
@@ -4700,6 +4820,22 @@ def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local', f
                          'at the edge: ' + ', '.join(f'{path} {code}' for path, code in console_edge.items())
                          + f'; 127.0.0.1:8080/v1/console/me inside the backend container: {backend_status}, '
                          f'WWW-Authenticate {CONSOLE_CHALLENGE if backend_challenge else "absent"}')
+
+            # Follow-up of R9.2-D2: Caddy's own 413 (the API site's 1MB request_body cap) keeps its status and empty
+            # body and now carries the edge headers. 502 and 504 share the route; they are checked statically
+            # and in `caddy adapt` (a live 502 or 504 needs a failing upstream that the health check still
+            # passes).
+            try:
+                status, headers, body = live.oversized_post('/v1/events', 1024 ** 2 + 1)
+                differences = own_error_problems(status, headers, body, 413)
+            except (OSError, ssl.SSLError, http.client.HTTPException) as error:
+                # A cap above the announced length answers 100 Continue and then waits for the body.
+                differences = [f'no answer: {type(error).__name__}']
+            report.check('live-edge-own-413', not differences,
+                         f'POST https://{API_HOST}/v1/events with Content-Length {1024 ** 2 + 1}: '
+                         + ('; '.join(differences) if differences else
+                            'Caddy\'s own 413 with an empty body, HSTS, nosniff and Referrer-Policy no-referrer, '
+                            'no Server, Via or X-Request-Id'))
 
             inside = live.exec('backend', 'bash', '-c', LIVENESS_PROBE)
             status_line = inside.stdout.strip()
