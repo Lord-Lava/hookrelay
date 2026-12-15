@@ -12,8 +12,8 @@ const glyphs = ['dead', 'delivered'] as const;
 
 <Panel as="figure" number={f.figureLabel.text} title={f.figureTitle.text} tag={f.figureTag.text} titleId="fig4-title">
   <div class="record">
-    <!-- A data table keeps its columns: in a very narrow page it scrolls sideways in its own
-         focusable region (WCAG 1.4.10 exempts data tables) instead of being clipped by the panel. -->
+    {/* A data table keeps its columns: in a very narrow page it scrolls sideways in its own
+         focusable region (WCAG 1.4.10 exempts data tables) instead of being clipped by the panel. */}
     <div class="record__scroll" role="region" tabindex="0" aria-labelledby="fig4-title">
     <table class="record__table">
       <caption class="visually-hidden">{f.figureTitle.text}</caption>
