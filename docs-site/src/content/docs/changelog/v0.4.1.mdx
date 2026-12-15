@@ -1,0 +1,58 @@
+---
+title: v0.4.1
+description: Changes in release v0.4.1.
+since: 0.4.1
+release: v0.4.1
+contractVersion: 0.2.0
+slug: changelog/v0.4.1
+---
+
+import Claim from '../../../components/Claim.astro';
+
+Contract version `0.2.0`: the documented requests, responses, statuses and headers are unchanged.
+The contract's descriptions now also cover the public edge's own `503`, the database `503` while the
+database stops, restarts or starts, and how the interval before an attempt is measured.
+
+## Changed
+
+- When no API instance is ready, for example while the database is unavailable, the public edge in
+  front of the API now answers `503` itself with the API's database problem document
+  (`application/problem+json`, without `timestamp` and `instance`), `Retry-After`,
+  `Cache-Control: no-store` and the edge's security headers, instead of an empty body. It carries
+  no `X-Request-Id`, because the request never reached the API. A `503` that the API sends itself
+  is unchanged.
+- When the database stops, restarts or is starting up, the API now answers with its database
+  `503`, `Retry-After` and `Cache-Control: no-store` instead of a `500`. A request whose commit the
+  stop interrupts is still answered with a `500`, because its outcome is unknown.
+- The contract now says what a `503` from the edge means for a new event:
+  <Claim id="sender-any-503-not-stored" />
+- The edge's `503` is no longer among the answers whose outcome is unknown:
+  <Claim id="sender-edge-outcome" />
+- The edge's own `413`, `502` and `504` now carry the `Strict-Transport-Security`,
+  `X-Content-Type-Options` and `Referrer-Policy` headers, and no `Server` header. Their statuses and
+  empty bodies are unchanged. The `431` and `400` that the edge answers for oversized headers or a
+  malformed request still carry none of these headers.
+
+## Fixed
+
+- Changing, disabling, enabling or deleting an endpoint, changing its subscriptions or rotating its
+  signing secret no longer holds up the deliveries of new events. Before, a URL change that moved
+  many queued deliveries delayed the webhooks of new events for that endpoint and for other
+  projects. Creating an endpoint no longer holds up the project's new events either.
+- Events that could not be passed to the service's internal message broker while it was
+  unreachable no longer wait out a growing delay, of up to a minute, after it recovers before they
+  fan out to your endpoints.
+- The random wait before a delivery's next attempt counts from the end of the failed attempt, and a
+  wait drawn near the top of its range could start the next attempt later than its jitter allows.
+  The top of the range is now lower: <Claim id="retry-intervals" />
+  <Claim id="retry-gap-start-to-start" />
+- A webhook is no longer sent once more, about a minute later, when the clock of the service's
+  database steps back while its attempt runs.
+- While sign-in is unavailable, a signed-in dashboard page whose session needs refreshing no longer
+  fails with a `500`. It shows that sign-in is temporarily unavailable, with a "Try again" link,
+  and keeps the session, which refreshes without a new sign-in once sign-in works again; if sign-in
+  completes such a refresh only after the dashboard stopped waiting for it, you sign in again at the
+  next refresh. In the same case, "Show all" of an event's data answers `503` with `Retry-After`,
+  "Stay signed in" keeps working, and an invitation page still shows its sign-in step.
+- The changelog entries of v0.3.2 and v0.4.0 now show the contract statements that they quote, and
+  no longer show a line of source code.

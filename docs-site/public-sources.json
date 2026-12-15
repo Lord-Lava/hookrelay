@@ -114,6 +114,10 @@
       "route": "/changelog/v0.4.0/"
     },
     {
+      "file": "docs-site/src/content/docs/changelog/v0.4.1.mdx",
+      "route": "/changelog/v0.4.1/"
+    },
+    {
       "file": "docs-site/src/content/docs/support.mdx",
       "route": "/support/"
     }
