@@ -114,6 +114,26 @@ class CheckBrandTest(unittest.TestCase):
         # Then: both words name the brand
         self.assertEqual(2, len(violations))
 
+    def test_givenFrozenTokenExtendedByHyphenOrDot_whenChecked_thenFails(self):
+        # Given: an accepted spelling continued into a longer identifier is a new brand identifier
+        self.write('frontend/src/lib/x.ts', "const a = 'name: hookrelay-other';\nconst b = 'hookrelay-dashboard.example';\n")
+
+        # When
+        violations, _ = self.scan(scope())
+
+        # Then
+        self.assertEqual(2, len(violations))
+
+    def test_givenFrozenTokenAtSentenceEnd_whenChecked_thenPasses(self):
+        # Given
+        self.write('frontend/src/lib/x.ts', '// The client is hookrelay-dashboard.\n')
+
+        # When
+        violations, _ = self.scan(scope())
+
+        # Then
+        self.assertEqual([], violations)
+
     def test_givenInternalEnvironmentVariable_whenChecked_thenPasses(self):
         # Given
         self.write('frontend/src/server/config.ts', "const name = 'HOOKRELAY_OIDC_ISSUER';\n")
