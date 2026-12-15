@@ -241,32 +241,47 @@ class CheckBrandTest(unittest.TestCase):
 
     # ==================== ASSERTED VALUE TESTS ====================
 
-    def test_givenEmailDefaultsDifferFromRegistry_whenChecked_thenEachIsReported(self):
-        # Given
+    def write_asserted(self, sender, product, launched, subdomain):
         self.write('backend/src/main/resources/application.yml',
-                   '      from-name: ${HOOKRELAY_EMAIL_FROM_NAME:Other}\n      product-name: Other\n')
-        self.write('deploy/compose.email.yml', '      HOOKRELAY_EMAIL_FROM_NAME: ${HOOKRELAY_EMAIL_FROM_NAME:-Other}\n')
-        self.write('deploy/.env.prod.example', 'HOOKRELAY_EMAIL_FROM_NAME=Other\n')
+                   f'      from-name: ${{HOOKRELAY_EMAIL_FROM_NAME:{sender}}}\n      product-name: {product}\n')
+        self.write('deploy/compose.email.yml', f'      HOOKRELAY_EMAIL_FROM_NAME: ${{HOOKRELAY_EMAIL_FROM_NAME:-{sender}}}\n')
+        self.write('deploy/.env.prod.example', f'HOOKRELAY_EMAIL_FROM_NAME={sender}\n')
+        self.write('docs-site/src/launch.ts', f'export const launched = {launched};\n')
+        self.write('deploy/bin/deploy.sh',
+                   f'\t\t[[ $domain =~ ^{subdomain}\\.$label(\\.$label)+$ && ! $domain =~ ^{subdomain}\\.(beta|staging)\\. ]] ||\n'
+                   f'\t\t[[ $domain =~ ^{subdomain}\\.$environment\\.$label(\\.$label)+$ ]] ||\n')
+
+    def test_givenAssertedValuesDifferFromRegistry_whenChecked_thenEachIsReported(self):
+        # Given
+        self.write_asserted('Other', 'Other', 'true', 'mail')
 
         # When
         violations = check_brand.asserted_value_violations(self.root, BRAND)
 
         # Then
-        self.assertEqual(4, len(violations))
+        self.assertEqual(len(check_brand.ASSERTED), len(violations))
+        self.assertTrue(all('the registry says' in violation for violation in violations))
 
-    def test_givenEmailDefaultsEqualToRegistry_whenChecked_thenPass(self):
+    def test_givenAssertedValuesEqualToRegistry_whenChecked_thenPass(self):
         # Given
-        sender, product = BRAND['senders']['fromName'], BRAND['productName']
-        self.write('backend/src/main/resources/application.yml',
-                   f'      from-name: ${{HOOKRELAY_EMAIL_FROM_NAME:{sender}}}\n      product-name: {product}\n')
-        self.write('deploy/compose.email.yml', f'      HOOKRELAY_EMAIL_FROM_NAME: ${{HOOKRELAY_EMAIL_FROM_NAME:-{sender}}}\n')
-        self.write('deploy/.env.prod.example', f'HOOKRELAY_EMAIL_FROM_NAME={sender}\n')
+        self.write_asserted(BRAND['senders']['fromName'], BRAND['productName'], 'false', BRAND['senders']['subdomain'])
 
         # When
         violations = check_brand.asserted_value_violations(self.root, BRAND)
 
         # Then
         self.assertEqual([], violations)
+
+    def test_givenDocsLaunchFlagDiffersFromIndexing_whenChecked_thenFails(self):
+        # Given: the docs site is indexed only once brand.indexing.docs says so (DD.6)
+        self.write_asserted(BRAND['senders']['fromName'], BRAND['productName'], 'true', BRAND['senders']['subdomain'])
+
+        # When
+        violations = check_brand.asserted_value_violations(self.root, BRAND)
+
+        # Then
+        self.assertEqual(1, len(violations))
+        self.assertIn('docs-site/src/launch.ts', violations[0])
 
     def test_givenFrozenIdentifierMissingFromDefinedIn_whenChecked_thenFails(self):
         # Given

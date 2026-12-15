@@ -2,9 +2,10 @@
 
 The single source of every brand-bearing value of the repository: the product name, the wordmark
 text, the domain and hosts, the repository, the documentation site's title and description, the
-sender name, and the design tokens (colour and typography first). The name, the domain and the mark
-are **provisional** (maintainer decision 72); a rebrand is one change to this directory, then one
-command. The maintainer decided on 2026-12-15 that `brand/brand.json` is the single source (MW-Q04,
+marketing site's origin and description, the indexing flags, the sender name and sending subdomain,
+and the design tokens (colour and typography first). The name, the domain and the mark are
+**provisional** (maintainer decision 72); a rebrand is one change to this directory and one command,
+plus the few asserted defaults outside it that the brand check then names (Rebrand procedure). The maintainer decided on 2026-12-15 that `brand/brand.json` is the single source (MW-Q04,
 reading #73 together with #75; ADR-039's amendment of 2026-12-16).
 
 Nothing here changes a wire identifier. The identifiers that keep their spelling, and the ones that
@@ -41,7 +42,25 @@ job, so an edited output, or a registry change without its outputs, fails the pu
 Values that live outside the generated files are **asserted** equal to the registry by
 `scripts/check-brand.py`: the backend's `hookrelay.notification.email.product-name` and the
 `from-name` default in `backend/src/main/resources/application.yml`, the `from-name` default of
-`deploy/compose.email.yml` and the example in `deploy/.env.prod.example`.
+`deploy/compose.email.yml` and the example in `deploy/.env.prod.example` (all `senders.fromName` or
+`productName`); the documentation site's `launched` flag in `docs-site/src/launch.ts`
+(`indexing.docs`); and the sending subdomain of `check_notify_sender` in `deploy/bin/deploy.sh`
+(`senders.subdomain`). They are edited by hand after a rebrand; the check names each one.
+
+## Metadata values
+
+| Field | Use | Consumer today |
+|---|---|---|
+| `domain`, `hosts.*` | The product's public hosts (`docs`, `api`, `app`, `auth` under the domain) | `docs-site/src/brand.ts` (`origins`) |
+| `docs.siteTitle`, `docs.siteDescription` | The documentation site's title and default description | `docs-site/src/brand.ts` |
+| `marketing.origin` | The marketing site's origin for canonical links, Open Graph, JSON-LD and `security.txt`. Never the product's domain or a subdomain of it (plan SEC-15; `registry_problems()` in `scripts/brand_registry.py` refuses one); a reserved `.invalid` name until the site's own domain is decided (MW.6) | The marketing site's generated module, when it lands (below) |
+| `marketing.description` | The marketing site's default description where a page has none (meta, Open Graph, JSON-LD) | The same |
+| `indexing.docs`, `indexing.marketing` | Whether each site may be indexed. Both `false` until the naming decision; each is flipped once, in its own reviewed change (DD.6; MW-D22 at MW.9) | `indexing.docs` is asserted equal to `docs-site/src/launch.ts`; `indexing.marketing` is read by the marketing site's module when it lands |
+| `senders.fromName`, `senders.subdomain` | Every sender's display name; the first label of every sending domain (`notify.<domain>` in production, `notify.<environment>.<domain>` on the beta and staging hosts) | Asserted (above); Keycloak's SMTP sender name |
+| `contacts.supportMailbox`, `github.*` | The support address's local part on the domain; the public repository | `docs-site/src/brand.ts` |
+
+Open Graph and JSON-LD need no fields of their own: the site name and the organisation name are
+`productName`, the URL is the site's origin and the description is the site's description.
 
 Keycloak reads the registry at deploy time: `deploy/keycloak/realm/hookrelay-realm.json` carries the
 token `@BRAND_PRODUCT_NAME@` in the realm's `displayName` and in the client names of
@@ -149,8 +168,9 @@ same primitives and roles as `generated/tokens.css`, which also keeps the block 
 reader parses. Whichever of the two changes merges second does the following:
 
 1. `scripts/build-brand.py` gains an output for the marketing site's brand module with the site's
-   current export shape, generated from `brand.json`, and `check-scope.json` lists it under
-   `generated`.
+   current export shape, generated from `brand.json` (its `siteOrigin` from `marketing.origin`), plus
+   `indexing.marketing` for its robots header and sitemap (MW-D22), and `check-scope.json` lists it
+   under `generated`.
 2. The site replaces its interim token file with `brand/generated/tokens.css` (copied by the build
    step or imported), keeping in its own CSS only what a surface owns: layout widths, section gaps,
    control heights, shadows, the backdrop and the motion pause control. Its contrast test reads the
@@ -159,21 +179,30 @@ reader parses. Whichever of the two changes merges second does the following:
    verbatim copies of the contract sources, which keep the contract spelling).
 4. The marketing rebrand test joins the rehearsal.
 
-The `llms.txt` files of both sites (MW-Q30) read the product name, the description and the origins
-from the generated modules, so they follow a rebrand too.
+The registry holds what an `llms.txt` index (MW-Q30, not at launch) needs: the product name, each
+site's description (`docs.siteDescription`, `marketing.description`), the origins (the docs host
+and `marketing.origin`) and the indexing flags, so a file is published only while its site's flag is
+`true`. Today the documentation module exports the name, the description and the origins; the
+marketing site reads its values once step 1 above generates its module. Neither site has an
+`llms.txt` yet.
 
 ## Rebrand procedure
 
 1. Edit `brand.json` (never `contractSources`, which follows `docs/openapi.yaml` and
    `docs/receiving-webhooks.md`).
 2. `python3 scripts/build-brand.py`, then `python3 scripts/check-brand.py` and
-   `python3 scripts/build-brand.py --rehearse`; run every surface's tests and the documentation
-   site's rebrand test.
-3. The backend's documentation tests then fail until the contract texts that quote the
+   `python3 scripts/build-brand.py --rehearse`.
+3. Update the asserted values that `check-brand.py` reports (`asserted-value` lines): the
+   `product-name` and the `from-name` default in `backend/src/main/resources/application.yml`, the
+   `from-name` default in `deploy/compose.email.yml` and `HOOKRELAY_EMAIL_FROM_NAME` in
+   `deploy/.env.prod.example`, and, if `senders.subdomain` changed, `check_notify_sender` in
+   `deploy/bin/deploy.sh`. Rerun the check until it passes, then run every surface's tests and the
+   documentation site's rebrand test.
+4. The backend's documentation tests then fail until the contract texts that quote the
    `User-Agent` follow: announce the new `User-Agent` to customers first (MW-Q03.4).
-4. An existing Keycloak realm is not re-imported: change its `displayName` and client names with a
+5. An existing Keycloak realm is not re-imported: change its `displayName` and client names with a
    change script (`deploy/keycloak/changes/README.md`).
-5. Regenerate the screenshots that show the name.
+6. Regenerate the screenshots that show the name.
 
 Domains, sender domains, the issuer host and the repository name move in the rebrand release with
 their own compatibility plans; they are not a registry edit alone.

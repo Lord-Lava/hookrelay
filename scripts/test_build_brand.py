@@ -44,6 +44,11 @@ class BuildBrandTest(unittest.TestCase):
             'host with a dot': lambda brand: brand['hosts'].update({'api': 'api.x'}),
             'comma in the sender name': lambda brand: brand['senders'].update({'fromName': 'A, B'}),
             'string for a boolean': lambda brand: brand.update({'provisional': 'yes'}),
+            'string for an indexing flag': lambda brand: brand['indexing'].update({'marketing': 'no'}),
+            'unknown indexing surface': lambda brand: brand['indexing'].update({'dashboard': False}),
+            'plain-HTTP marketing origin': lambda brand: brand['marketing'].update({'origin': 'http://site.example'}),
+            'marketing origin with a path': lambda brand: brand['marketing'].update({'origin': 'https://site.example/x'}),
+            'sender subdomain with a dot': lambda brand: brand['senders'].update({'subdomain': 'notify.x'}),
         }
         for name, change in cases.items():
             with self.subTest(name):
@@ -56,6 +61,36 @@ class BuildBrandTest(unittest.TestCase):
 
                 # Then
                 self.assertTrue(problems, name)
+
+    def test_givenRepositoryRegistry_whenLoaded_thenNothingIndexedBeforeTheNameIsFinal(self):
+        # When
+        brand = brand_registry.load_brand()
+
+        # Then: MW-D22 and DD.6 flip these, each in its own reviewed change
+        self.assertEqual({'docs': False, 'marketing': False}, brand['indexing'])
+        self.assertTrue(brand['marketing']['origin'].startswith('https://'))
+        self.assertTrue(brand['marketing']['description'])
+        self.assertTrue(brand['senders']['subdomain'])
+
+    def test_givenMarketingOriginOnTheProductDomain_whenValidated_thenRefused(self):
+        for origin in (f'https://{BRAND["domain"]}', f'https://www.{BRAND["domain"]}', f'https://WWW.{BRAND["domain"]}'):
+            with self.subTest(origin):
+                # Given: the marketing site is never served on the product's domain (plan SEC-15)
+                brand = copy.deepcopy(BRAND)
+                brand['marketing']['origin'] = origin
+
+                # When
+                problems = brand_registry.registry_problems(brand)
+
+                # Then
+                self.assertTrue(problems)
+
+    def test_givenRepositoryMarketingOrigin_whenValidated_thenNoProblem(self):
+        # When
+        problems = brand_registry.registry_problems(BRAND)
+
+        # Then
+        self.assertEqual([], problems)
 
     def test_givenUnsupportedSchemaKeyword_whenValidated_thenRefused(self):
         # When / Then
@@ -253,6 +288,15 @@ class BuildBrandTest(unittest.TestCase):
         # Then
         self.assertEqual(current['brand/generated/tokens.css'], rebranded['brand/generated/tokens.css'])
         self.assertEqual(current['brand/generated/tokens.json'], rebranded['brand/generated/tokens.json'])
+
+    def test_givenSentinelBrand_whenSwapped_thenMarketingOriginReplacedAndIndexingKept(self):
+        # When
+        sentinel = build_brand.sentinel_brand(BRAND)
+
+        # Then
+        self.assertEqual(build_brand.SENTINEL['marketingOrigin'], sentinel['marketing']['origin'])
+        self.assertEqual(BRAND['indexing'], sentinel['indexing'])
+        self.assertEqual([], brand_registry.registry_problems(sentinel))
 
     def test_givenRegistryFieldTheSentinelMisses_whenRehearsed_thenFails(self):
         # Given: a brand value the sentinel swap does not know about
