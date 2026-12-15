@@ -3,7 +3,7 @@
 // does (redirecting /x.html to /x), then breaks one rule.
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { check, MISSING_PATH, policyInvariantProblems, productionOrigins, requestPath, unsafeCharacter, type Fetched, type Fetcher } from '../scripts/check-deployment.ts';
+import { check, MISSING_PATH, NOT_FOUND_CACHE_CONTROL, policyInvariantProblems, productionOrigins, requestPath, unsafeCharacter, type Fetched, type Fetcher } from '../scripts/check-deployment.ts';
 import { ASSET_CACHE_CONTROL, ASSET_PATTERN, expectedPolicy, headersFor, PAGE_HEADERS, parseHeaders } from '../scripts/lib/headers-policy.ts';
 
 const TAG = 'v0.3.3';
@@ -30,7 +30,9 @@ function tree(headers = HEADERS): Map<string, Buffer> {
 
 /**
  * A host that serves `files` the way Cloudflare Pages does (a request for x.html or dir/index.html is
- * redirected to x or dir/, and x serves x.html), then lets one change alter a response.
+ * redirected to x or dir/, x serves x.html, and a not-found answer carries Cache-Control: no-store
+ * whatever _headers sets, as docs-deploy run 49562291141 observed), then lets one change alter a
+ * response.
  */
 function host(files: Map<string, Buffer>, change: (pathname: string, response: Fetched) => void = () => {}): Fetcher {
   const rules = parseHeaders(files.get('_headers')!.toString('utf8'));
@@ -46,7 +48,8 @@ function host(files: Map<string, Buffer>, change: (pathname: string, response: F
         : files.has(pathname.slice(1)) ? pathname.slice(1) : `${pathname.slice(1)}.html`;
       const body = files.get(file);
       response = body === undefined || file === '_headers' || file === '404.html'
-        ? { status: 404, headers, body: files.get('404.html')! } : { status: 200, headers, body };
+        ? { status: 404, headers: new Map([...headers, ['cache-control', [NOT_FOUND_CACHE_CONTROL]]]), body: files.get('404.html')! }
+        : { status: 200, headers, body };
     }
     change(pathname, response);
     return response;
@@ -151,6 +154,42 @@ describe('post-deploy check', () => {
       'deployment: docs.example.org/api/: status 301, expected 200 (redirect to https://elsewhere.example/)',
       `deployment: docs.example.org${MISSING_PATH}: status 200, expected 404`,
     ]) assert.ok(problems.includes(expected), `${expected}\n${problems.join('\n')}`);
+  });
+
+  test('givenNotFoundAnswerWithAnotherCacheControl_whenChecked_thenFails', async () => {
+    // Given: the not-found answer is cacheable, which neither Cloudflare's no-store nor _headers allows
+    const problems = await run('https://docs-project.pages.dev', host(tree(), (pathname, response) => {
+      if (pathname === MISSING_PATH) response.headers.set('cache-control', ['public, max-age=3600']);
+    }));
+
+    // Then: the only problems are those of the not-found answer's Cache-Control
+    assert.deepEqual(problems, [
+      `deployment: docs-project.pages.dev${MISSING_PATH}: header cache-control is "public, max-age=3600", not a reviewed value`,
+      `deployment: docs-project.pages.dev${MISSING_PATH}: header cache-control is "public, max-age=3600", the uploaded _headers sets "${PAGE_HEADERS['Cache-Control']}"`,
+    ]);
+  });
+
+  test('givenPageAnsweringNoStore_whenChecked_thenFailsBecauseOnlyTheNotFoundAnswerMayDoSo', async () => {
+    // Given: an existing page served with the not-found answer's Cache-Control
+    const problems = await run('https://docs-project.pages.dev', host(tree(), (pathname, response) => {
+      if (pathname === '/api/') response.headers.set('cache-control', [NOT_FOUND_CACHE_CONTROL]);
+    }));
+
+    // Then
+    assert.deepEqual(problems, [
+      'deployment: docs-project.pages.dev/api/: header cache-control is "no-store", not a reviewed value',
+      `deployment: docs-project.pages.dev/api/: header cache-control is "no-store", the uploaded _headers sets "${PAGE_HEADERS['Cache-Control']}"`,
+    ]);
+  });
+
+  test('givenNotFoundAnswerWithTheUploadedCacheControl_whenChecked_thenPasses', async () => {
+    // Given: a host that, unlike Cloudflare today, applies _headers' Cache-Control to the not-found answer
+    const problems = await run('https://docs-project.pages.dev', host(tree(), (pathname, response) => {
+      if (pathname === MISSING_PATH) response.headers.set('cache-control', [PAGE_HEADERS['Cache-Control']!]);
+    }));
+
+    // Then
+    assert.deepEqual(problems, []);
   });
 
   test('givenServedValuesWithLineBreaksOrControlCharacters_whenReported_thenOneLineEachWithoutThem', async () => {

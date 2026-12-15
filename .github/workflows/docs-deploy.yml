@@ -482,6 +482,16 @@ jobs:
         env:
           DIST_SHA256: ${{ needs.build.outputs.dist_sha256 }}
         run: node scripts/assemble-versions.ts unpack --archive "$RUNNER_TEMP/docs-dist/docs-dist.tar" --sha256 "$DIST_SHA256" --out "$RUNNER_TEMP/site"
+      - name: Check out the post-deploy checker of the workflow's own commit
+        # Verification tooling, like docs-site/deploy: a reviewed fix to the checker also applies to a
+        # release tagged before it. The tag's upload and its _headers stay the expectation.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-checker
+          sparse-checkout: docs-site
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Post-deploy check of the preview (every route, headers, CSP, noindex, no injected script, release.json, versions.json)
         # Up to five attempts 30 s apart while the branch alias moves to the new deployment; every
         # attempt's problems are printed, and only a complete pass counts.
@@ -491,7 +501,7 @@ jobs:
           RELEASE_SHA256: ${{ needs.build.outputs.release_sha256 }}
         run: |
           for attempt in 1 2 3 4 5; do
-            if node scripts/check-deployment.ts --preview release-check --site "$RUNNER_TEMP/site" --tag "$RELEASE_TAG" \
+            if node "$GITHUB_WORKSPACE/workflow-checker/docs-site/scripts/check-deployment.ts" --preview release-check --site "$RUNNER_TEMP/site" --tag "$RELEASE_TAG" \
               --commit "$DOCS_SHA" --artefact-sha256 "$RELEASE_SHA256"; then
               exit 0
             fi
@@ -630,6 +640,16 @@ jobs:
         env:
           DIST_SHA256: ${{ needs.build.outputs.dist_sha256 }}
         run: node scripts/assemble-versions.ts unpack --archive "$RUNNER_TEMP/docs-dist/docs-dist.tar" --sha256 "$DIST_SHA256" --out "$RUNNER_TEMP/site"
+      - name: Check out the post-deploy checker of the workflow's own commit
+        # Verification tooling, like docs-site/deploy: a reviewed fix to the checker also applies to a
+        # release tagged before it. The tag's upload and its _headers stay the expectation.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-checker
+          sparse-checkout: docs-site
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Post-deploy check of production (the pages.dev host, and the custom domain once it answers)
         # A failure fails the run; the runbook's rollback follows at once (no automatic rollback).
         env:
@@ -638,7 +658,7 @@ jobs:
           RELEASE_SHA256: ${{ needs.build.outputs.release_sha256 }}
         run: |
           for attempt in 1 2 3 4 5; do
-            if node scripts/check-deployment.ts --production --site "$RUNNER_TEMP/site" --tag "$RELEASE_TAG" \
+            if node "$GITHUB_WORKSPACE/workflow-checker/docs-site/scripts/check-deployment.ts" --production --site "$RUNNER_TEMP/site" --tag "$RELEASE_TAG" \
               --commit "$DOCS_SHA" --artefact-sha256 "$RELEASE_SHA256"; then
               exit 0
             fi
