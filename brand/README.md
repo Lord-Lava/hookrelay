@@ -131,9 +131,14 @@ spelling of the current brand outside the accepted identifiers, on a registry fi
 and on any token output the brand changes. The documentation site's own rebrand test
 (`docs-site/scripts/rebrand-test.ts`) builds the whole site with a sentinel brand in its gates.
 
-Not covered yet: a full build of the dashboard under a sentinel brand. The dashboard's source holds no
-brand string outside its generated module (the brand check) and the module follows the registry (the
-rehearsal); its unit and end-to-end tests read the module.
+The email templates are rehearsed in the backend's unit tests: `EmailTemplatesTest` renders every
+template with the sentinel as the email `product-name` and fails on any spelling of the current
+name in the subject, the text or the HTML.
+
+Not covered yet (a deviation from MW.1's acceptance criterion 3, for the maintainer to confirm): a
+full build of the dashboard under a sentinel brand. The dashboard's source holds no brand string
+outside its generated module (the brand check) and the module follows the registry (the rehearsal);
+its unit and end-to-end tests read the module.
 
 ## Design tokens
 
