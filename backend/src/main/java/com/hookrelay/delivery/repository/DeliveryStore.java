@@ -68,7 +68,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * and 3 run again for the workers still free over the remaining candidates. The over-selection lets
  * a claim that runs at the same moment as other instances' claims take the next oldest candidates
  * instead of skipping the same ones and coming back empty, however few workers it has free
- * (remediation step R5.4b, finding F3).
+ * (remediation step R5.4b, finding F3). A claim with candidates commits without waiting for its WAL
+ * flush ({@link #CLAIM_ASYNCHRONOUS_COMMIT}, which also states why that is safe).
  *
  * <p>Housekeeping. {@link #recoverExpiredLeases(int)} and {@link #expireHorizons(int)} process at
  * most one batch of rows per call, selected with {@code FOR UPDATE SKIP LOCKED}, so they never wait
@@ -343,6 +344,27 @@ public class DeliveryStore {
       LIMIT ?
       FOR UPDATE OF c SKIP LOCKED
       """;
+
+  /**
+   * Run before statement 2 of a claim that has candidates and a transaction of its own: the claim
+   * transaction's commit does not wait for its WAL to reach disk (remediation analysis of staging
+   * game day 2, defect R9.2-GD2-ISOLATION, PR-4; ADR-017 amendment of 2026-12-15). One flush less
+   * on the dispatch thread for every claim, which an endpoint's serial lane (one attempt in flight,
+   * D-02) waits for between two attempts. {@code SET LOCAL} ends with the transaction, committed or
+   * rolled back, so the pooled connection and every other transaction keep {@code
+   * synchronous_commit = on}; a claim that joined a caller's transaction does not run it, so the
+   * caller's commit stays synchronous.
+   *
+   * <p>Durability. A server crash within about three {@code wal_writer_delay} (600 ms by default)
+   * of the commit can lose the claim; it never corrupts anything. A lost claim only loses a lease:
+   * recovery leaves the row queued as before the claim, without the lease token, and the worker
+   * that received the claim is fenced at {@link #startAttempt}, which requires that token. No
+   * attempt can follow a claim that is not durable: {@code startAttempt} commits synchronously
+   * before the worker sends the request, and PostgreSQL flushes its WAL in order, so that flush
+   * also makes the earlier claim durable. Every other transaction that depends on a claim (start,
+   * release, hand-back, finish) commits synchronously too.
+   */
+  static final String CLAIM_ASYNCHRONOUS_COMMIT = "SET LOCAL synchronous_commit = off";
 
   /**
    * Statement 3: the fenced claim. A fresh READ COMMITTED snapshot re-checks every predicate of
@@ -1025,7 +1047,7 @@ public class DeliveryStore {
               perProjectBatch,
               widestClaim * CANDIDATE_OVERSELECTION);
       afterCandidates.run();
-      return lockAndClaim(candidates, free, owner, lease, afterLocks);
+      return lockAndClaim(candidates, free, owner, lease, afterLocks, tx.isNewTransaction());
     });
   }
 
@@ -1039,7 +1061,8 @@ public class DeliveryStore {
     return transactions.execute(tx -> {
       List<Candidate> candidates =
           jdbc.query(CLAIM_CANDIDATE_ROW, (rs, row) -> candidate(rs), projectId, id);
-      return lockAndClaim(candidates, 1, owner, lease, () -> {}).stream().findFirst();
+      return lockAndClaim(candidates, 1, owner, lease, () -> {}, tx.isNewTransaction()).stream()
+          .findFirst();
     });
   }
 
@@ -1078,12 +1101,21 @@ public class DeliveryStore {
    * empty). So when statement 3 drops rows of a statement 2 that locked every row it was asked for,
    * both run again for the workers still free, over the candidates not locked yet. Each round locks
    * at least one more candidate, and another round needs a row that another instance committed in
-   * between, so the rounds end. {@code afterLocks} runs once, after the first statement 2.
+   * between, so the rounds end. {@code afterLocks} runs once, after the first statement 2. When the
+   * claim has a transaction of its own ({@code ownTransaction}), that transaction commits
+   * asynchronously ({@link #CLAIM_ASYNCHRONOUS_COMMIT}); a claim that joined a caller's transaction
+   * leaves the caller's commit as it is.
    */
   private List<Delivery> lockAndClaim(
-      List<Candidate> candidates, int free, String owner, Duration lease, Runnable afterLocks) {
+      List<Candidate> candidates,
+      int free,
+      String owner,
+      Duration lease,
+      Runnable afterLocks,
+      boolean ownTransaction) {
     if (candidates.isEmpty()) return List.of();
     CLAIMABLE.forEach(status -> status.requireTransitionTo(DeliveryStatus.IN_PROGRESS));
+    if (ownTransaction) jdbc.execute(CLAIM_ASYNCHRONOUS_COMMIT);
     List<Delivery> claimed = new ArrayList<>();
     List<Candidate> remaining = candidates;
     Runnable hook = afterLocks;

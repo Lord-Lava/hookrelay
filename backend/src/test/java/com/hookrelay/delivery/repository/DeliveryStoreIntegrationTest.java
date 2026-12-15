@@ -64,8 +64,11 @@ import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.jdbc.support.SqlArrayValue;
+import org.springframework.transaction.support.TransactionTemplate;
 
 class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
   private FanoutStore fanouts;
@@ -4094,6 +4097,110 @@ class DeliveryStoreIntegrationTest extends AbstractDeliveryIntegrationTest {
     assertThat(deliveries.find(project, head).orElseThrow().status())
         .isEqualTo(DeliveryStatus.PENDING);
     assertThat(endpointsWithTwoInFlight()).isEmpty();
+  }
+
+  // ==================== CLAIM COMMIT TESTS ====================
+
+  /**
+   * The claim transaction commits without waiting for its WAL flush (ADR-017 amendment of
+   * 2026-12-15): {@code synchronous_commit} is {@code off} inside it, set with {@code SET LOCAL}.
+   */
+  @Test
+  void givenDueDelivery_whenClaimBatch_thenClaimTransactionCommitsAsynchronously() {
+    // Given
+    List<UUID> endpoints = endpoints(project, 1);
+    UUID due = fanOut(project, endpoints).getFirst();
+    AtomicReference<String> insideClaim = new AtomicReference<>();
+
+    // When: the setting is read inside the claim transaction, after its control rows are locked
+    List<Delivery> claimed =
+        deliveries.claimBatch(
+            "async-node",
+            LEASE,
+            16,
+            16,
+            Set.of(),
+            () -> {},
+            () ->
+                insideClaim.set(
+                    jdbc.queryForObject(
+                        "SELECT current_setting('synchronous_commit')", String.class)));
+
+    // Then
+    assertThat(claimed).extracting(Delivery::id).containsExactly(due);
+    assertThat(insideClaim.get()).isEqualTo("off");
+  }
+
+  /**
+   * A claim that joins its caller's transaction leaves that transaction's commit synchronous: only
+   * a claim's own transaction may lose its commit in a crash.
+   */
+  @Test
+  void givenClaimInsideCallersTransaction_whenClaimBatch_thenCallersCommitStaysSynchronous() {
+    // Given
+    List<UUID> endpoints = endpoints(project, 1);
+    UUID due = fanOut(project, endpoints).getFirst();
+
+    // When: the claim joins a transaction its caller opened
+    String afterClaim =
+        tx.execute(status -> {
+          assertThat(deliveries.claimBatch("joined-node", LEASE, 16, 16, Set.of()))
+              .extracting(Delivery::id)
+              .containsExactly(due);
+          return jdbc.queryForObject("SELECT current_setting('synchronous_commit')", String.class);
+        });
+
+    // Then
+    assertThat(afterClaim).isEqualTo("on");
+  }
+
+  /**
+   * {@code SET LOCAL} ends with the claim transaction, committed or rolled back, so the pooled
+   * connection, and the {@code startAttempt} and {@code finishAttempt} transactions that later run
+   * on it, keep the session's synchronous commit.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void givenClaimOnOneConnection_whenClaimEnds_thenConnectionKeepsSynchronousCommit(
+      boolean commits) {
+    // Given: a store whose every statement runs on one connection
+    SingleConnectionDataSource connection =
+        new SingleConnectionDataSource(
+            source.getUrl(), postgres.getUsername(), postgres.getPassword(), true);
+    try {
+      JdbcTemplate single = new JdbcTemplate(connection);
+      DeliveryStore store =
+          new DeliveryStore(
+              single,
+              new TransactionTemplate(new DataSourceTransactionManager(connection)),
+              retryScheduler,
+              new NoOpDeliveryMutationListener());
+      List<UUID> endpoints = endpoints(project, 1);
+      fanOut(project, endpoints);
+      assertThat(single.queryForObject("SHOW synchronous_commit", String.class)).isEqualTo("on");
+
+      // When: a claim commits, or fails after its control rows are locked and rolls back
+      Runnable afterLocks =
+          commits
+              ? () -> {}
+              : () -> {
+                throw new IllegalStateException("claim failed after statement 2");
+              };
+      try {
+        store.claimBatch("single-node", LEASE, 16, 16, Set.of(), () -> {}, afterLocks);
+      } catch (IllegalStateException expected) {
+        assertThat(commits).isFalse();
+      }
+
+      // Then
+      assertThat(single.queryForObject("SHOW synchronous_commit", String.class)).isEqualTo("on");
+      assertThat(
+              jdbc.queryForObject(
+                  "SELECT count(*) FROM deliveries WHERE status='IN_PROGRESS'", Integer.class))
+          .isEqualTo(commits ? 1 : 0);
+    } finally {
+      connection.destroy();
+    }
   }
 
   // ==================== CLAIM TEST HELPERS ====================

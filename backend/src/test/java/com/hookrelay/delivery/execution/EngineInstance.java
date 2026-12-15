@@ -93,6 +93,7 @@ final class EngineInstance implements AutoCloseable {
   private final WebhookSigner signer;
   private final SsrfSafeWebhookTransport http;
   private final ThreadRecordingTransport transport;
+  private final DeliveryWorker worker;
   private final ThreadPoolExecutor workerPool;
   private final DeliveryDispatcherProperties dispatcherProperties;
   private final DeliveryDispatcher dispatcher;
@@ -138,7 +139,7 @@ final class EngineInstance implements AutoCloseable {
             transportProperties,
             shared.sslBundles());
     this.transport = new ThreadRecordingTransport(http);
-    RecordingWorker worker =
+    this.worker =
         new RecordingWorker(
             store,
             fanoutStore,
@@ -271,6 +272,26 @@ final class EngineInstance implements AutoCloseable {
       return transport.send(claimed.destinationUrl(), body, headers);
     } catch (TransportException failure) {
       throw new CompletionException(failure);
+    }
+  }
+
+  /**
+   * Runs the production {@code DeliveryWorker.process} for a claim this test obtained, on one of
+   * this instance's {@code delivery-worker-N} threads, as the dispatcher would after the claim
+   * committed; returns what {@code process} returned.
+   */
+  DeliveryStatus processAsWorker(UUID projectId, UUID deliveryId, UUID leaseToken) {
+    Future<DeliveryStatus> processed =
+        workerPool.submit(() -> worker.process(projectId, deliveryId, leaseToken));
+    try {
+      return processed.get(CALL_BOUND.toMillis(), TimeUnit.MILLISECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new AssertionError("Interrupted while the worker processed " + deliveryId, interrupted);
+    } catch (ExecutionException failure) {
+      throw new AssertionError("The worker failed on " + deliveryId, failure.getCause());
+    } catch (TimeoutException timeout) {
+      throw new AssertionError("The worker did not finish " + deliveryId, timeout);
     }
   }
 
