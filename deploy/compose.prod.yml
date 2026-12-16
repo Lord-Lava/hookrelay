@@ -306,7 +306,7 @@ services:
         gw_priority: 1
 
   rabbitmq:
-    image: rabbitmq:4.4.1-management@sha256:d74949457982b2e9d353f8c983f6b490b3b19b83c75209761c338df4c886fc52
+    image: rabbitmq:4.4.1-management@sha256:73dca939cbad888a3111f3db20800f1d30d6c66cae55339423bbfa4e7a425fb7
     restart: unless-stopped
     # A stable node name (rabbit@rabbitmq): RabbitMQ keys its data directory by node name, so a
     # random container hostname would start an empty broker after every recreate.
