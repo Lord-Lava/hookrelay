@@ -305,7 +305,7 @@ the limits exceed 8,192 minus 1,536 MiB.
 
 | Service | Networks (fixed IPv4) | Memory limit, beta | Memory limit, staging | CPU limit | Source |
 |---|---|---|---|---|---|
-| caddy | ingress .10 (172.27.0.0/24), edge .10 (172.30.0.0/24) | 256 MiB | 256 MiB | none | R8.3 |
+| caddy | ingress .10 (172.27.0.0/24), edge .10 (172.30.0.0/24) | 256 MiB | 256 MiB | 0.50 (since 2026-12-16, CVE-2026-97044) | R8.3 |
 | backend | edge .20, data .20 (172.29.0.0/24), egress .20 (172.28.0.0/24) | 1,536 MiB | 1,536 MiB | none | R8.3 |
 | postgres | data .10, backup .10 (172.31.0.0/24) | 1,280 MiB (raised for the keycloak database in A.1) | 1,280 MiB | none | R8.3, A.1 |
 | rabbitmq | data .11 | 1,024 MiB | 1,024 MiB | none | R8.3 |
@@ -314,7 +314,7 @@ the limits exceed 8,192 minus 1,536 MiB.
 | prometheus | edge .50, data .50, obs .10 (172.33.0.0/24) | 384 MiB | 384 MiB | 0.50 | ADR-040 |
 | alertmanager | obs .20; alert-egress .20 (172.34.0.0/24) on the beta host only | 128 MiB | 128 MiB | 0.25 | ADR-040 |
 | grafana | obs .30 | 384 MiB | 384 MiB | 0.50 | ADR-040 |
-| **Sum of limits** | | **6,528 MiB** | **6,528 MiB** | 1.25 of 2 vCPU (monitoring only) | |
+| **Sum of limits** | | **6,528 MiB** | **6,528 MiB** | 1.75 of 2 vCPU (monitoring and Caddy) | |
 | **Left outside the limits** | | **1,664 MiB** for the kernel, page cache, Docker, containerd shims, sshd and the JVMs' memory outside their limits' accounting (at least 1,536 MiB is required) | **1,664 MiB** | | |
 
 Arithmetic: 256 + 1,536 + 1,280 + 1,024 + 1,024 + 512 = 5,632 MiB before ADR-040, plus 384 + 128 +
@@ -323,9 +323,11 @@ not measured use. Samples on 2026-12-12 (local Docker Engine 29.9.3, two live sm
 `docker stats` sample each, which the smoke prints together with the limits the engine applied):
 Prometheus 49 to 118 MiB, Alertmanager 19 to 31 MiB, Grafana 156 to 284 MiB (every data source but
 Prometheus disabled), so Grafana's 384 MiB has the least room. G-A4 of the R9.2 game day measures the real headroom under load (at least 512 MiB
-`available`). The CPU limits apply to the monitoring services only: on a burstable host
+`available`). The CPU limits apply to the monitoring services and Caddy: on a burstable host
 with a 40 % base, they keep Prometheus's compaction, Grafana's queries and Alertmanager's
-notifications from spending the credits the application needs. If G-A4 finds less than 512 MiB of
+notifications from spending the credits the application needs, and Caddy's half CPU (2026-12-16)
+confines a CPU-exhaustion attack on the TLS handshake (CVE-2026-97044, `docs/dependency-review.md`,
+"Image advisories of 2026-12-16") to the edge. If G-A4 finds less than 512 MiB of
 headroom, reduce in this order: follow Q-A05 for Keycloak (1,024 MiB is above its measured use);
 Prometheus to 256 MiB, keeping 15 days but measuring its head memory first; Grafana only after
 measuring it under use (284 MiB was sampled during the smoke's queries). Moving the monitoring off the host, or to `Standard_B4s_v2`,
