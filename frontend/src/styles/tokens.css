@@ -2,8 +2,10 @@
    font stacks come from the brand registry in tokens.generated.css, which the root layout loads
    first (maintainer decision MW-Q24, brand/README.md); this file holds what the dashboard owns: its
    density (space, sizes, the type scale and weights), radii, layers, breakpoints and motion, and the
-   backdrop and shadows of its floating layers per theme. It defines no other colour: components use
-   the semantic roles, never a primitive (decision #71: a palette change is a registry change).
+   backdrop and shadows of its floating layers per theme. Those mix the registry's colours (or black,
+   which no palette defines) through var(), so they follow a palette change; it defines no other
+   colour: components use the semantic roles, never a primitive (decision #71: a palette change is a
+   registry change).
    Dark-first (decisions #70 and #71): the root layout renders <html data-theme> from the theme
    cookie, so the first paint has the chosen theme without any script; System follows
    prefers-color-scheme here, in CSS only. */
@@ -91,11 +93,11 @@
 :root[data-theme='light'] {
   color-scheme: light;
 
-  --hr-color-backdrop: rgb(21 20 18 / 0.45);
+  --hr-color-backdrop: color-mix(in srgb, var(--hr-neutral-950) 45%, transparent);
 
   /* Shadows (only floating layers have one) */
-  --hr-shadow-popover: 0 4px 12px rgb(21 20 18 / 0.12);
-  --hr-shadow-dialog: 0 8px 24px rgb(21 20 18 / 0.18);
+  --hr-shadow-popover: 0 4px 12px color-mix(in srgb, var(--hr-neutral-950) 12%, transparent);
+  --hr-shadow-dialog: 0 8px 24px color-mix(in srgb, var(--hr-neutral-950) 18%, transparent);
 }
 
 /* System on a device that prefers light: exactly the light block above (tokens.test.ts checks it) */
@@ -103,11 +105,11 @@
   :root[data-theme='system'] {
     color-scheme: light;
 
-    --hr-color-backdrop: rgb(21 20 18 / 0.45);
+    --hr-color-backdrop: color-mix(in srgb, var(--hr-neutral-950) 45%, transparent);
 
     /* Shadows (only floating layers have one) */
-    --hr-shadow-popover: 0 4px 12px rgb(21 20 18 / 0.12);
-    --hr-shadow-dialog: 0 8px 24px rgb(21 20 18 / 0.18);
+    --hr-shadow-popover: 0 4px 12px color-mix(in srgb, var(--hr-neutral-950) 12%, transparent);
+    --hr-shadow-dialog: 0 8px 24px color-mix(in srgb, var(--hr-neutral-950) 18%, transparent);
   }
 }
 

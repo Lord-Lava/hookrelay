@@ -104,7 +104,7 @@ Shared states, not routes: `not-found.tsx` (404 and unknown routes), the 403 err
 **Since 2026-12-16 the colours and typefaces come from the brand registry** (maintainer decision MW-Q24, D-UI9; `brand/README.md`). Three stylesheets, imported in this order by `app/layout.tsx` and `app/global-error.tsx`, before `globals.css`:
 
 1. `frontend/src/styles/tokens.generated.css`, written by `scripts/build-brand.py` from `brand/tokens/` (CI's `--check` fails when it is not current; never edited): the colour primitives and the two font stacks on `:root`, the theme roles of `brand/tokens/theme.dark.tokens.json` and `theme.light.tokens.json`, then on `:root` the dashboard's own names of `brand/tokens/legacy-aliases.json`, each reading its registry role.
-2. `frontend/src/styles/tokens.css`, the dashboard's own tokens: its density (space, control and row heights, the type scale of C.2 and its weights), radii, layers, breakpoints and motion, and per theme the backdrop and the shadows of floating layers. It defines no other colour.
+2. `frontend/src/styles/tokens.css`, the dashboard's own tokens: its density (space, control and row heights, the type scale of C.2 and its weights), radii, layers, breakpoints and motion, and per theme the backdrop and the shadows of floating layers. Those mix registry colours through `var()` (light: `neutral-950` at 45, 12 and 18 % with `color-mix()`; dark: black and the `neutral-700` ring), so a palette change reaches them; black is the only colour literal, which `tokens.test.ts` enforces. It defines no other colour.
 3. `frontend/src/styles/fonts.css`, the `@font-face` rules of the typefaces (H.3).
 
 **Dark-first since 2026-12-14** (maintainer decisions #70 and #71, recorded as D-F16 in FRONTEND_PLAN §1.3; this supersedes "light theme only"). Custom properties cannot be used inside `@media` conditions, so the breakpoints are reference values and media queries repeat the literal `em` values (section H).
@@ -156,7 +156,7 @@ The dashboard has no charts, so B's chart colours are not used.
 | `status-<state>-text`, `-bg`, `-border`, `-banner-bg` (state `success`, `warning`, `danger`, `info`, `neutral`) | `color.status.<state>`, `-bg`, `-border`, `-banner-bg` | badges and banners (D.7, D.9) |
 | `banner-link` | `color.status.banner-link` | links inside any banner |
 | `focus-ring-color` | `color.focus-ring` | the focus ring of every control |
-| `color-backdrop`, `shadow-popover`, `shadow-dialog` | none: the dashboard's own, in `tokens.css` | the dimmed page behind a dialog; the edge and shadow of floating layers |
+| `color-backdrop`, `shadow-popover`, `shadow-dialog` | none: the dashboard's own, in `tokens.css`, mixed from `neutral-950` (light) or black and `neutral-700` (dark) | the dimmed page behind a dialog; the edge and shadow of floating layers |
 
 ### C.2 Type and layout rules
 

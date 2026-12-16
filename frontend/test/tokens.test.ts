@@ -194,6 +194,33 @@ describe('the registry stylesheet', () => {
     }
   });
 
+  test('givenDashboardStylesheet_whenScannedForColourLiterals_thenNoneButPureBlack', () => {
+    // Given: the backdrop and the shadows tint with the registry's colours through var(), so a
+    // palette change in brand/tokens/ reaches them; only black, which no palette defines, is literal
+    const css = withoutComments(ownCss);
+
+    // When
+    const literals = [...css.matchAll(/#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^)]*\)/g)]
+      .map((match) => match[0])
+      .filter((literal) => !/^rgb\(0 0 0 \/ 0?\.\d+\)$/.test(literal));
+
+    // Then
+    assert.deepEqual(literals, []);
+  });
+
+  test('givenDashboardThemeBlocks_whenTheirReferencesLookedUp_thenEachIsARegistryColour', () => {
+    for (const theme of THEMES) {
+      // Given
+      const references = [...own[theme].values()].flatMap((value) => [...value.matchAll(/var\(--hr-([a-z0-9-]+)\)/g)].map((match) => match[1] ?? ''));
+
+      // Then: every colour the backdrop and the shadows mix comes from tokens.generated.css
+      assert.ok(references.length >= 2, `${theme}: only ${references.length} registry references`);
+      for (const name of references) {
+        assert.ok(colour(name, theme) !== undefined && !own[theme].has(name), `${theme}: --hr-${name} is not a registry colour`);
+      }
+    }
+  });
+
   test('givenEveryCustomPropertyTheDashboardReads_whenLookedUp_thenDefinedInBothThemes', () => {
     // Given
     const referenced = referencedProperties();

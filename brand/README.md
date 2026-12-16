@@ -189,8 +189,11 @@ dashboard's contrast pairs that the marketing record did not hold (their `use` s
 `dashboard:`). It also raised the dark `color.surface.overlay` from `neutral-850` to `neutral-900`,
 the dashboard's reviewed value: dialogs and popovers hold hovered items, whose fill
 (`color.surface.hover`, `neutral-850`) must differ from the overlay. The marketing site defines that
-role but uses it nowhere. The dashboard's backdrop and shadows stay in its own stylesheet, as the
-marketing site keeps its own (values a surface owns).
+role but uses it nowhere; its interim token file still holds `neutral-850`, so its move to the
+registry takes `neutral-900` with it, and if it starts to use the overlay a dashboard-only role
+(such as `color.surface.popover`) is the alternative. The dashboard's backdrop and shadows stay in its
+own stylesheet, as the marketing site keeps its own (values a surface owns), but they mix the
+registry's colours through `var()`, so a palette change reaches them.
 
 `legacy-aliases.json` lists the dashboard's custom-property names that differ from the registry's
 (`color-page` reads `color.surface.page`, `status-success-text` reads `color.status.success`, and so
