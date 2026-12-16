@@ -1,9 +1,12 @@
 // The cron triggers (plan 11.1): every minute, the outbox's due rows and expired leases; once a day,
-// the retention cleanup. Under maintenance mode the cron does nothing (a restore is in progress).
+// the retention cleanup. Under maintenance mode (a restore is in progress) or below the schema minimum
+// the cron does nothing.
 import type { Deps } from './app.ts';
 import type { Config, Env } from './config.ts';
 import type { MailTransport } from './mail.ts';
 import { dispatchDue } from './outbox.ts';
+import { previewPurge, retentionCleanup } from './retention.ts';
+import { schemaCurrent } from './schema-gate.ts';
 import type { ExecutionContext } from './platform.ts';
 
 /** The daily cron expression of the wrangler configuration; every other trigger is the minute one. */
@@ -11,7 +14,14 @@ export const DAILY_CRON = '17 3 * * *';
 
 export async function runScheduled(cron: string, config: Config, env: Env, deps: Deps, transport: MailTransport, _ctx: ExecutionContext): Promise<{ kind: string; values: Record<string, number> }> {
   if (config.maintenance) return { kind: 'maintenance', values: {} };
-  // The daily retention cleanup arrives with src/retention.ts.
-  if (cron === DAILY_CRON) return { kind: 'daily', values: {} };
+  // Below the schema minimum neither job runs (MW-D25): the code may not match the tables.
+  if (!(await schemaCurrent(env.DB))) return { kind: 'schema', values: {} };
+  if (cron === DAILY_CRON) {
+    // The preview holds test data only and is emptied every day (MW-D23); everywhere the retention
+    // periods are enforced.
+    const purged = config.environment === 'preview' ? await previewPurge(env.DB) : {};
+    const cleaned = await retentionCleanup(env.DB, config, deps.now());
+    return { kind: 'daily', values: { ...Object.fromEntries(Object.entries(purged).map(([table, n]) => [`purged_${table}`, n])), ...cleaned } };
+  }
   return { kind: 'dispatch', values: await dispatchDue({ db: env.DB, config, transport, now: deps.now }) };
 }
