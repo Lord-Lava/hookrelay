@@ -6,7 +6,9 @@
 // details, on a phone, with motion allowed and without JavaScript), the header and the 390 px menu,
 // the footer, the signing listing, Figure 4, the first chapter of /how-it-works/, the playground's
 // scenario list, the simulator per scenario family, the signature-lab section, Figure 3 and the
-// early-access form.
+// early-access form. Token snapshots pin every design token and the computed styles of the main
+// text and control roles in both themes, which a screenshot at threshold 0.02 can miss (a small
+// colour shift, an anti-aliased radius change).
 //
 // Only frozen states are compared: a fixed clock, loaded fonts, no running animation and discrete
 // steps; under reduced motion nothing tweens and the hero rests at its final frame, and with motion
@@ -15,7 +17,7 @@
 //
 // Runs only in the "visual" project of playwright.config.ts, which scripts/visual-in-container.sh
 // selects: Chromium of the digest-pinned Playwright image for linux/amd64 (the CI runner's platform),
-// offline, at a device pixel ratio of 1. The baselines are e2e/visual/*.png. The difference
+// offline, at a device pixel ratio of 1. The baselines are e2e/visual/*.png and *.json. The difference
 // policy, the blind spots and the review rule for changing a baseline are in the README ("Visual
 // regression").
 import { expect, test, type Locator, type Page } from '@playwright/test';
@@ -113,7 +115,7 @@ for (const theme of THEMES) {
 
 // The first screen at the intermediate widths, where the header's navigation changes and the hero
 // reflows (the page below reflows as at 1440 or 390 px). Layout does not depend on the theme, whose
-// colours the 1440 and 390 px captures pin, so one theme suffices.
+// colours the 1440 and 390 px captures and the token snapshot pin, so one theme suffices.
 for (const width of [1280, 1024, 768]) {
   test.describe(`homepage's first screen at ${width} px`, () => {
     test.use({ viewport: { width, height: 900 }, colorScheme: 'dark' });
@@ -216,7 +218,7 @@ test.describe('Figure 1', () => {
   test.use({ viewport: DESKTOP });
 
   // The final frame under reduced motion is part of the homepage's whole-page capture. The detail
-  // layer's layout does not depend on the theme, whose colours the whole-page captures show.
+  // layer's layout does not depend on the theme, whose colours the token snapshots pin.
   test('givenTechnicalDetailsOn_InTheme_dark_whenRendered_thenTheDetailLayerMatchesItsBaseline', async ({ page }) => {
     await open(page, '/', 'dark');
     await page.getByText('Show technical details').click();
@@ -417,5 +419,111 @@ test.describe('without JavaScript', () => {
   test('givenNoJavaScript_signing_whenRendered_thenTheStackedSamplesMatchTheirBaseline', async ({ page }) => {
     await page.goto('/', { waitUntil: 'networkidle' });
     await captureUpTo(page, page.locator('#signatures .sign__grid'), page.locator('#signatures [data-tab-panel]').nth(1), 'signing-nojs-dark-1440.png');
+  });
+});
+
+// ==================== DESIGN TOKENS ====================
+
+/**
+ * Elements whose computed text and control styles are pinned, by role. A token reassigned to another
+ * role (the lede in the tertiary colour, for example) changes these even when the token values stay.
+ */
+const ROLES: [string, string][] = [
+  ['page', 'body'],
+  ['header', 'header.header'],
+  ['navigation link', '.header__nav a'],
+  ['category', '.hero__category'],
+  ['display heading', '.hero__headline'],
+  ['lede', '.hero__lede'],
+  ['note', '.hero__note'],
+  ['primary button', '.hero__actions .button--primary'],
+  ['secondary button', '.hero__actions .button--secondary'],
+  ['instrument', 'hero-lifecycle .instrument'],
+  ['section heading', '#signing-heading'],
+  ['section lead', '#signatures .section__lead'],
+  ['listing', '#signatures pre'],
+  ['footer', 'footer.footer'],
+];
+const PROPERTIES = ['color', 'background-color', 'border-top-color', 'border-top-width', 'border-top-left-radius', 'font-family', 'font-size', 'font-weight', 'line-height', 'letter-spacing'];
+
+interface TokenSnapshot {
+  theme: string | null;
+  tokens: Record<string, string>;
+  styles: Record<string, Record<string, string> | null>;
+}
+
+/**
+ * Every custom property the style sheets define on :root (in any theme or media block), with its
+ * computed value on this page, and the computed styles of the roles above.
+ */
+async function readTokens(page: Page, prefixes: readonly string[] = ['--hr-']): Promise<TokenSnapshot> {
+  return page.evaluate(
+    ({ roles, properties, prefixes }) => {
+      const names = new Set<string>();
+      const collect = (rules: CSSRuleList): void => {
+        for (const rule of rules) {
+          if (rule instanceof CSSStyleRule && rule.selectorText.split(',').some((selector) => selector.trim().startsWith(':root'))) {
+            for (const property of rule.style) if (prefixes.some((prefix) => property.startsWith(prefix))) names.add(property);
+          }
+          if ('cssRules' in rule) collect((rule as CSSGroupingRule).cssRules);
+        }
+      };
+      for (const sheet of document.styleSheets) collect(sheet.cssRules);
+      const root = getComputedStyle(document.documentElement);
+      const tokens = Object.fromEntries([...names].sort().map((name) => [name, root.getPropertyValue(name).trim()]));
+      const styles = Object.fromEntries(
+        roles.map(([role, selector]) => {
+          const element = document.querySelector(selector);
+          if (element === null) return [role, null];
+          const style = getComputedStyle(element);
+          return [role, Object.fromEntries(properties.map((property) => [property, style.getPropertyValue(property)]))];
+        }),
+      );
+      return { theme: document.documentElement.dataset.theme ?? null, tokens, styles };
+    },
+    { roles: ROLES, properties: PROPERTIES, prefixes },
+  );
+}
+
+const snapshotText = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
+
+for (const theme of THEMES) {
+  test.describe(`design tokens in the ${theme} theme`, () => {
+    test.use({ viewport: DESKTOP, colorScheme: theme });
+    // Exact: any change, however small, fails until the snapshot is rewritten and reviewed like a
+    // baseline. Read under reduced motion, so the duration tokens are 0 s here (see below).
+    test(`givenHomepage_InTheme_${theme}_whenTokensAreRead_thenTheyMatchTheirSnapshot`, async ({ page }) => {
+      await open(page, '/', theme);
+      const snapshot = await readTokens(page);
+      expect(snapshot.theme).toBe(theme);
+      expect(Object.keys(snapshot.tokens).length).toBeGreaterThan(100);
+      for (const [role] of ROLES) expect(snapshot.styles[role], role).not.toBeNull();
+      expect(snapshotText(snapshot)).toMatchSnapshot(`tokens-${theme}.json`);
+    });
+
+    // The "system" choice repeats the light roles in a prefers-color-scheme block of tokens.css;
+    // with this theme preferred it must resolve exactly as the explicit choice does.
+    test(`givenSystemTheme_WithPreference_${theme}_whenTokensAreRead_thenTheyEqualTheExplicitTheme`, async ({ page, context }) => {
+      await open(page, '/', theme);
+      const explicit = await readTokens(page);
+      const system = await context.newPage();
+      await open(system, '/', 'system');
+      const followed = await readTokens(system);
+      expect(followed.theme).toBe('system');
+      expect(followed.tokens).toEqual(explicit.tokens);
+      expect(followed.styles).toEqual(explicit.styles);
+    });
+  });
+}
+
+// The motion tokens with motion allowed (under reduced motion they are 0 s).
+test.describe('motion tokens', () => {
+  test.use({ viewport: DESKTOP, colorScheme: 'dark', reducedMotion: 'no-preference' });
+  test('givenMotionAllowed_whenMotionTokensAreRead_thenTheyMatchTheirSnapshot', async ({ page }) => {
+    await openWithMotion(page, '/', 'dark');
+    const { tokens } = await readTokens(page, ['--hr-duration-', '--hr-easing-']);
+    expect(Object.keys(tokens).length).toBeGreaterThan(3);
+    expect(Object.values(tokens).filter((value) => /^0m?s$/.test(value))).toEqual([]);
+    expect(snapshotText(tokens)).toMatchSnapshot('tokens-motion.json');
   });
 });

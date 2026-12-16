@@ -42,10 +42,12 @@ export default defineConfig({
     // when its colour moves by more than 0.02 in YIQ space, and no such pixel is allowed. At
     // Playwright's default threshold, 0.2, a shift of 12 in one channel of the dark accent passed; at
     // 0.02 it failed. A 25-pixel allowance let square controls (the control radius at 0 px instead
-    // of 4 px) pass on four full-page captures, and repeated runs were pixel-identical, so there is
-    // none: should a CI runner's rasteriser differ, a capture gets its own measured allowance,
-    // recorded beside it, never a global one. Pixelmatch leaves out anti-aliased pixels, so a change
-    // confined to anti-aliased edges (a 1 px smaller radius) can still pass. Words are the copy
+    // of 4 px) pass on 31 of the first set's 71 captures, and repeated runs were pixel-identical, so
+    // there is none: should a CI runner's rasteriser differ, a capture gets its own measured
+    // allowance, recorded beside it, never a global one. Pixelmatch leaves out anti-aliased pixels,
+    // so a change confined to anti-aliased edges (a 1 px smaller radius), like a colour shift under
+    // the threshold, can still pass the screenshots; the exact token snapshots
+    // (e2e/visual/tokens-*.json) catch it when it comes through a design token. Words are the copy
     // gates' job; this suite guards layout, colour, type and figures. Animations are left as they
     // are ('allow'): the suite captures only once none runs, and Figure 1 holds each step as paused
     // animations at a set time, which 'disabled' would finish and so jump to the end.

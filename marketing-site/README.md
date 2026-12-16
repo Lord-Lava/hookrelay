@@ -131,6 +131,14 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
   - **Without JavaScript** (dark, 1440 px): the parts that render differently, the header (no
     theme control), Figure 1's static figure, the signing samples stacked instead of tabs (down to
     the second) and the lab's static method.
+  - **Design tokens** (`tokens-dark.json`, `tokens-light.json`): every `--hr-*` custom property the
+    style sheets define on `:root`, with its computed value in each theme, and the computed colour,
+    border, radius and type of the main roles (page, header, navigation, hero text, buttons,
+    Figure 1, section heading and lead, listing, footer). The comparison is exact, so it catches
+    what a screenshot at threshold 0.02 can miss: a small colour shift, an anti-aliased radius
+    change, or a role moved to another token. The "system" theme must resolve exactly as the
+    explicit theme it follows, and `tokens-motion.json` holds the durations and easings with motion
+    allowed (under reduced motion they read 0 s).
   - **Determinism:** a fixed clock, device pixel ratio 1, the self-hosted fonts loaded, no running
     animation before a capture, seeded runs and discrete steps; never an in-flight frame. The
     sticky header is made static (through the CSSOM) for element captures so it is not painted
@@ -140,15 +148,17 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
     anti-aliased pixels. Repeated runs were pixel-identical (the first set also natively on arm64),
     so there is no allowance to absorb noise. If a CI runner's rasteriser ever differs, give the
     affected capture its own allowance, with the measured value and the reason written beside it;
-    never raise the global one.
+    never raise the global one. The token snapshots allow no difference at all.
   - **Blind spots:** review these by eye.
     - Below the first screen, the pages other than the homepage are pixel-checked only in the
       sections listed above: the later chapters of `/how-it-works/`, the sections of `/security/`,
       the FAQ answers, the privacy and terms text and the playground's later scenario items rely
-      on the same components in other captures and the e2e reflow, axe and copy gates. So do the
-      homepage's sections at 390 and 768 px other than those listed.
+      on the same components in other captures, the token snapshots and the e2e reflow, axe and
+      copy gates. So do the homepage's sections at 390 and 768 px other than those listed.
     - A change confined to anti-aliased edges, or a colour shift under the threshold (about 5 per
-      channel on a grey), passes the screenshots.
+      channel on a grey), passes the screenshots. Through a token or a pinned role the token
+      snapshots catch it; a literal value in a component, or another element moved to a nearby
+      token, is not caught.
     - Interaction states (hover, focus, pressed), open FAQ items, the other code tabs, the other
       scenarios and intermediate simulator steps, the lab's other edits, the light theme of the
       detail layer, of the other scenario families and of the rejected lab, and the no-JavaScript
@@ -156,11 +166,12 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
       behaviour, not their pixels.
     - Words are the copy gates' job.
   - **Changing a baseline:** never to make a failure pass. When a change is intended, run
-    `scripts/visual-in-container.sh --update-snapshots=changed`, inspect every rewritten image (a
-    failed run leaves expected, actual and diff images in `build/visual/test-results/`) and commit
-    the new baselines in the same pull request, listed in its description for review. CI never
-    writes baselines (`updateSnapshots: 'none'`; a missing baseline fails). Keep the set small:
-    prefer an element or first-screen capture to a new whole page.
+    `scripts/visual-in-container.sh --update-snapshots=changed`, inspect every rewritten image or
+    token snapshot (a failed run leaves expected, actual and diff files in
+    `build/visual/test-results/`) and commit the new baselines in the same pull request, listed in
+    its description for review. CI never writes baselines (`updateSnapshots: 'none'`; a missing
+    baseline fails). Keep the set small: prefer an element or first-screen capture to a new whole
+    page.
   - On macOS, pass a Linux x86-64 tree in `MARKETING_VISUAL_NODE_MODULES` (installed as the
     Commands section describes, with `--cpu=x64`).
   - Not covered yet: scroll storytelling (not built), Turnstile and the live form (MW.4), real
