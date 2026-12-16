@@ -262,12 +262,21 @@ test('givenIndexingOnWhileTheBuildIsStillNoindex_whenEmittedOrChecked_thenRefuse
 
 test('givenNoPostDeployCheckOfTheListedUrls_whenPrerequisitesRead_thenIndexingCannotBeTurnedOn', () => {
   // Given: MW-Q30 needs every listed URL to be publicly accessible, which only a deploy check proves
-  const root = dist({ 'scripts/check-deployment.ts': 'fetch every URL; expect 200', 'scripts/check-live.ts': 'for (const url of urlsOf(\'llms.txt\')) {}' });
+  const root = dist({
+    'scripts/check-deployment.ts': 'fetch every URL; expect 200',
+    'scripts/check-comment.ts': '// TODO: request every URL of llms.txt\n',
+    'scripts/check-commented.ts': "// import { parseIndex } from './llms-txt.ts';\n/* import { parseIndex } from './llms-txt.ts'; */\n",
+    'scripts/check-other.ts': "import { parseIndex } from './other.ts';\n",
+    'scripts/check-live.ts': "import { LLMS_FILE, parseIndex } from './llms-txt.ts';\nfor (const link of parseIndex(read(LLMS_FILE)).index.links) {}\n",
+  });
 
   // Then
   assert.match(launchPrerequisites(null, root).join('\n'), /no post-deploy check requests every llms\.txt URL yet/);
   assert.match(launchPrerequisites('scripts/missing.ts', root).join('\n'), /scripts\/missing\.ts does not exist/);
-  assert.match(launchPrerequisites('scripts/check-deployment.ts', root).join('\n'), /scripts\/check-deployment\.ts does not read llms\.txt/);
+  for (const script of ['check-deployment', 'check-comment', 'check-commented', 'check-other']) {
+    assert.match(launchPrerequisites(`scripts/${script}.ts`, root).join('\n'),
+      new RegExp(`scripts/${script}\\.ts does not import parseIndex from \\./llms-txt\\.ts`), script);
+  }
   assert.deepEqual(launchPrerequisites('scripts/check-live.ts', root), []);
   // Today (MW.5 has not added the deploy check yet)
   assert.equal(POST_DEPLOY_CHECK, null);

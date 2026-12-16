@@ -60,14 +60,23 @@ export const UNLISTED_ROUTES: Readonly<Record<string, string>> = {
  */
 export const POST_DEPLOY_CHECK: string | null = null;
 
-/** The launch prerequisites of the index that are not met yet, relative to the site's directory `root`. */
+/** An import of parseIndex from this module, so the check reads the index this generator writes. */
+const READS_INDEX = /^\s*import\s*\{[^}]*\bparseIndex\b[^}]*\}\s*from\s*['"]\.\/llms-txt\.ts['"]/m;
+
+/**
+ * The launch prerequisites of the index that are not met yet, relative to the site's directory `root`.
+ * This is a tripwire, not a proof: it needs the named check to exist and to import parseIndex from
+ * this module (outside a comment). That the check requests every listed URL and expects 200 is for
+ * the review of the MW.5 change to confirm.
+ */
 export function launchPrerequisites(postDeployCheck: string | null, root: string): string[] {
   if (postDeployCheck === null) {
     return ['llms: no post-deploy check requests every llms.txt URL yet (MW.5); indexing stays off until one does (POST_DEPLOY_CHECK)'];
   }
   const file = path.join(root, postDeployCheck);
   if (!existsSync(file)) return [`llms: the post-deploy check ${postDeployCheck} does not exist`];
-  return readFileSync(file, 'utf8').includes(LLMS_FILE) ? [] : [`llms: the post-deploy check ${postDeployCheck} does not read ${LLMS_FILE}`];
+  const code = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  return READS_INDEX.test(code) ? [] : [`llms: the post-deploy check ${postDeployCheck} does not import parseIndex from ./llms-txt.ts`];
 }
 
 /** A path segment that names material the index must never list, whatever the manifest says. */
