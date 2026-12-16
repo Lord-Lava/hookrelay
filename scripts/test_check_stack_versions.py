@@ -147,6 +147,11 @@ DOCS_DEPLOY_LOCK = {
     'lockfileVersion': 3,
     'packages': {'': {'name': 'developer-docs-deploy'}, 'node_modules/wrangler': {'version': '4.173.1'}},
 }
+MARKETING_DEPLOY_PACKAGE = DOCS_DEPLOY_PACKAGE | {'name': 'marketing-site-deploy'}
+MARKETING_DEPLOY_LOCK = {
+    'lockfileVersion': 3,
+    'packages': {'': {'name': 'marketing-site-deploy'}, 'node_modules/wrangler': {'version': '4.173.1'}},
+}
 MARKETING_SITE_PACKAGE = {
     'name': 'marketing-site',
     'engines': {'node': '26.13.0', 'npm': '11.20.0'},
@@ -207,6 +212,9 @@ class CheckStackVersionsTest(unittest.TestCase):
             'scripts/docs-site-sbom.sh': "scanner='aquasec/trivy:0.76.2@sha256:abc'\n",
             'scripts/docs-site-secret-scan.sh': "scanner='aquasec/trivy:0.76.2@sha256:abc'\n",
             'marketing-site/.nvmrc': '26.13.0\n',
+            'marketing-site/deploy/.nvmrc': '26.13.0\n',
+            'marketing-site/deploy/package.json': json.dumps(MARKETING_DEPLOY_PACKAGE, indent=2) + '\n',
+            'marketing-site/deploy/package-lock.json': json.dumps(MARKETING_DEPLOY_LOCK, indent=2) + '\n',
             'marketing-site/package.json': json.dumps(MARKETING_SITE_PACKAGE, indent=2) + '\n',
             'marketing-site/package-lock.json': json.dumps(MARKETING_SITE_LOCK, indent=2) + '\n',
             'marketing-site/scripts/e2e-in-container.sh': f"image='mcr.microsoft.com/playwright:v1.65.2-noble@{DIGEST}'\n",
@@ -857,13 +865,16 @@ class CheckStackVersionsTest(unittest.TestCase):
         self.assertTrue(any('Lighthouse: machine sources disagree' in failure for failure in failures), failures)
 
     def test_givenDeployWranglerOrNodeDiffersFromItsLockRowOrTheSite_whenCompared_thenFails(self):
-        # Given: Wrangler moves in the deploy manifest only, and separately the deploy .nvmrc moves alone
-        cases = {
-            'Wrangler: machine sources disagree': {'docs-site/deploy/package.json': ('"wrangler": "4.173.1"', '"wrangler": "4.174.0"')},
-            'Node.js: machine sources disagree': {'docs-site/deploy/.nvmrc': ('26.13.0', '26.14.0')},
-        }
-        for expected, change in cases.items():
-            with self.subTest(expected):
+        # Given: Wrangler moves in a deploy manifest only, and separately a deploy .nvmrc moves alone;
+        # the documentation deploy (DD.5) and the waitlist Worker's deploy project (MW.4) alike
+        cases = [
+            ('Wrangler: machine sources disagree', {'docs-site/deploy/package.json': ('"wrangler": "4.173.1"', '"wrangler": "4.174.0"')}),
+            ('Node.js: machine sources disagree', {'docs-site/deploy/.nvmrc': ('26.13.0', '26.14.0')}),
+            ('Wrangler: machine sources disagree', {'marketing-site/deploy/package.json': ('"wrangler": "4.173.1"', '"wrangler": "4.174.0"')}),
+            ('Node.js: machine sources disagree', {'marketing-site/deploy/.nvmrc': ('26.13.0', '26.14.0')}),
+        ]
+        for expected, change in cases:
+            with self.subTest(next(iter(change))):
                 self.write(change)
 
                 # When
