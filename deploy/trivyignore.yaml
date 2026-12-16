@@ -11,6 +11,12 @@
 # on 2026-12-05, also match Grafana's Alpine 3.24.4 base (the same package versions as Caddy's); that
 # extension of their scope, with their statements extended for Grafana, was approved by the
 # maintainer on 2026-12-12.
+# The Go standard library and golang.org/x/net entries of 2026-12-16 (section "Go 1.27.5 and x/net
+# 0.64.0 advisories" at the end: CVE-2026-97044, CVE-2026-97047, CVE-2026-97048, CVE-2026-97049 and
+# CVE-2026-97053) are APPROVED by the maintainer on 2026-12-16 (decision 386: version-scoped, expiring
+# exceptions for third-party images without a fixed release; record: docs/dependency-review.md,
+# "Image advisories of 2026-12-16"); owner: the maintainer. The Caddy x/net CVE-2026-97044 entry is
+# reachable and relies on the Caddy CPU cap (decision 362).
 #
 # Scope. Only scripts/scan-deploy-images.sh loads this file. scripts/scan-containers.sh refuses an
 # ignore file for a HookRelay image, so the application image is always gated without exceptions.
@@ -205,3 +211,219 @@ vulnerabilities:
       plugin no longer reports them, and delete both entries in that pull request.
     expired_at: 2027-01-12
   - {id: CVE-2026-28377, paths: *tempo-plugin, purls: *tempo, statement: *tempo-unused, expired_at: 2027-01-12}
+
+  # ---- Go 1.27.5 and x/net 0.64.0 advisories (2026-12-16) -------------------------------------------
+  # APPROVED 2026-12-16, decision 386 (header). Record: docs/dependency-review.md, "Image advisories of
+  # 2026-12-16".
+  # Trivy database of 2026-12-16 07:07 UTC, CI run 49756461568. Fixed in Go 1.27.5 / 1.26.12 and
+  # golang.org/x/net 0.64.0 (both 2026-12-08); no release of Caddy, Prometheus, Alertmanager, Grafana or
+  # RabbitMQ is built with them yet. Each entry: one advisory, one package URL with its exact version,
+  # the paths of one image. An entry matches any image that has that version at those paths, so a pull
+  # request that changes one of these pins deletes or re-reviews that image's entries. The advisories:
+  #   CVE-2026-97044 (GO-2026-7051) IDNA conversion of a long hostname label costs excessive CPU:
+  #     net/http's client (Host, HTTP/2 authority) in stdlib; idna.ToASCII/ToUnicode in x/net.
+  #   CVE-2026-97047 (GO-2026-7052) a malicious backend returning many trailers costs CPU in
+  #     httputil.ReverseProxy and in the HTTP/2 server's trailer handling (stdlib and x/net/http2).
+  #   CVE-2026-97048 (GO-2026-7037) RFC 2231 continuations in Content-Type or Content-Disposition cause
+  #     excessive allocations: form parsing, httputil.ReverseProxy, mime/multipart.
+  #   CVE-2026-97049 (GO-2026-7039) mime/multipart keeps a long Content-Disposition header in memory.
+  #   CVE-2026-97053 (GO-2026-7049) a net/http client with an https:// proxy pools the proxy connection
+  #     under the target's address.
+
+  # Caddy 2.11.9 (usr/bin/caddy: go1.27.3, x/net v0.60.0; the production edge and the staging receiver).
+  - id: CVE-2026-97044
+    paths: &caddy-binary [usr/bin/caddy]
+    purls:
+      - pkg:golang/golang.org/x/net@v0.60.0
+    statement: >-
+      Reachable availability risk at the public edge. Compensating control: isolate Caddy CPU
+      usage with limits of 0.5 CPU on the app edge and 0.25 CPU on the staging receiver.
+      The edge can still be saturated; the cap is not a patch. Apply the interim cap out of band
+      until the release carrying the Compose limits is deployed. Reviewed 2026-12-16 by the
+      maintainer. Remove this exception when a fixed Caddy build with x/net 0.64.0 or later is pinned.
+    expired_at: 2026-12-23
+  - id: CVE-2026-97047
+    paths: *caddy-binary
+    purls: ['pkg:golang/golang.org/x/net@v0.60.0']
+    statement: &caddy-go >-
+      HIGH, Go 1.27.3 and x/net 0.60.0 in Caddy 2.11.9, the newest release. Not reachable with
+      HookRelay's Caddyfiles (handlers encode, request_body, header, respond, handle, handle_errors,
+      reverse_proxy and log; admin off): CVE-2026-97047 needs a backend returning many trailers, and
+      Caddy proxies only to HookRelay's own backend, dashboard and Keycloak (and the staging receiver)
+      on internal networks; CVE-2026-97048 and CVE-2026-97049 need form or multipart parsing of a
+      request, which no configured handler does (Caddy 2.11.9's source calls mime.ParseMediaType only
+      on the upstream response's Content-Type and in the admin API); CVE-2026-97053 needs an https://
+      proxy, and neither the image nor compose sets a proxy variable; stdlib's CVE-2026-97044 is in
+      net/http's client, whose Host is a site name that MatchHost accepted (strings.EqualFold, so no
+      longer than a site name) or an ACME CA's ASCII name. Reviewed 2026-12-16 (owner: maintainer).
+      Removal condition: pin the first Caddy release built with Go 1.27.5 (1.26.12) and x/net 0.64.0
+      or later, and delete the Caddy entries in that pull request.
+    expired_at: 2026-12-30
+  - {id: CVE-2026-97044, paths: *caddy-binary, purls: &caddy-stdlib ['pkg:golang/stdlib@v1.27.3'], statement: *caddy-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97047, paths: *caddy-binary, purls: *caddy-stdlib, statement: *caddy-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97048, paths: *caddy-binary, purls: *caddy-stdlib, statement: *caddy-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97049, paths: *caddy-binary, purls: *caddy-stdlib, statement: *caddy-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97053, paths: *caddy-binary, purls: *caddy-stdlib, statement: *caddy-go, expired_at: 2026-12-30}
+
+  # Prometheus v3.16.0 (bin/prometheus, bin/promtool: go1.27.3, x/net v0.61.0) and Alertmanager v0.35.1
+  # (bin/alertmanager, bin/amtool: go1.27.4, x/net v0.61.0).
+  - id: CVE-2026-97044
+    paths: &prometheus-binaries [bin/prometheus, bin/promtool]
+    purls: &prometheus-stdlib ['pkg:golang/stdlib@v1.27.3']
+    statement: &monitoring-go >-
+      HIGH, Go and x/net of the pinned Prometheus v3.16.0 and Alertmanager v0.35.1. Not reachable: the
+      flaws need an untrusted HTTP client of the server (form and multipart parsing, CVE-2026-97048 and
+      CVE-2026-97049; x/net's IDNA of request data, CVE-2026-97044), an untrusted backend behind a
+      reverse proxy or HTTP/2 trailers (CVE-2026-97047), an https:// proxy (CVE-2026-97053) or a
+      long attacker-chosen host name in an outbound request (stdlib's CVE-2026-97044). Neither service
+      publishes a port; both are on internal networks, reached by Grafana, each other and an operator's
+      SSH tunnel only; they run no reverse proxy; Prometheus scrapes only HookRelay's backend,
+      RabbitMQ, Alertmanager and itself by fixed ASCII names; Alertmanager sends email over SMTP and
+      its webhooks to fixed ASCII URLs; no proxy_url and no proxy variable is set; promtool and amtool
+      run only offline checks of the repository's files. Prometheus v3.17.0 (2026-12-11, Dependabot
+      #129 and #130) still has Go 1.27.4 and x/net 0.63.0, and no Alertmanager release follows
+      v0.35.1. Reviewed 2026-12-16 (owner: maintainer). Removal condition: pin a Prometheus and an
+      Alertmanager release built with Go 1.27.5 (1.26.12) and x/net 0.64.0 or later, and delete these
+      entries in that pull request.
+    expired_at: 2026-12-30
+  - {id: CVE-2026-97047, paths: *prometheus-binaries, purls: *prometheus-stdlib, statement: *monitoring-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97048, paths: *prometheus-binaries, purls: *prometheus-stdlib, statement: *monitoring-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97049, paths: *prometheus-binaries, purls: *prometheus-stdlib, statement: *monitoring-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97053, paths: *prometheus-binaries, purls: *prometheus-stdlib, statement: *monitoring-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97044, paths: *prometheus-binaries, purls: &prometheus-xnet ['pkg:golang/golang.org/x/net@v0.61.0'], statement: *monitoring-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97047, paths: *prometheus-binaries, purls: *prometheus-xnet, statement: *monitoring-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97044, paths: &alertmanager-binaries [bin/alertmanager, bin/amtool], purls: &alertmanager-stdlib ['pkg:golang/stdlib@v1.27.4'], statement: *monitoring-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97047, paths: *alertmanager-binaries, purls: *alertmanager-stdlib, statement: *monitoring-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97048, paths: *alertmanager-binaries, purls: *alertmanager-stdlib, statement: *monitoring-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97049, paths: *alertmanager-binaries, purls: *alertmanager-stdlib, statement: *monitoring-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97053, paths: *alertmanager-binaries, purls: *alertmanager-stdlib, statement: *monitoring-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97044, paths: *alertmanager-binaries, purls: &alertmanager-xnet ['pkg:golang/golang.org/x/net@v0.61.0'], statement: *monitoring-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97047, paths: *alertmanager-binaries, purls: *alertmanager-xnet, statement: *monitoring-go, expired_at: 2026-12-30}
+
+  # Grafana 13.3.3: the server (usr/share/grafana/bin/grafana: go1.27.4, x/net v0.62.0) and its 14
+  # bundled plugins (go1.27.3; x/net v0.62.0 or v0.63.0), linux/amd64 and linux/arm64 binaries.
+  - id: CVE-2026-97044
+    paths: &grafana-server [usr/share/grafana/bin/grafana]
+    purls: &grafana-server-stdlib ['pkg:golang/stdlib@v1.27.4']
+    statement: &grafana-go >-
+      HIGH, Go and x/net of Grafana 13.3.3, the newest 13.3 patch; 13.4.0 (2026-12-08, Dependabot
+      #107) has the same advisories and more findings (112), with Go 1.27.3 and 1.27.4. Not reachable
+      in the HookRelay deployment: Grafana publishes no port, is on the internal monitoring network and
+      has one identity, the administrator, who reaches it through an operator's SSH tunnel (sign-up
+      and anonymous access off), so no untrusted client can send it the requests of CVE-2026-97048,
+      CVE-2026-97049 or x/net's CVE-2026-97044; its data source proxy (httputil.ReverseProxy,
+      CVE-2026-97047 and CVE-2026-97048) forwards only to HookRelay's Prometheus; its outbound requests
+      go to that Prometheus by a fixed ASCII name with no proxy (stdlib's CVE-2026-97044,
+      CVE-2026-97053), and update checks, the news feed, Gravatar, plugin installation and plugin
+      public-key retrieval are off. GF_PLUGINS_DISABLE_PLUGINS disables every bundled plugin except
+      the Prometheus data source, so the other 13 plugin binaries never start (rule live-grafana of
+      scripts/verify-compose-prod.py --live asserts that the loaded plugin set is exactly prometheus);
+      the Prometheus plugin is Grafana's child process, called only by Grafana, and a client of the
+      same Prometheus.
+      Reviewed 2026-12-16 (owner: maintainer). Removal condition: pin a Grafana release whose server
+      and bundled plugins are built with Go 1.27.5 (1.26.12) and x/net 0.64.0 or later, and delete
+      the Grafana entries in that pull request.
+    expired_at: 2026-12-30
+  - {id: CVE-2026-97047, paths: *grafana-server, purls: *grafana-server-stdlib, statement: *grafana-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97048, paths: *grafana-server, purls: *grafana-server-stdlib, statement: *grafana-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97049, paths: *grafana-server, purls: *grafana-server-stdlib, statement: *grafana-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97053, paths: *grafana-server, purls: *grafana-server-stdlib, statement: *grafana-go, expired_at: 2026-12-30}
+  - id: CVE-2026-97044
+    paths: &grafana-plugins
+      - usr/share/grafana/data/plugins-bundled/cloudwatch/gpx_grafana_cloudwatch_datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/cloudwatch/gpx_grafana_cloudwatch_datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/elasticsearch/gpx_grafana_elasticsearch_datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/elasticsearch/gpx_grafana_elasticsearch_datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/grafana-postgresql-datasource/gpx_grafana_postgresql_datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/grafana-postgresql-datasource/gpx_grafana_postgresql_datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/grafana-pyroscope-datasource/gpx_grafana-pyroscope-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/grafana-pyroscope-datasource/gpx_grafana-pyroscope-datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/influxdb/gpx_grafana_influxdb_datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/influxdb/gpx_grafana_influxdb_datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/jaeger/gpx_grafana-jaeger-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/jaeger/gpx_grafana-jaeger-datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/loki/gpx_grafana-loki-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/loki/gpx_grafana-loki-datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/mssql/gpx_grafana-mssql-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/mssql/gpx_grafana-mssql-datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/mysql/gpx_grafana-mysql-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/mysql/gpx_grafana-mysql-datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/opentsdb/gpx_grafana-opentsdb-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/opentsdb/gpx_grafana-opentsdb-datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/prometheus/gpx_grafana-prometheus-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/prometheus/gpx_grafana-prometheus-datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/stackdriver/gpx_grafana_cloudmonitoring_datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/stackdriver/gpx_grafana_cloudmonitoring_datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/tempo/gpx_grafana-tempo-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/tempo/gpx_grafana-tempo-datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/zipkin/gpx_grafana-zipkin-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/zipkin/gpx_grafana-zipkin-datasource_linux_arm64
+    purls: &grafana-plugins-stdlib ['pkg:golang/stdlib@v1.27.3']
+    statement: *grafana-go
+    expired_at: 2026-12-30
+  - {id: CVE-2026-97047, paths: *grafana-plugins, purls: *grafana-plugins-stdlib, statement: *grafana-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97048, paths: *grafana-plugins, purls: *grafana-plugins-stdlib, statement: *grafana-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97049, paths: *grafana-plugins, purls: *grafana-plugins-stdlib, statement: *grafana-go, expired_at: 2026-12-30}
+  - {id: CVE-2026-97053, paths: *grafana-plugins, purls: *grafana-plugins-stdlib, statement: *grafana-go, expired_at: 2026-12-30}
+  # x/net v0.62.0: the server and nine plugins; x/net v0.63.0: the other five plugins.
+  - id: CVE-2026-97044
+    paths: &grafana-xnet-062-paths
+      - usr/share/grafana/bin/grafana
+      - usr/share/grafana/data/plugins-bundled/cloudwatch/gpx_grafana_cloudwatch_datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/cloudwatch/gpx_grafana_cloudwatch_datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/elasticsearch/gpx_grafana_elasticsearch_datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/elasticsearch/gpx_grafana_elasticsearch_datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/grafana-pyroscope-datasource/gpx_grafana-pyroscope-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/grafana-pyroscope-datasource/gpx_grafana-pyroscope-datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/mssql/gpx_grafana-mssql-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/mssql/gpx_grafana-mssql-datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/mysql/gpx_grafana-mysql-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/mysql/gpx_grafana-mysql-datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/opentsdb/gpx_grafana-opentsdb-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/opentsdb/gpx_grafana-opentsdb-datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/stackdriver/gpx_grafana_cloudmonitoring_datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/stackdriver/gpx_grafana_cloudmonitoring_datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/tempo/gpx_grafana-tempo-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/tempo/gpx_grafana-tempo-datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/zipkin/gpx_grafana-zipkin-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/zipkin/gpx_grafana-zipkin-datasource_linux_arm64
+    purls: &grafana-xnet-062 ['pkg:golang/golang.org/x/net@v0.62.0']
+    statement: *grafana-go
+    expired_at: 2026-12-30
+  - {id: CVE-2026-97047, paths: *grafana-xnet-062-paths, purls: *grafana-xnet-062, statement: *grafana-go, expired_at: 2026-12-30}
+  - id: CVE-2026-97044
+    paths: &grafana-xnet-063-paths
+      - usr/share/grafana/data/plugins-bundled/grafana-postgresql-datasource/gpx_grafana_postgresql_datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/grafana-postgresql-datasource/gpx_grafana_postgresql_datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/influxdb/gpx_grafana_influxdb_datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/influxdb/gpx_grafana_influxdb_datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/jaeger/gpx_grafana-jaeger-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/jaeger/gpx_grafana-jaeger-datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/loki/gpx_grafana-loki-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/loki/gpx_grafana-loki-datasource_linux_arm64
+      - usr/share/grafana/data/plugins-bundled/prometheus/gpx_grafana-prometheus-datasource_linux_amd64
+      - usr/share/grafana/data/plugins-bundled/prometheus/gpx_grafana-prometheus-datasource_linux_arm64
+    purls: &grafana-xnet-063 ['pkg:golang/golang.org/x/net@v0.63.0']
+    statement: *grafana-go
+    expired_at: 2026-12-30
+  - {id: CVE-2026-97047, paths: *grafana-xnet-063-paths, purls: *grafana-xnet-063, statement: *grafana-go, expired_at: 2026-12-30}
+
+  # RabbitMQ 4.4.1-management: usr/bin/pebble (go1.27.3) of the ubuntu:26.04 base layer.
+  - id: CVE-2026-97044
+    paths: &pebble [usr/bin/pebble]
+    purls: &pebble-stdlib ['pkg:golang/stdlib@v1.27.3']
+    statement: &pebble-unused >-
+      HIGH, Go 1.27.3 of pebble, Canonical's service manager, which the image inherits from the
+      ubuntu:26.04 base layer it shares with ubuntu:26.04 itself. Not reachable: pebble never runs. The
+      image's entrypoint is docker-entrypoint.sh rabbitmq-server, nothing in the image or in HookRelay
+      starts pebble, and a running broker (checked on 2026-12-16 as 999:999 with no capabilities) has
+      only beam.smp, erl_child_setup, inet_gethost, epmd and sh processes. RabbitMQ 4.4.2-management
+      (2026-12-15) and the 4.4.1-management rebuild sha256:73dca939 (Dependabot #106) carry the same
+      pebble. Reviewed 2026-12-16 (owner: maintainer). Removal condition: pin a RabbitMQ 4.4.x digest
+      whose pebble is built with Go 1.27.5 (1.26.12) or later, or that no longer ships it, and delete
+      the pebble entries in that pull request.
+    expired_at: 2026-12-30
+  - {id: CVE-2026-97047, paths: *pebble, purls: *pebble-stdlib, statement: *pebble-unused, expired_at: 2026-12-30}
+  - {id: CVE-2026-97048, paths: *pebble, purls: *pebble-stdlib, statement: *pebble-unused, expired_at: 2026-12-30}
+  - {id: CVE-2026-97049, paths: *pebble, purls: *pebble-stdlib, statement: *pebble-unused, expired_at: 2026-12-30}
+  - {id: CVE-2026-97053, paths: *pebble, purls: *pebble-stdlib, statement: *pebble-unused, expired_at: 2026-12-30}

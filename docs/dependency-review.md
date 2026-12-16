@@ -2136,3 +2136,227 @@ proposes updates for `/docs-site/deploy` on their own.
 | Install scripts | `esbuild`, `workerd` and `fsevents` declare one; they are on the deploy project's allowlist in `scripts/check-docs-site.py` and never run (`ignore-scripts=true` in `docs-site/deploy/.npmrc`, `npm ci --ignore-scripts` in the deploy jobs). `esbuild`'s and `workerd`'s scripts only fetch or verify a platform binary that the matching optional package already supplies. |
 | Provenance | sha512 `integrity` for every entry; `npm audit signatures` (2026-12-15, the installed Linux arm64 tree): 80 packages with verified registry signatures, 24 with verified provenance attestations, `wrangler` among them. No `overrides`, `legacy-peer-deps` or `force`. |
 | Owner and review | The maintainer; reviewed at every Wrangler update (Dependabot, outside any group), and the deploy token's scope is re-checked then (the runbook). |
+
+## Image advisories of 2026-12-16 (Go 1.27.5, x/net 0.64.0, shadow, dpkg and SQLite)
+
+Triggered by the `image-scans` job of `Verify`, which fails on every pull request since Trivy's
+database of 2026-12-16 07:07 UTC (run 49756461568, job 153282035090, PR #176). The last green run of
+`main` (07:02 UTC) scanned with the previous database. Every finding is HIGH.
+
+**Status.**
+
+- **The 40 Go standard library and x/net entries of the third-party images** (`deploy/trivyignore.yaml`)
+  were approved by the maintainer on 2026-12-16 in decision 386. That decision allows version-scoped,
+  expiring exceptions for third-party images without a fixed release, under AGENTS.md section 4.5,
+  with upgrades wherever a fixed image exists.
+- **The two Debian entries of `hookrelay-postgres`** (`deploy/postgres/trivyignore.yaml`, dpkg and
+  libsqlite3-0) are outside that decision. They are PROPOSED and need the maintainer's approval
+  (decision 366).
+
+Owner: the maintainer. Reviewed 2026-12-16. The entries expire on 2026-12-30, except the reachable
+Caddy entry, which expires on 2026-12-23. The scan threshold is unchanged and no entry uses a
+wildcard: each names one advisory, one package URL with its exact version, and the paths of one
+image.
+
+### Findings (CI run 49756461568, reproduced locally)
+
+| Image | Findings | Component and version |
+|---|---|---|
+| `grafana/grafana:13.3.3` | 105: 7 in each of 15 binaries | server `usr/share/grafana/bin/grafana` (Go 1.27.4, x/net v0.62.0); 14 bundled plugins (Go 1.27.3; x/net v0.62.0 in nine, v0.63.0 in five) |
+| `prom/prometheus:v3.16.0` | 14 | `bin/prometheus`, `bin/promtool`: Go 1.27.3, x/net v0.61.0 |
+| `prom/alertmanager:v0.35.1` | 14 | `bin/alertmanager`, `bin/amtool`: Go 1.27.4, x/net v0.61.0 |
+| `caddy:2.11.9-alpine` | 7 | `usr/bin/caddy`: Go 1.27.3, x/net v0.60.0 |
+| `rabbitmq:4.4.1-management` | 5 | `usr/bin/pebble`: Go 1.27.3 (Canonical's service manager, from the `ubuntu:26.04` base layer) |
+| `hookrelay-postgres` (Debian 13.7) | 4 | `login.defs` and `passwd` 1:4.17.4-2 (CVE-2026-150246); `dpkg` 1.22.22 (CVE-2026-91094); `libsqlite3-0` 3.46.1-7+deb13u2 (CVE-2026-119586) |
+
+`python:3.13.18-alpine`, the application image, Newman, Keycloak and the dashboard have no new finding.
+
+### Advisories
+
+Go announcement: [golang-announce, Go 1.27.5 and 1.26.12](https://groups.google.com/g/golang-announce/c/m-SiZ8ZdQyI)
+(both tagged 2026-12-08). golang.org/x/net v0.64.0 was tagged the same day.
+
+| CVE | Go advisory | Fixed in | Flaw |
+|---|---|---|---|
+| CVE-2026-97044 | [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) | Go 1.27.5 / 1.26.12; x/net 0.64.0 | IDNA conversion does not limit the label length, so a long invalid hostname costs excessive CPU. In stdlib, the affected code is net/http's client (`Request.write`'s Host, the HTTP/2 authority); in x/net, `idna.ToASCII` and `ToUnicode` |
+| CVE-2026-97047 | [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052) | Go 1.27.5 / 1.26.12; x/net 0.64.0 | A malicious backend that returns very many trailers makes `httputil.ReverseProxy` and the HTTP/2 server's trailer handling slow |
+| CVE-2026-97048 | [GO-2026-7037](https://pkg.go.dev/vuln/GO-2026-7037) | Go 1.27.5 / 1.26.12 | RFC 2231 continuation parameters in a Content-Type or Content-Disposition header cause excessive allocations: request form parsing, `httputil.ReverseProxy`, `mime/multipart` |
+| CVE-2026-97049 | [GO-2026-7039](https://pkg.go.dev/vuln/GO-2026-7039) | Go 1.27.5 / 1.26.12 | `mime/multipart` keeps a long Content-Disposition header in memory and counts only the field and file names against its limits |
+| CVE-2026-97053 | [GO-2026-7049](https://pkg.go.dev/vuln/GO-2026-7049) | Go 1.27.5 / 1.26.12 | A net/http client that uses an `https://` proxy pools the proxy connection under the target's address |
+| CVE-2026-150246 | [Debian tracker](https://security-tracker.debian.org/tracker/CVE-2026-150246), DSA-6714-1 | shadow 1:4.17.5-0+deb13u1 (trixie-security) | Account tools read an attacker-controlled `--prefix=` argument as the database prefix (local privilege escalation through a privileged caller and a symlink race) |
+| CVE-2026-91094 | [Debian tracker](https://security-tracker.debian.org/tracker/CVE-2026-91094) | dpkg 1.23.12 (forky and sid only; trixie `no-dsa`, minor) | `dpkg-source` directory traversal through `.pc` symlinks in a 3.0 (quilt) source package |
+| CVE-2026-119586 | [Debian tracker](https://security-tracker.debian.org/tracker/CVE-2026-119586) | sqlite3 3.55.0-1 (sid only; trixie `no-dsa`, minor) | The sqlite3 command-line shell's `.recover` emits dot-commands that an attacker planted in a database file |
+
+### Fix availability (read on 2026-12-16)
+
+No release of any of the five third-party images is built with Go 1.27.5 and x/net 0.64.0. Each
+candidate was pulled by digest and scanned with the gate of `scripts/scan-containers.sh`:
+
+- **Grafana:** 13.4.0 (2026-12-08, Dependabot #107, `sha256:0dcf4655…`) has **112** findings (Go
+  1.27.3 and 1.27.4, x/net 0.62.0 and 0.63.0), more than 13.3.3. The `13.3.3` and `13.3` tags still
+  resolve to the pinned `sha256:0446304a…`, and no newer `-security-` build exists. Grafana's images were
+  pushed on 2026-12-08 at about 10:00 to 12:00 UTC, before Go 1.27.5 (16:43 UTC).
+- **Prometheus:** v3.17.0 (2026-12-11, Dependabot #129 and #130, `sha256:a6f2ddb4…`) has the same
+  **14** findings with Go 1.27.4 and x/net 0.63.0. Only the `main` builds are newer.
+- **Alertmanager:** no release follows v0.35.1 (2026-11-24). Only `main` builds are newer.
+- **Caddy:** no release follows v2.11.9 (2026-11-05). `2.11.9-alpine` still resolves to the pinned
+  `sha256:003a9780…`. The official builder image `caddy:2.11.9-builder-alpine`
+  (`sha256:9b3b78b3…`, linux/amd64 and linux/arm64 created 2026-12-08 18:22 UTC) already carries
+  `GOLANG_VERSION=1.27.5` with xcaddy v0.4.7. A HookRelay build of Caddy 2.11.9 with x/net 0.64.0 on it
+  would remove all seven Caddy findings, but it would be a new HookRelay-built image (decision 363).
+- **RabbitMQ:** 4.4.2-management (2026-12-15, `sha256:55a4d0c7…`) and the 4.4.1-management rebuild
+  `sha256:73dca939…` (Dependabot #106) both have the same **5** findings: the same `pebble` and the same
+  `ubuntu:26.04` base. 4.4.2 also keeps glibc 2.43-2ubuntu2.7 (CVE-2026-136270).
+- **hookrelay-postgres:** Debian publishes the shadow fix in trixie-security (DSA-6714-1). It has no
+  fix for dpkg or sqlite3 in trixie.
+
+None of the Dependabot pull requests (#106, #107, #129, #130) fixes these findings, so this change
+adopts none of them. They stay open for their own review (decision 361).
+
+### Upgrade evidence (AGENTS.md section 2.2)
+
+No image version or digest changes. The only package change is in `deploy/postgres/Dockerfile`:
+`login.defs` and `passwd` move from 1:4.17.4-2 to 1:4.17.5-0+deb13u1. That is the Debian 13 security
+update of DSA-6714-1 ([tracker](https://security-tracker.debian.org/tracker/CVE-2026-150246)), the
+same shadow 4.17 series. The Dockerfile installs it through the existing `--only-upgrade` step, and
+a version floor makes the build fail rather than ship an unfixed package, exactly like the glibc
+floor. It is a security fix and needs no migration: no account tool runs at runtime, and the image
+keeps the base's `postgres` user (uid 999). The base digest `postgres:18.7@sha256:eb63372c…` is
+unchanged. On 2026-12-16 the `18.7` tag was rebuilt as `sha256:768da55b…`; this change does not adopt
+that rebuild (decision 365).
+
+### Reachability
+
+The function tables (`.gopclntab`) of every binary were read offline with `debug/gosym` in
+`golang:1.27.5-alpine3.25`. They link the affected entry points (`net/http`'s form and multipart
+parsing, `idnaASCII`, the HTTP/2 trailer handling; Grafana also links `httputil.ReverseProxy`), so
+absence of code proves nothing here. The arguments below rest on configuration and exposure.
+
+- **Caddy: x/net CVE-2026-97044 is reachable at the public edge.** The issue is
+  availability only. The CPU cap limits the resources Caddy can consume, but does not
+  fix the vulnerability or keep a saturated edge responsive. A patched Caddy build
+  remains necessary. See [the upstream advisory](https://pkg.go.dev/vuln/GO-2026-7051).
+
+- **Caddy, the other six findings: not reachable.** The HookRelay Caddyfiles configure only `encode`,
+  `request_body`, `header`, `respond`, `handle`, `handle_errors`, `reverse_proxy` and `log`, with
+  `admin off`.
+  - CVE-2026-97047 needs a backend that returns many trailers. Caddy proxies only to HookRelay's own
+    backend, dashboard and Keycloak on internal networks, and on the staging host to the receiver.
+  - CVE-2026-97048 and CVE-2026-97049 need form or multipart parsing of a request. Caddy 2.11.9's
+    source has no `ParseForm`, `MultipartReader` or `FormValue` call. It calls `mime.ParseMediaType`
+    only on the upstream response's Content-Type (`reverseproxy/streaming.go`) and in the admin API.
+  - CVE-2026-97053 needs an `https://` proxy. The image's environment and compose set no proxy
+    variable.
+  - The stdlib half of CVE-2026-97044 is in net/http's client. The Host that client sends is a site
+    name accepted by `MatchHost`, which compares with `strings.EqualFold` and so allows nothing longer
+    than a site name, or the ASCII name of an ACME CA.
+- **Prometheus and Alertmanager: not reachable.** Neither publishes a port. Both are on internal
+  networks, reached only by Grafana, each other and an operator's SSH tunnel. They run no reverse
+  proxy. Prometheus scrapes only fixed ASCII targets. Alertmanager sends email over SMTP (`net/smtp`)
+  and its webhooks to fixed ASCII URLs. No `proxy_url` and no proxy variable is set. promtool and amtool
+  run only offline checks.
+- **Grafana: not reachable.** It publishes no port. It has one identity, the administrator, who
+  reaches it through an SSH tunnel (sign-up and anonymous access off). Its data source proxy forwards
+  only to HookRelay's Prometheus. Update checks, the news feed, Gravatar, plugin installation and
+  public-key retrieval are off. `GF_PLUGINS_DISABLE_PLUGINS` keeps 13 of the 14 bundled plugin
+  binaries from starting, and the live rule `live-grafana` asserts that the loaded plugin set is exactly
+  `prometheus`.
+- **RabbitMQ: not reachable.** `pebble` never runs. The entrypoint is `docker-entrypoint.sh
+  rabbitmq-server`, and nothing starts pebble. A broker started on 2026-12-16 as 999:999 with no
+  capabilities had only `beam.smp`, `erl_child_setup`, `inet_gethost`, `epmd` and `sh` processes.
+- **hookrelay-postgres: not reachable.** `dpkg-source` belongs to `dpkg-dev`, which the image does not
+  install, and dpkg runs only at build time. The SQLite flaw is in the `sqlite3` shell, which the image
+  does not install either. The only installed files that link `libsqlite3-0` are `liblastlog2.so.2*`.
+  No PostgreSQL or pgBackRest binary links it, and no lastlog2 PAM module is installed.
+
+### Compensating control for the reachable Caddy finding
+
+Both Caddy services get a CPU limit (decision 362): `deploy.resources.limits.cpus: "0.5"` in
+`deploy/compose.prod.yml`, and `"0.25"` in `deploy/staging-receiver/compose.yml`. Each value is below
+its host's CPU base: `Standard_B2s_v2` has 40 % of two vCPUs (0.8 vCPU), and the receiver's
+`Standard_B2ts_v2` has 20 % (0.4 vCPU). A saturated Caddy therefore cannot spend the credits the rest
+of the host needs, nor take the whole host once the credits are gone.
+
+During an attack the edge itself can be saturated, so ingestion, sign-in and the dashboard become
+slow or unavailable. The backend, PostgreSQL, RabbitMQ, delivery of accepted events, Prometheus and
+Alertmanager keep their CPU, so alerts can fire. Normal load needs far less: the game days' fixed
+load is 20 events per second.
+
+Three checks fail without the cap: rule `caddy-edge` (production edge), rule `staging-receiver`, and
+the live assertion `live-edge-cpu-cap` of `scripts/verify-compose-prod.py --live`, which compares
+the engine's `NanoCpus` with the configuration. Each requires more than 0 and at most 0.5 CPU.
+
+**The cap takes effect only when the release that carries it is deployed (v0.4.2).** Until then the
+beta and staging edges run uncapped. The interim step on each host is the operator's (no agent
+touches the hosts):
+
+```bash
+docker update --cpus 0.5 $(docker ps -q --filter label=com.docker.compose.project=<project> --filter label=com.docker.compose.service=caddy)
+```
+
+Use `--cpus 0.25` on the receiver host. A `docker compose up` that recreates the container drops the
+setting, so re-apply it after every deployment of a release older than v0.4.2.
+
+An edge provider in front of Caddy (`HOOKRELAY_EDGE_SOURCES_V4`) would remove the exposure, because
+its TLS termination never forwards a client's SNI. None is configured.
+
+**Removing the flaw itself.** The fixed toolchain exists today: the official builder image has
+carried Go 1.27.5 since 2026-12-08. Decision 363 therefore recommends starting now on a HookRelay build
+of Caddy 2.11.9 with x/net 0.64.0. That build needs an ADR, a CI build and scan, release publishing
+and a compose reference. The goal is that the 7-day acceptance ends on 2026-12-23 with a fix, not a
+renewal.
+
+### Exceptions
+
+| File | Image | Advisories | Package URL | Expires |
+|---|---|---|---|---|
+| `deploy/trivyignore.yaml` | Caddy 2.11.9 (`usr/bin/caddy`) | CVE-2026-97044 (**reachable**; CPU cap from v0.4.2, `docker update` until then) | `pkg:golang/golang.org/x/net@v0.60.0` | 2026-12-23 |
+| the same | Caddy 2.11.9 | CVE-2026-97047 | `pkg:golang/golang.org/x/net@v0.60.0` | 2026-12-30 |
+| the same | Caddy 2.11.9 | CVE-2026-97044, -97047, -97048, -97049, -97053 | `pkg:golang/stdlib@v1.27.3` | 2026-12-30 |
+| the same | Prometheus v3.16.0 (`bin/prometheus`, `bin/promtool`) | the five | `pkg:golang/stdlib@v1.27.3`; CVE-2026-97044 and -97047 also `pkg:golang/golang.org/x/net@v0.61.0` | 2026-12-30 |
+| the same | Alertmanager v0.35.1 (`bin/alertmanager`, `bin/amtool`) | the five | `pkg:golang/stdlib@v1.27.4`; CVE-2026-97044 and -97047 also `pkg:golang/golang.org/x/net@v0.61.0` | 2026-12-30 |
+| the same | Grafana 13.3.3 server | the five | `pkg:golang/stdlib@v1.27.4`; CVE-2026-97044 and -97047 also `pkg:golang/golang.org/x/net@v0.62.0` | 2026-12-30 |
+| the same | Grafana 13.3.3, 14 bundled plugins (amd64 and arm64 paths) | the five | `pkg:golang/stdlib@v1.27.3`; CVE-2026-97044 and -97047 also x/net v0.62.0 (nine plugins) or v0.63.0 (five) | 2026-12-30 |
+| the same | RabbitMQ 4.4.1-management (`usr/bin/pebble`) | the five | `pkg:golang/stdlib@v1.27.3` | 2026-12-30 |
+| `deploy/postgres/trivyignore.yaml` | hookrelay-postgres | CVE-2026-91094 | `pkg:deb/debian/dpkg@1.22.22` | 2026-12-30 |
+| the same | hookrelay-postgres | CVE-2026-119586 | `pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2` | 2026-12-30 |
+
+Removal conditions are in each entry. Pin the first release built with Go 1.27.5 (1.26.12) and x/net
+0.64.0 or later, or the Debian fix, and delete that image's entries in the same pull request. An
+entry matches any image that has its component version at its paths, so a pull request that changes
+one of these pins deletes or re-reviews that image's entries. All of these entries expire before the
+earlier ones of the same files, which stay unchanged.
+
+### Verification (2026-12-16, macOS arm64, Docker Engine 29.9.3, Trivy 0.76.2)
+
+The Trivy databases were fetched on the host from `mirror.gcr.io/aquasec/trivy-db:2` (`UpdatedAt`
+2026-12-16 07:07 UTC, layer `sha256:83db8760…`) and `mirror.gcr.io/aquasec/trivy-java-db:1`
+(`UpdatedAt` 01:00 UTC, layer `sha256:ccf84ada…`). Each was used only because its SHA-256 equals the
+manifest's layer digest, which proves integrity against the manifest, not independent provenance, as
+in the earlier records. Every image was scanned through `scripts/scan-containers.sh` with the
+arguments `scripts/scan-deploy-images.sh` passes. A third-party image was scanned by the digest of its
+linux/amd64 member (the platform CI scans), because this workstation's image store cannot export a
+partially pulled index; its linux/arm64 member was scanned as well.
+
+| Command | Result |
+|---|---|
+| the gate on `origin/main`'s pins and ignore files | Grafana 105, Prometheus 14, Alertmanager 14, Caddy 7, RabbitMQ 5, hookrelay-postgres 4 unsuppressed: the CI counts exactly |
+| the same on the candidates | Grafana 13.4.0: 112; Prometheus v3.17.0: 14; RabbitMQ 4.4.2-management: 5; 4.4.1-management `sha256:73dca939…`: 5 |
+| `hookrelay-postgres` rebuilt with the floor, existing ignore file | 2 (dpkg, libsqlite3-0); then 0 with the two entries (61 suppressed) |
+| the six deploy images with `deploy/trivyignore.yaml`, linux/amd64 and linux/arm64 | exit 0 each: Caddy 0 (17 suppressed), Grafana 0 (115), Prometheus 0 (16), Alertmanager 0 (16), Python 0 (5), RabbitMQ 0 (8); every new finding suppressed by its own image's entry |
+| CI's own Keycloak and dashboard images of run 49756461568 (artifact `e2e-images`, config digests equal to the run's recorded IDs; CI skipped their scans after the PostgreSQL step failed) | Keycloak 0 (5 suppressed, the existing entries); dashboard 0, `check-frontend-sbom.py` exit 0 |
+| red checks: the reachable entry's `expired_at` set to 2026-12-15; the Caddy stdlib version changed to v1.27.2 | exit 1 both times: 1 and 5 findings back |
+| `scripts/verify-compose-prod.py` (static) | 34 of 34 rules pass, including `caddy-validate` (`caddy validate` and `caddy adapt` of both Caddyfiles in the pinned image) and `monitoring-validate` (promtool and amtool on the rendered configurations); without the cap in `compose.prod.yml`: `caddy-edge` fails |
+| `python3 -m unittest scripts.test_verify_compose_prod` | 235 tests OK; the new tests fail against the previous rule (red first) |
+| both ignore files through Ruby's libyaml parser (`YAML.load_file`) | parsed; 40 new third-party entries, each with exactly one versioned package URL and non-empty paths |
+| `python3 -m unittest discover -s scripts -p 'test_*.py'` on macOS (bash 3.2) | 1,806 tests; every failure is in `test_deploy_staging`, which needs bash 4.4 or later |
+| the same in `python:3.13.18-slim-trixie` (bash 5.2), a clone of the branch | `test_deploy_staging`: 169 tests OK. Full suite: 6 failures outside the change: 5 in `test_verify_dashboard_e2e` only because the clone was under `/tmp` (they pass when cloned elsewhere), and 1 in `test_verify_egress` that fails identically on `origin/main` in that container and passes on macOS |
+| promtool `check rules`, `test rules` and `check config` (pinned v3.16.0) | 43 rules, SUCCESS |
+| `scripts/verify-postgres-image.py --image` (the rebuilt image, native arm64) and a start as 999:999, read-only, archive off | 9 passed, 0 failed; PostgreSQL 18.7 accepts connections |
+| `check-image-pins.py`, `check-stack-versions.py`, `check-suppression-expiry.py`, `check-docs-placeholders.py`, `check-dependency-records.py` | exit 0 each |
+
+Not verified: the full live Compose smoke (`verify-compose-prod.py --live`, including the new
+`live-edge-cpu-cap`), because CI's application images are linux/amd64 only and this workstation is
+arm64; the `image-topology` job of the pull request runs it. The QUIC handshake cost was not measured. The linux/amd64 `verify-postgres-image.py` run printed Docker's emulation warning into the
+captured output and is not counted. The handshake cost on the beta's Azure host was not measured.
+`check-suppression-expiry.py` does not read the Trivy files: Trivy itself enforces `expired_at`.

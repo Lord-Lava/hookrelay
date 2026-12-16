@@ -12,6 +12,13 @@
 # "fix_deferred"); fixed packages are upgraded in the Dockerfile instead, with version floors, and
 # GnuPG is removed. Each entry is scoped to the exact package version and expires on 2027-01-04:
 # re-run the scan monthly, upgrade what Debian has fixed, and drop or re-review the rest.
+#
+# 2026-12-16 (CI run 49756461568, Trivy database of 2026-12-16 07:07 UTC): shadow's login.defs and
+# passwd (CVE-2026-150246, DSA-6714-1) are upgraded in the Dockerfile with a version floor. The two
+# entries at the end (CVE-2026-91094, CVE-2026-119586) are PROPOSED on 2026-12-16 and need the
+# maintainer's approval of their record (docs/dependency-review.md, "Image advisories of
+# 2026-12-16"); owner: the maintainer; reviewed 2026-12-16; they expire on 2026-12-30, earlier than
+# the rest, because Debian may still ship a point-release fix.
 vulnerabilities:
   - id: CVE-2026-76642
     purls:
@@ -162,3 +169,28 @@ vulnerabilities:
     statement: >-
       HIGH, libxml2 is linked by PostgreSQL for the xml type and XML functions; HookRelay stores no XML and calls no XML function (event payloads are jsonb), so untrusted XML never reaches the parser.
     expired_at: 2027-01-04
+  - id: CVE-2026-91094
+    purls:
+      - pkg:deb/debian/dpkg@1.22.22
+    statement: >-
+      HIGH, directory traversal in dpkg-source when it unpacks a 3.0 (quilt) source package with
+      attacker-controlled .pc symlinks. Not reachable: dpkg-source belongs to dpkg-dev, which the
+      image does not install (no /usr/bin/dpkg-source), and nothing in the container unpacks a
+      source package; dpkg itself runs only at build time, never at runtime (the entrypoint starts
+      PostgreSQL as uid 999, read-only root, no capabilities). Debian marks it no-dsa (minor) for
+      trixie; fixed only in dpkg 1.23.12 (forky/sid). Removal condition: a trixie dpkg with the fix
+      (or a base image carrying it) and this entry deleted in that pull request.
+    expired_at: 2026-12-30
+  - id: CVE-2026-119586
+    purls:
+      - pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2
+    statement: >-
+      HIGH, command injection through attacker-planted dot-commands in the output of the sqlite3
+      command-line shell's .recover command. Not reachable: the flaw is in the shell (the sqlite3
+      package), which the image does not install (no /usr/bin/sqlite3); the libsqlite3-0 library
+      is pulled in only by liblastlog2 of the base (the only installed ELF files that link it are
+      liblastlog2.so.2*), no PostgreSQL or pgBackRest binary links it, and no PAM module of
+      lastlog2 is installed. Debian marks it no-dsa (minor) for trixie; fixed only in 3.55.0-1
+      (sid). Removal condition: a trixie libsqlite3-0 with the fix, or the package gone from the
+      image, and this entry deleted in that pull request.
+    expired_at: 2026-12-30
