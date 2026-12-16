@@ -269,7 +269,9 @@ export function readHeaders(root: string): string | null {
 if (import.meta.main) {
   const { values } = parseArgs({ options: { dist: { type: 'string', default: 'dist' }, deployment: { type: 'boolean', default: false } } });
   const root = path.resolve(values.dist);
-  const { brand, indexing, securityTxt, siteOrigin } = await import('../src/config/site.ts');
+  const { brand, indexing, securityTxt } = await import('../src/config/site.ts');
+  // The origin the build named (MARKETING_SITE_ORIGIN for a preview deployment, MW.5), and its contact.
+  const { metadataOrigin: siteOrigin, securityContact } = await import('../src/config/deployment.ts');
   const { registryStrings } = await import('./registry.ts');
   const pages = distPages(root);
   // Read without a separate existence check (no check-then-use race).
@@ -289,7 +291,7 @@ if (import.meta.main) {
     ...robotsProblems(readFileSync(path.join(root, 'robots.txt'), 'utf8'), indexing.marketing),
     ...indexingProblems(indexing.marketing, pages, readHeaders(root)),
     ...formProblems(pages),
-    ...(values.deployment ? deploymentProblems(siteOrigin, securityTxt.contact, securityTxt.contactApproved) : []),
+    ...(values.deployment ? deploymentProblems(siteOrigin, securityContact, securityTxt.contactApproved) : []),
   ]);
   // A GitHub Actions annotation, so the notice is visible on the run's summary, not only in its log.
   for (const warning of warnings) console.warn(process.env.GITHUB_ACTIONS === 'true' ? `::warning::${warning}` : `check-metadata: warning: ${warning}`);

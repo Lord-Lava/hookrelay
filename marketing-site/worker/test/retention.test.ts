@@ -177,7 +177,7 @@ describe('preview and the ledger window', () => {
       const ring = JSON.parse(String(h.env[name])) as Record<string, string>;
       h.env[name] = JSON.stringify({ 'prev-1': ring['dev-1'] });
     }
-    const response = await h.post('/api/v1/waitlist', h.submission('preview@demo.test'), { Origin: 'https://marketing-preview.example.workers.dev', 'Idempotency-Key': crypto.randomUUID() });
+    const response = await h.post('/api/v1/waitlist', h.submission('preview@example.com'), { Origin: 'https://marketing-preview.example.workers.dev', 'Idempotency-Key': crypto.randomUUID() });
     assert.equal(response.status, 202);
     await h.post('/api/v1/waitlist/erasure', { manageToken: 'm1.1.x' }, { Origin: 'https://marketing-preview.example.workers.dev' });
     h.db.sqlite.prepare("INSERT INTO withdrawal_ledger VALUES (randomblob(32), 1, 'erased', 1, 9999999999999)").run();

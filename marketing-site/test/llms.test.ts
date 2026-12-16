@@ -278,8 +278,9 @@ test('givenNoPostDeployCheckOfTheListedUrls_whenPrerequisitesRead_thenIndexingCa
       new RegExp(`scripts/${script}\\.ts does not import parseIndex from \\./llms-txt\\.ts`), script);
   }
   assert.deepEqual(launchPrerequisites('scripts/check-live.ts', root), []);
-  // Today (MW.5 has not added the deploy check yet)
-  assert.equal(POST_DEPLOY_CHECK, null);
+  // MW.5 names its post-deploy check, which requests every listed URL (test/check-deployment.test.ts).
+  assert.equal(POST_DEPLOY_CHECK, 'scripts/check-deployment.ts');
+  assert.deepEqual(launchPrerequisites(POST_DEPLOY_CHECK, path.resolve(import.meta.dirname, '..')), []);
 });
 
 test('givenAnUnmetLaunchPrerequisite_whenEmittedOrChecked_thenNoIndexIsPublished', () => {

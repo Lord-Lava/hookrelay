@@ -8,7 +8,8 @@ import '../styles/tokens.css';
 import '../styles/base.css';
 import SiteHeader from '../components/SiteHeader.astro';
 import SiteFooter from '../components/SiteFooter.astro';
-import { brand, indexing, openGraph, routes, siteOrigin } from '../config/site.ts';
+import { previewBuild, metadataOrigin as siteOrigin } from '../config/deployment.ts';
+import { brand, indexing, openGraph, routes } from '../config/site.ts';
 import { chrome } from '../content/chrome.ts';
 import { hero } from '../content/home.ts';
 
@@ -72,6 +73,7 @@ const jsonLd = JSON.stringify(structured).replace(/</g, '\\u003c');
   </head>
   <body>
     <a class="skip-link" href="#main">{chrome.skip.text}</a>
+    {previewBuild && <p class="preview-banner" role="note">{chrome.footer.previewBanner.text}</p>}
     <SiteHeader motion={motion} />
     <main id="main" tabindex="-1">
       <slot />

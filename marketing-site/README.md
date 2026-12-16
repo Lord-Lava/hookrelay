@@ -286,7 +286,8 @@ Records: `docs/dependency-review.md` (admission), `docs/contrast.md` (contrast o
 The waitlist API (`/api/v1/waitlist/*`, contract `worker/openapi.yaml`) is a Cloudflare Worker in
 `worker/` with D1 (`worker/migrations/`, reviewed snapshot `worker/schema.snapshot.sql`), following
 ADR-042 and plan Section 11. It runs locally only: `wrangler dev --local` on workerd and local D1, no
-account, login or API call. MW.5 adds the preview and production configuration and the deploy.
+account, login or API call. MW.5 adds the preview and production configuration and the deploy
+("Preview deployment (MW.5)" below).
 
 - **No runtime npm dependency.** The Worker uses Web APIs only (WebCrypto, Streams); the bundle check
   rejects any npm module and a gzip size above 50 KB. Wrangler, workerd and Miniflare come from the
@@ -315,3 +316,48 @@ node tools/waitlist-preview-roundtrip.ts --keys FILE --origin URL   # and the ca
 ```
 
 The tools refuse a keys file inside the work tree and never print a key, token or address.
+
+## Preview deployment (MW.5)
+
+`.github/workflows/marketing-deploy.yml` (dispatch on `main` only) deploys the site and the Worker to
+the preview Worker `marketing-preview` on `workers.dev`, with its own D1 database `waitlist-preview`,
+test data only (`example.com` addresses), the capture transport and Cloudflare's Turnstile test keys.
+A preview build (the deploy sets `MARKETING_SITE_ORIGIN`) shows the "Preview: working name, not for
+distribution" banner on every page (MW-D23).
+The production Worker comes with MW.6; until then the build refuses a production configuration.
+Runbooks: `docs/runbooks/marketing-deploy-rollback.md`, `marketing-waitlist-secrets.md`,
+`marketing-waitlist-restore.md`.
+
+- **Configuration.** `worker/wrangler.template.json` is the reviewed template; `scripts/wrangler-config.ts`
+  renders one environment and refuses any key outside its allowlist, a preview bound to another
+  database, production with `workers_dev` or `preview_urls`, `prev-` keys or a test credential on
+  production, invocation logs, secrets in vars and anything the Worker's own configuration check
+  refuses. No account id, database id or `workers.dev` subdomain is committed: the deploy fills the
+  database id from the `marketing-prod` environment, and the preview origin is the repository variable
+  `MARKETING_PREVIEW_ORIGIN`.
+- **Artefact.** `scripts/deploy-artefact.ts` packs the built site, the Worker bundle and the rendered
+  configurations into one deterministic tar with its SHA-256; `scripts/scan-deploy-output.ts` scans it,
+  every check log and, at the end of the run, every artefact, job output and job log for token shapes,
+  key rings and credentials.
+- **Checks.** `scripts/check-deployment.ts` (in the pinned Playwright image,
+  `scripts/check-deployment-in-container.sh`) checks every route's status and exact headers and CSP,
+  `noindex`, no `Set-Cookie`, the health with `schemaCurrent`, the key-version prefix and the capture
+  ring, an `example.com` submission with Turnstile's dummy token on the preview, and zero CSP
+  violations with the real Turnstile in Chromium.
+- **Schema and rollback.** Migration 0002 adds `schema_version.min_code_level` (a contract migration
+  raises it, so older code refuses the schema instead of running against it) and the restore lock
+  (a failed reconciliation keeps the Worker closed). No workflow job runs D1; the maintainer applies
+  migrations (preview first) and production rolls back automatically only to a version that answered
+  healthy against the applied schema just before the deploy.
+- **Maintainer tools.** `tools/waitlist-keygen.ts` writes the `prev-` key rings to 0600 files outside
+  the work tree; `tools/waitlist-d1-verify.ts` checks the two D1 behaviours the tools depend on;
+  `tools/waitlist-restore-drill.ts` seeds, withdraws and verifies the restore rehearsal's test data.
+  Remote use of every tool is refused for any database but `waitlist-preview` with the id in
+  `MARKETING_PREVIEW_D1_DATABASE_ID`.
+
+```sh
+node scripts/wrangler-config.ts --environment preview --out FILE --site-origin URL   # render (deploy form)
+node scripts/deploy-artefact.ts build --out build/deploy --preview-origin URL        # after npm run build
+node scripts/scan-deploy-output.ts build/deploy                                     # no token, key or credential
+node tools/waitlist-d1-verify.ts --config FILE --persist-to DIR                     # D1 behaviour (local; --remote: the preview)
+```

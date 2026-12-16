@@ -68,7 +68,7 @@ if (import.meta.main) {
   const { values } = parseArgs({ options: { dist: { type: 'string', default: 'dist' } } });
   const root = path.resolve(values.dist);
   const index = path.join(root, 'llms.txt');
-  const { siteOrigin } = await import('../src/config/site.ts');
+  const { metadataOrigin: siteOrigin } = await import('../src/config/deployment.ts');
   process.exitCode = report('check-links', [...linkProblems(distPages(root), distFiles(root)),
     ...(existsSync(index) ? llmsLinkProblems(readFileSync(index, 'utf8'), distPages(root), distFiles(root), siteOrigin) : [])]);
 }

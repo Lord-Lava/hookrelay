@@ -7,14 +7,16 @@
 //      cookie, the route table, guards, the byte-identical answer (SEC-9) and the rate-limit binding;
 //   4. the capture round trip, submit to erase (criterion 4), with tools/waitlist-preview-roundtrip.ts;
 //   5. the maintainer's tools (status, send, export) and the cron;
-//   6. the restore procedure around a stand-in for Time Travel (criterion 6, PRIV-9).
+//   6. the restore procedure around a stand-in for Time Travel (criterion 6, PRIV-9);
+// and for MW.5: the maintainer's preview migration commands (configurations rendered by
+// scripts/wrangler-config.ts, --local in place of --remote) and the D1 verification tool on D1 itself.
 // It generates fresh random keys in a temporary directory, never prints a key, a token or an address,
 // and exits non-zero on any failure.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { dumpRows } from '../worker/test/schema.ts';
+import { dumpRows, dumpSchema } from '../worker/test/schema.ts';
 import { randomBytes, toBase64Url, toHex } from '../worker/src/crypto.ts';
 
 const SITE = path.resolve(import.meta.dirname, '..');
@@ -167,6 +169,48 @@ async function main(): Promise<void> {
   check('givenMigrationsFromEmpty_whenAppliedByWrangler_thenSchemaMatchesSnapshot', schema === readFileSync(path.join(SITE, 'worker', 'schema.snapshot.sql'), 'utf8'));
   wrangler(['d1', 'execute', DATABASE, '--local', '--persist-to', STATE, '--config', CONFIG, '--file', path.join(SITE, 'worker', 'migrations-preview', '0001_captured_mail.sql')]);
 
+  // 1b. The maintainer's preview migration commands (MW.5; the maintainer runs them with --remote), --local in
+  // place of --remote on an empty database: worker/migrations/ then worker/migrations-preview/, each with
+  // its own migrations table, from configurations rendered by scripts/wrangler-config.ts.
+  const previewState = path.join(WORK, 'state-preview');
+  const rendered = (purpose: string) => {
+    const file = path.join(WORK, `wrangler.${purpose}.json`);
+    execFileSync(process.execPath, [path.join(SITE, 'scripts', 'wrangler-config.ts'), '--environment', 'preview', '--purpose', purpose, '--out', file,
+      '--site-origin', 'https://marketing-preview.integration.workers.dev', '--database-id', '0f1e2d3c-4b5a-4968-8776-655443322110'], { cwd: SITE, stdio: ['ignore', 'ignore', 'pipe'] });
+    return file;
+  };
+  const previewD1 = (config: string, sql: string) => {
+    const output = wrangler(['d1', 'execute', 'waitlist-preview', '--local', '--persist-to', previewState, '--config', config, '--json', '--command', sql]);
+    return (JSON.parse(output.slice(output.indexOf('['))) as { results: Record<string, unknown>[] }[])[0]!.results;
+  };
+  const migrationsConfig = rendered('migrations');
+  const sinkConfig = rendered('migrations-preview');
+  for (const config of [migrationsConfig, sinkConfig]) wrangler(['d1', 'migrations', 'apply', 'waitlist-preview', '--local', '--persist-to', previewState, '--config', config]);
+  const previewSchema = dumpRows(previewD1(migrationsConfig, 'SELECT type, name, sql FROM sqlite_master') as { type: unknown; name: unknown; sql: unknown }[]);
+  check('givenPreviewMigrationCommands_whenAppliedInOrderToAnEmptyDatabase_thenTheSchemaAndTheCaptureSink', previewSchema === dumpSchema({ preview: true }));
+  check('givenPreviewMigrationCommands_whenApplied_thenSchemaVersionTwoCompatibleFromLevelOne',
+    JSON.stringify(previewD1(migrationsConfig, 'SELECT version, min_code_level FROM schema_version')) === '[{"version":2,"min_code_level":1}]');
+  const recorded = [...previewD1(migrationsConfig, 'SELECT name FROM d1_migrations ORDER BY id'), ...previewD1(migrationsConfig, 'SELECT name FROM d1_migrations_preview ORDER BY id')].map((row) => row.name);
+  check('givenPreviewMigrationCommands_whenApplied_thenEachDirectoryRecordedInItsOwnTable',
+    JSON.stringify(recorded) === JSON.stringify(['0001_waitlist.sql', '0002_schema_compatibility_and_restore_lock.sql', '0001_captured_mail.sql']), JSON.stringify(recorded));
+  for (const config of [migrationsConfig, sinkConfig]) wrangler(['d1', 'migrations', 'apply', 'waitlist-preview', '--local', '--persist-to', previewState, '--config', config]);
+  check('givenPreviewMigrationCommands_whenAppliedAgain_thenNothingChanges', dumpRows(previewD1(migrationsConfig, 'SELECT type, name, sql FROM sqlite_master') as { type: unknown; name: unknown; sql: unknown }[]) === previewSchema);
+
+  // 1c. The D1 verification tool (decision row 333's VERIFY items) on D1 itself, locally.
+  let verify: string[];
+  let verifyStatus = 0;
+  try {
+    verify = execFileSync(process.execPath, [path.join(SITE, 'tools', 'waitlist-d1-verify.ts'), '--config', CONFIG, '--persist-to', STATE], {
+      cwd: WORK, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CI: '1', WRANGLER_SEND_METRICS: 'false', HOME: WORK, XDG_CONFIG_HOME: path.join(WORK, '.config') },
+    }).trim().split('\n');
+  } catch (error) {
+    verifyStatus = (error as { status?: number }).status ?? 1;
+    verify = String((error as { stdout?: string }).stdout ?? '').trim().split('\n');
+  }
+  for (const line of verify) console.log(line);
+  check('givenLocalD1_whenTheVerificationToolRuns_thenAtomicCommandsAndPerWriteChanges', verifyStatus === 0 && verify.length === 4 && verify.every((line) => line.includes('"result":"PASS"')));
+  check('givenVerificationTool_whenFinished_thenNoScratchTableLeft', JSON.stringify(d1("SELECT count(*) AS n FROM sqlite_master WHERE name = 'verify_probe'")) === '[{"n":0}]');
+
   // 2. The bundle.
   const bundle = path.join(WORK, 'bundle');
   wrangler(['deploy', '--dry-run', '--outdir', bundle, '--minify', '--config', CONFIG]);
@@ -247,6 +291,10 @@ async function main(): Promise<void> {
     const [mail] = await waitForMail(email, captureKey);
     await fetch(`${ORIGIN}/api/v1/waitlist/confirmations`, json({ token: mail!.confirm }));
   }
+  // The maintainer's drill data (tools/waitlist-restore-drill.ts, MW.5 criterion 3) beside it.
+  const drillState = path.join(WORK, 'out', 'drill-state.json');
+  const seeded = tool('waitlist-restore-drill.ts', ['seed', '--origin', ORIGIN, '--state', drillState]);
+  check('givenRestoreDrill_whenSeeded_thenTwoConfirmedTestEntries', seeded.status === 0 && /"seeded":2/.test(seeded.out.at(-1) ?? ''), seeded.out.at(-1) ?? '');
   await stopDev();
   cpSync(STATE, `${STATE}-point`, { recursive: true });
   const point = new Date(Date.now() - 1000).toISOString();
@@ -256,6 +304,8 @@ async function main(): Promise<void> {
   const erasedMail = (await mailFor(erased, captureKey))[0]!;
   check('givenAfterRestorePoint_whenUnsubscribed_thenOk', (await oneClick(staysMail.oneClick)).status === 200);
   check('givenAfterRestorePoint_whenErased_thenOk', (await fetch(`${ORIGIN}/api/v1/waitlist/erasure`, json({ manageToken: erasedMail.manage }))).status === 200);
+  const withdrawn = tool('waitlist-restore-drill.ts', ['withdraw', '--origin', ORIGIN, '--state', drillState]);
+  check('givenRestoreDrill_whenWithdrawnAfterThePoint_thenUnsubscribedAndErased', withdrawn.status === 0 && /"withdrawn":2/.test(withdrawn.out.at(-1) ?? ''), withdrawn.out.at(-1) ?? '');
   await stopDev();
   writeSecrets(true, secrets);
   await startDev();
@@ -269,6 +319,8 @@ async function main(): Promise<void> {
   rmSync(STATE, { recursive: true, force: true });
   cpSync(`${STATE}-point`, STATE, { recursive: true });
   await startDev();
+  const restored = tool('waitlist-restore-drill.ts', ['verify', '--state', drillState, '--expect', 'restored']);
+  check('givenTimeTravelStandIn_whenDrillVerified_thenBothDrillEntriesConfirmedAgain', restored.status === 0, restored.out.at(-1) ?? '');
   const refused = tool('waitlist-restore.ts', ['apply', '--origin', ORIGIN, '--export', exportFile, '--point', '2026-12-15T23:00:00Z']);
   check('givenRestorePointBeforeHashVersionChange_whenRestoreRequested_thenRefused', refused.status === 1);
   const applied = tool('waitlist-restore.ts', ['apply', '--origin', ORIGIN, '--export', exportFile, '--point', point]);
@@ -281,6 +333,8 @@ async function main(): Promise<void> {
   const row = (email: string) => hashOf(email).then((hash) => d1(`SELECT status FROM waitlist_entry WHERE hex(email_hash) = '${hash}'`));
   check('givenRestoreBeforeUnsubscribe_whenLedgerReappliedOnD1_thenEntryUnsubscribed', JSON.stringify(await row(stays)) === '[{"status":"unsubscribed"}]');
   check('givenRestoreBeforeErasure_whenLedgerReappliedOnD1_thenEntryGone', JSON.stringify(await row(erased)) === '[]');
+  const reconciled = tool('waitlist-restore-drill.ts', ['verify', '--state', drillState, '--expect', 'reconciled']);
+  check('givenRestoreApplied_whenDrillVerified_thenItsUnsubscribeAndErasureHold', reconciled.status === 0, reconciled.out.at(-1) ?? '');
   check('givenRestoredOutboxRows_whenRestoreCompletesOnD1_thenNoneSendable', JSON.stringify(d1("SELECT count(*) AS n FROM email_outbox WHERE status IN ('pending', 'sending')")) === '[{"n":0}]');
   const state = () => JSON.stringify(d1('SELECT id, status, manage_epoch, purge_after FROM waitlist_entry ORDER BY id'));
   const afterFirst = state();

@@ -39,6 +39,8 @@ export const chrome = {
       notices: ui('Third-party notices'),
     },
     provisional: site('The product name and mark are provisional.'),
+    /** The banner of every page of a preview deployment (MW-D23); never in another build. */
+    previewBanner: site('Preview: working name, not for distribution'),
     figures: site('Figures on this site illustrate documented behaviour; they are not product screens.'),
   },
   copy: {

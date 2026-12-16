@@ -29,9 +29,9 @@ test('givenEveryTable_whenInspected_thenStrictWithNoFreeTextColumn', () => {
   }
 });
 
-test('givenSchemaVersionRow_whenMigrated_thenVersionOne', () => {
+test('givenSchemaVersionRow_whenMigrated_thenVersionTwoCompatibleFromLevelOne', () => {
   const db = new SqliteD1();
   db.migrate({ preview: false });
-  assert.deepEqual(JSON.parse(JSON.stringify(db.rows('schema_version'))), [{ id: 1, version: 1 }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(db.rows('schema_version'))), [{ id: 1, version: 2, min_code_level: 1 }]);
   assert.equal(db.count('sqlite_master', "name = 'captured_mail'"), 0, 'the capture sink is a preview-only migration');
 });

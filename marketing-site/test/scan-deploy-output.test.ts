@@ -1,0 +1,67 @@
+// The scan of the deploy workflow's outputs, artefacts and logs (MW.5 requirement 4): sentinel tokens,
+// key rings, captured mail and credentials are found wherever they land, and reported by file and
+// category only; the committed site's own files hold none.
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { describe, test } from 'node:test';
+import { pack } from '../../docs-site/scripts/lib/tar.ts';
+import { scanPaths, scanText } from '../scripts/scan-deploy-output.ts';
+
+const UUID = '6f3c1d2e-8a4b-4c5d-9e6f-7a8b9c0d1e2f';
+/** An address outside the reserved test domains, built at run time so no such address is committed. */
+const outside = (local: string, domain: string) => [local, domain].join('@');
+const SENTINELS: [string, string][] = [
+  ['manage-or-one-click-token', `see https://p.example/manage/#token=m1.1.${UUID}.1.abcdefghijklmnopqrstuvwxyzAB`],
+  ['manage-or-one-click-token', `u1.1.${UUID}.2.ABCDEFGHIJKLMNOPQRSTUVWXYZab`],
+  ['unsubscribe-path-token', 'POST /api/v1/waitlist/unsubscribe/u1.1.zzzzzzzz 200'],
+  ['link-fragment-token', 'https://p.example/confirm/#token=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'],
+  ['token-field', '{"status":"confirmed","followUpToken":"f-sentinel-0123456789"}'],
+  ['token-field', '{"challengeToken":"XXXX.DUMMY.TOKEN.XXXX"}'],
+  ['captured-mail', '"List-Unsubscribe": "<https://p.example/api/v1/waitlist/unsubscribe/x>"'],
+  ['captured-mail', '{"id":"x","body_ciphertext":[1,2,3]}'],
+  ['key-ring-entry', '{"prev-1":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}'],
+  ['bearer-credential', 'Authorization: Bearer abcdefghijklmnopqrstuvwx0123'],
+  ['cloudflare-token-assignment', 'CLOUDFLARE_API_TOKEN=abcdefghijklmnopqrstuvwx0123'],
+  ['private-key', '-----BEGIN PRIVATE KEY-----'],
+  ['turnstile-secret', 'secret=0x4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'],
+  // What Wrangler prints after an authentication error (an account named after the user's address).
+  ['email-address', `| ${outside('person.name', 'mail-provider-sentinel.dev')}'s Account | *** |`],
+  ['email-address', `You are logged in with an OAuth Token, associated with the email ${outside('someone', 'company-sentinel.co.uk')}.`],
+];
+
+describe('scan of deploy outputs (requirement 4)', () => {
+  test('givenSentinelInALogOrReport_whenScanned_thenFoundByCategoryWithoutTheValue', () => {
+    for (const [category, text] of SENTINELS) {
+      const findings = scanText('job.log', `2026-12-16T00:00:00Z ${text}\n`);
+      assert.ok(findings.some((finding) => finding.category === category), `${category}: ${JSON.stringify(findings)}`);
+      assert.ok(findings.every((finding) => !JSON.stringify(finding).includes(text)));
+    }
+  });
+
+  test('givenListedSentinelValue_whenAnywhereInTheOutputs_thenFound', () => {
+    assert.deepEqual(scanText('summary.md', 'value=sentinel-value-42 end', ['sentinel-value-42']), [{ file: 'summary.md', category: 'sentinel' }]);
+    assert.deepEqual(scanText('summary.md', 'nothing here', ['sentinel-value-42']), []);
+  });
+
+  test('givenSentinelInsideATarArtefactOrANestedDirectory_whenScanned_thenFound', () => {
+    const work = mkdtempSync(path.join(tmpdir(), 'scan-'));
+    writeFileSync(path.join(work, 'a.tar'), pack([{ path: 'site', type: 'directory' }, { path: 'site/x.js', type: 'file', data: Buffer.from(SENTINELS[0]![1]) }]));
+    mkdirSync(path.join(work, 'logs', '3_check'), { recursive: true });
+    writeFileSync(path.join(work, 'logs', '3_check', '5_step.txt'), SENTINELS[3]![1]);
+    writeFileSync(path.join(work, 'logs', 'clean.txt'), 'check: PASS');
+    const findings = scanPaths([work]);
+    assert.deepEqual(findings.map((finding) => finding.category).sort(), ['link-fragment-token', 'link-fragment-token', 'manage-or-one-click-token']);
+  });
+
+  test('givenOrdinaryDeployOutput_whenScanned_thenNoFinding', () => {
+    for (const text of ['{"check":"/early-access/ headers","result":"PASS"}', 'Uploaded marketing-preview (3.1 sec)', '"List-Unsubscribe-Post": "List-Unsubscribe=One-Click"',
+      'headers["List-Unsubscribe"] = `<${origin}/api/v1/waitlist/unsubscribe/${token}>`', 'data-sitekey="1x00000000000000000000AA"', 'Current Version ID: 5b4c3d2e-1f0a-4b9c-8d7e-6f5a4b3c2d1e',
+      // Reserved test domains, GitHub's noreply addresses and package versions are no addresses to report.
+      'deploy-check-0a1b2c3d4e5f@example.com accepted', 'tester@demo.test', 'x@sub.example.org', outside('0+sentinel', 'users.noreply.github.com'),
+      'npm warn deprecated glob@7.2.3', 'node_modules/@esbuild/linux-arm64', 'wrangler@4.173.1']) {
+      assert.deepEqual(scanText('ok.log', text), [], text);
+    }
+  });
+});
