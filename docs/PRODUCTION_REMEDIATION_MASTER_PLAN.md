@@ -5814,9 +5814,19 @@ synthetic-data rules change.
 - **Secret values** (amended the same day). The agent itself captures the synthetic values of each
   session's re-keying and of the test users' browser steps, straight into 0600 files in its run
   environment. It never prints them, drives the browser steps headlessly from those files, and
-  deletes the files at cleanup. The age identity, the store's contents, the temporary Keycloak
-  administrator's password, the Grafana password and the Resend keys stay no-view. The steps that
-  need the temporary administrator are the maintainer's.
+  deletes the files at cleanup. Amended again the same day:
+  - the temporary Keycloak administrator's password is file-captured too, and used only through
+    Keycloak's non-interactive interfaces. These take it from an environment variable by name, so
+    this needs the maintainer's written acceptance before slot 1; without it, those steps stay the
+    maintainer's;
+  - one dedicated synthetic test mailbox, set up by the maintainer with a read-only credential,
+    gives the agent S-A4's invitation link;
+  - the maintainer's in-run list is empty; GD-6's escrow step moves to after the run.
+
+  The age identity (the store's contents are never read into an output; the store edits decrypt
+  it only inside the edit method), the run SSH
+  key and Azure credential, the Grafana password and the Resend keys stay no-view. The mailbox and
+  the absence of a temporary administrator join the post-run checks.
 - **Criterion 9.** With one agent as conductor, operator and scribe, the non-author property rests
   on two things: the agent having written and edited none of the runbooks, and the maintainer's
   post-run signature of the deviation log, which stays required, unchanged. Without the signature,
