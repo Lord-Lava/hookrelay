@@ -23,7 +23,8 @@
     "frontend/src/styles/fonts/jetbrains-mono-latin-wght.woff2",
     "frontend/src/styles/fonts/AtkinsonHyperlegibleNext-OFL.txt",
     "frontend/src/styles/fonts/JetBrainsMono-OFL.txt",
-    "frontend/src/styles/fonts/SHA256SUMS"
+    "frontend/src/styles/fonts/SHA256SUMS",
+    "docs-site/src/styles/brand-tokens.css"
   ],
   "skip": [
     { "path": "docs-site/node_modules/", "reason": "installed packages" },

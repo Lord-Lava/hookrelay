@@ -467,6 +467,70 @@ class BuildBrandTest(unittest.TestCase):
         # Then
         self.assertEqual(['frontend/src/styles/fonts/atkinson-hyperlegible-next-latin-wght.woff2'], stale)
 
+    # ==================== DOCUMENTATION SITE OUTPUT TESTS ====================
+
+    def test_givenDocsStylesheet_whenGenerated_thenStarlightColoursOfBothThemesFromTheRegistry(self):
+        # When
+        css = build_brand.outputs(BRAND, FROZEN, TOKENS)['docs-site/src/styles/brand-tokens.css']
+
+        # Then: Starlight's own selectors, unlayered (so they override its base layer), resolved values
+        self.assertRegex(css, r"(?m)^:root,\n::backdrop \{\n  --sl-color-white: #[0-9a-f]{6};")
+        self.assertRegex(css, r"(?m)^:root\[data-theme='light'\],\n\[data-theme='light'\] ::backdrop \{")
+        self.assertNotIn('@layer', css)
+        dark, light = css.split(":root[data-theme='light']", 1)
+        page = {theme: brand_registry.resolve(('color', 'surface', 'page'), TOKENS['primitives'], TOKENS[theme]) for theme in ('dark', 'light')}
+        link = {theme: brand_registry.resolve(('color', 'text', 'link'), TOKENS['primitives'], TOKENS[theme]) for theme in ('dark', 'light')}
+        self.assertIn(f'--sl-color-black: {page["dark"]};', dark)
+        self.assertIn(f'--sl-color-black: {page["light"]};', light)
+        self.assertIn(f'--sl-color-accent-high: {link["dark"]};', dark)  # Starlight's link colour on dark
+        self.assertIn(f'--sl-color-accent: {link["light"]};', light)  # and on light
+        self.assertNotIn('purple', css)  # the tip colour stays Starlight's: the registry has no such hue
+
+    def test_givenDocsColourPairs_whenGated_thenEveryPairPassesInBothThemes(self):
+        # When
+        problems = build_brand.docs_problems(TOKENS)
+
+        # Then
+        self.assertEqual([], problems)
+        self.assertGreaterEqual(len(TOKENS['docs']['pairs']), 15)
+
+    def test_givenDocsPairBelowRequirement_whenGated_thenFails(self):
+        # Given
+        tokens = copy.deepcopy(TOKENS)
+        tokens['docs']['pairs'].append({'foreground': '--sl-color-gray-4', 'background': '--sl-color-bg', 'minimum': 4.5,
+                                        'use': 'impossible'})
+
+        # When
+        problems = build_brand.docs_problems(tokens)
+
+        # Then: gray-4 is decorative in both themes
+        self.assertEqual(2, len(problems))
+        self.assertTrue(all('impossible' in problem for problem in problems))
+
+    def test_givenDocsVariableMappedToAnUnknownRole_whenGated_thenFails(self):
+        # Given
+        tokens = copy.deepcopy(TOKENS)
+        tokens['docs']['themes']['dark']['--sl-color-white'] = 'color.text.headline'
+
+        # When
+        problems = build_brand.docs_problems(tokens)
+
+        # Then
+        self.assertTrue(any('color.text.headline' in problem for problem in problems), problems)
+
+    def test_givenDocsTintedBackground_whenResolved_thenMixedOverItsBase(self):
+        # Given: an aside's background, 12 % of its accent over the page (Starlight's color-mix)
+        tokens = copy.deepcopy(TOKENS)
+        resolved = build_brand.docs_colours(tokens, 'dark')
+
+        # When
+        tint = build_brand.docs_colour('--sl-color-red-high 12% over --sl-color-bg', resolved)
+
+        # Then: between the page and the accent, nearer the page
+        page, accent = resolved['--sl-color-bg'], resolved['--sl-color-red-high']
+        self.assertGreater(brand_registry.luminance(tint), brand_registry.luminance(page))
+        self.assertLess(brand_registry.luminance(tint), brand_registry.luminance(accent))
+
     # ==================== TYPEFACE TESTS ====================
 
     def test_givenRegistryTypefaces_whenHashed_thenEveryFileMatchesSha256Sums(self):

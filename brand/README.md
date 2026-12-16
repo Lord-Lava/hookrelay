@@ -22,6 +22,7 @@ change later in their own approved product pull requests, are listed in `frozen-
 | `tokens/theme.dark.tokens.json`, `tokens/theme.light.tokens.json` | The semantic colour roles of each theme as references to primitives. Dark is the default. |
 | `tokens/contrast-pairs.json` | Every foreground and background pair a component may produce, with its WCAG 2.2 minimum (text 4.5:1, non-text 3:1). |
 | `tokens/legacy-aliases.json` | The dashboard's custom-property names that differ from the registry's, each with the role it reads (Design tokens). |
+| `tokens/docs-starlight.json` | The documentation site's colours: each variable of Starlight's colour scale mapped to a registry role or primitive per theme, how Starlight derives its other colour variables, and the site's contrast pairs (Design tokens). |
 | `templates/` | The templates of the generated source modules. |
 | `assets/fonts/` | The shared typefaces: Atkinson Hyperlegible Next and JetBrains Mono as Latin and Latin Extended variable subsets (WOFF2), their SIL OFL 1.1 licences, `SHA256SUMS` and `coverage.txt` (the code points each subset maps). Built, never edited (below). |
 | `tools/fonts/` | How the typefaces are built: the pinned upstream sources (`SOURCES`), the code points (`unicode-ranges.txt`), the subset script and `build-fonts.sh`. |
@@ -41,6 +42,8 @@ job, so an edited output, or a registry change without its outputs, fails the pu
 | `backend/src/main/java/com/hookrelay/common/Brand.java` | `PRODUCT_NAME`: the webhook `User-Agent` (`<name>-Webhooks/1`), the email provider client's `User-Agent` and the default email product and sender name. The build refuses a `productName` that is not an RFC 9110 token (a name with a space), since it is the product token of both `User-Agent`s. |
 | `config/keycloak/hookrelay-realm.local.json` | The local realm: the beta template rendered by `render()` of `deploy/keycloak/bin/render-realm.py` with the registry's name, `http://localhost:3001` and `verifyEmail` false. |
 | `brand/generated/tokens.css`, `brand/generated/tokens.json`, `brand/generated/contrast.md` | The design tokens and their contrast record (below). |
+| `frontend/src/styles/tokens.generated.css`, `frontend/src/styles/fonts/` | The dashboard's colours, font stacks and legacy names, and byte copies of `assets/fonts/` (its image's build context is `frontend/`). |
+| `docs-site/src/styles/brand-tokens.css` | The documentation site's Starlight colour scale, resolved per theme. |
 
 Values that live outside the generated files are **asserted** equal to the registry by
 `scripts/check-brand.py`: the backend's `hookrelay.notification.email.product-name` and the
@@ -195,9 +198,20 @@ on; MW-D19 keeps the dashboard's names); its other colour names equal a registry
 One former dashboard name was not kept: `--hr-color-surface-sunken` is the registry's darker figure
 plate, so the dashboard's code, JSON, skeleton and hover fills now read `--hr-color-surface-hover`.
 
-Adoption, each in its own reviewed change: the marketing site when it lands (below); the dashboard
-in its token step (MW-Q24); the documentation site's colours first, its typefaces after a measured
-budget check.
+Adoption (MW-Q24, 2026-12-16): the dashboard reads every colour and both font stacks from the
+registry (`frontend/src/styles/tokens.generated.css`, design section C of `docs/design/dashboard.md`);
+the documentation site reads its colours (below); the marketing site adopts the generated tokens when
+it lands (below).
+
+The documentation site keeps Starlight's theme mechanism (its default follows the system) and maps
+Starlight's colour scale to registry roles in `tokens/docs-starlight.json`: white, the grey steps and
+black to the neutral roles, the accent scale to the accent and link roles, and the orange, green, blue
+and red scales of asides and banners to the warning, success, info and danger sets. The purple of
+Starlight's tips stays Starlight's, since the registry has no such hue. The gates resolve every
+mapped role in both themes and check the site's pairs (headings, body, secondary text, links, the
+sidebar's current page, inline code, aside titles and text on their tints, the release banner, focus
+and rules), and the site's axe suite checks every built page in light and dark. Its typefaces wait:
+the documentation performance budget admits no web font (`docs/DEVELOPER_DOCS_PLAN.md` Section 10).
 
 ## Typefaces
 

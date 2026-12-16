@@ -1,4 +1,5 @@
-/* Site styles on top of Starlight. System fonts only (no web font, Section 10). */
+/* Site styles on top of Starlight and the registry's colours (brand-tokens.css, generated). System
+   fonts only (no web font, Section 10). */
 .release-banner {
   padding: 0.5rem 1rem;
   border-bottom: 1px solid var(--sl-color-gray-5);

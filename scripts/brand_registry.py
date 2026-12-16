@@ -24,6 +24,7 @@ PRIMITIVES_FILE = TOKENS_DIR / 'primitives.tokens.json'
 THEME_FILES = {'dark': TOKENS_DIR / 'theme.dark.tokens.json', 'light': TOKENS_DIR / 'theme.light.tokens.json'}
 CONTRAST_FILE = TOKENS_DIR / 'contrast-pairs.json'
 ALIASES_FILE = TOKENS_DIR / 'legacy-aliases.json'
+DOCS_FILE = TOKENS_DIR / 'docs-starlight.json'
 MATCHER_FIXTURE = BRAND_DIR / 'test-fixtures' / 'brand-matcher.json'
 FONTS_DIR = BRAND_DIR / 'assets' / 'fonts'
 # Files of FONTS_DIR besides the recorded ones: the checksum list itself and the code points each
@@ -314,12 +315,14 @@ def flatten(tree, prefix=(), where='tokens'):
 
 
 def load_tokens():
-    """{'primitives': {...}, 'dark': {...}, 'light': {...}, 'pairs': [...], 'aliases': {...}}: the parsed
-    token files; 'aliases' maps a dashboard custom-property name (without --hr-) to the role it reads."""
+    """{'primitives': {...}, 'dark': {...}, 'light': {...}, 'pairs': [...], 'aliases': {...}, 'docs': {...}}:
+    the parsed token files; 'aliases' maps a dashboard custom-property name (without --hr-) to the role it
+    reads, and 'docs' is the documentation site's Starlight mapping (themes, derived, pairs)."""
     return {'primitives': flatten(read_json(PRIMITIVES_FILE), where=PRIMITIVES_FILE.name),
             **{theme: flatten(read_json(path), where=path.name) for theme, path in THEME_FILES.items()},
             'pairs': read_json(CONTRAST_FILE)['pairs'],
-            'aliases': read_json(ALIASES_FILE)['aliases']}
+            'aliases': read_json(ALIASES_FILE)['aliases'],
+            'docs': {key: value for key, value in read_json(DOCS_FILE).items() if key in ('themes', 'derived', 'pairs')}}
 
 
 def resolve(path, primitives, theme=None):
