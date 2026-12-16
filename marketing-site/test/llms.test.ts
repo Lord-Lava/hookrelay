@@ -229,6 +229,25 @@ test('givenIndexingOnWithAReservedOrigin_whenEmitted_thenRefused', () => {
   assert.equal(existsSync(path.join(directory, LLMS_FILE)), false);
 });
 
+test('givenIndexingOnWhileTheBuildIsStillNoindex_whenEmittedOrChecked_thenRefused', () => {
+  // Given: indexing.marketing is true but a page keeps the noindex meta, or _headers the noindex header
+  const page = dist({ 'security/index.html': built('/security/', 'Security', 'How requests are scoped.')
+    .replace('</head>', '<meta name="robots" content="noindex, nofollow" /></head>') });
+  const headers = dist({ _headers: '/*\n  X-Robots-Tag: noindex, nofollow\n' });
+
+  // When
+  const pageProblems = emit(page, options()).join('\n');
+  const headerProblems = emit(headers, options()).join('\n');
+
+  // Then: MW-Q30 publishes the index only while the site itself is indexed
+  assert.match(pageProblems, /llms: \/security\/index\.html: noindex robots meta although indexing is on/);
+  assert.match(headerProblems, /llms: _headers: \/\* sets X-Robots-Tag: noindex, nofollow although indexing is on/);
+  assert.equal(existsSync(path.join(page, LLMS_FILE)), false);
+  assert.equal(existsSync(path.join(headers, LLMS_FILE)), false);
+  assert.match(emit(dist({ [LLMS_FILE]: EXPECTED, _headers: '/*\n  X-Robots-Tag: noindex\n' }), options({ check: true })).join('\n'),
+    /X-Robots-Tag: noindex although indexing is on/);
+});
+
 test('givenIndexingOff_whenChecked_thenAnIndexIsRefusedAndTheWouldBeIndexIsStillValidated', () => {
   // Given
   const published = dist({ [LLMS_FILE]: EXPECTED });

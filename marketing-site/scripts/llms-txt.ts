@@ -15,8 +15,9 @@
 // H1 is the product name and the summary the home page's description (the registry's
 // marketing.description).
 //
-// The file is written only while `indexing.marketing` is true (MW-D22; false until the launch), and
-// never with the reserved .invalid origin. The gate refuses an llms.txt while indexing is off and a
+// The file is written only while `indexing.marketing` is true (MW-D22; false until the launch), never
+// with the reserved .invalid origin, and never while a built page or _headers still says noindex
+// (MW-Q30: published only while the site is indexed; scripts/check-metadata.ts holds the rule). The gate refuses an llms.txt while indexing is off and a
 // missing or stale one while it is on, and validates on every build the index the launch would
 // publish: the format, links only to built, listed pages on the site's origin whose paths name
 // nothing internal or unpublished, the forbidden list (a registered claim shown verbatim passes, as
@@ -27,8 +28,9 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { brand, indexing, navigation, publicHosts, routes, siteOrigin } from '../src/config/site.ts';
+import { indexingProblems, readHeaders } from './check-metadata.ts';
 import { brandHostProblems, publicationProblems, type Context } from './check-publication.ts';
-import { distFiles, report } from './lib/dist.ts';
+import { distFiles, distPages, report } from './lib/dist.ts';
 import { forbiddenIn } from './lib/forbidden.ts';
 
 export const LLMS_FILE = 'llms.txt';
@@ -270,13 +272,16 @@ export function emit(dist: string, options: Options): string[] {
   const present = existsSync(file);
   const reserved = new URL(options.site.origin).hostname.endsWith('.invalid')
     ? [`llms: the site still has the reserved .invalid origin ${options.site.origin}; set its own origin before indexing`] : [];
+  // MW-Q30: the index is published only while the site itself is indexed, so no page and no
+  // _headers rule of this build may still say noindex.
+  const noindex = () => indexingProblems(true, distPages(dist), readHeaders(dist)).map((problem) => `llms: ${problem}`);
   if (!options.check) {
     if (!options.indexable) {
       rmSync(file, { force: true });
       return [];
     }
     const { text, problems } = generate(dist, options);
-    const all = [...reserved, ...problems];
+    const all = [...reserved, ...noindex(), ...problems];
     if (all.length === 0) writeFileSync(file, text);
     return all;
   }
@@ -284,7 +289,7 @@ export function emit(dist: string, options: Options): string[] {
   if (!options.indexable) return [...(present ? [`llms: ${LLMS_FILE} is published while indexing is off`] : []), ...problems];
   if (!present) problems.push(`llms: dist has no ${LLMS_FILE} although indexing is on`);
   else if (readFileSync(file, 'utf8') !== text) problems.push(`llms: ${LLMS_FILE} differs from the index generated from this build`);
-  return [...reserved, ...problems];
+  return [...reserved, ...noindex(), ...problems];
 }
 
 if (import.meta.main) {

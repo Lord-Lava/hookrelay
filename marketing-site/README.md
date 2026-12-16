@@ -48,9 +48,11 @@ live in `src/config/site.ts`.
   category; `../scripts/marketing-site-secret-scan.sh dist` runs Trivy's secret scanner as well.
 - **Metadata.** `/.well-known/security.txt`, Open Graph tags with one shared image (`scripts/og.ts`,
   rendered in the pinned Playwright image; `npm run gates` checks it against its recorded inputs
-  and SHA-256, without a browser), JSON-LD limited to Organization, WebSite and BreadcrumbList, robots.txt and the
-  noindex meta, and the preview form (`method="dialog"`, so it can never send what is typed):
-  `scripts/check-metadata.ts`.
+  and SHA-256, without a browser), JSON-LD limited to Organization, WebSite and BreadcrumbList, robots.txt, the
+  indexing state (the noindex robots meta of every page, written by `src/layouts/Base.astro` from
+  `indexing.marketing`, and the `X-Robots-Tag` of the static `public/_headers` must both be present
+  while the flag is off and both absent while it is on), and the preview form (`method="dialog"`,
+  so it can never send what is typed): `scripts/check-metadata.ts`.
 - **Layout.** Every width breakpoint is a container query in rem on the body, so enlarged text moves
   the layout to its narrower arrangement as a narrower window does. The e2e layout tests check eight
   widths (320 to 1440 px) at the default size, with 200 % text and with Firefox's reader text size
@@ -68,8 +70,9 @@ live in `src/config/site.ts`.
   its reason in `UNLISTED_ROUTES` (the home page, and the privacy notice and terms until they are
   published), and a new route fails the unit tests until it is in one of the two. The build writes
   `dist/llms.txt` only while `indexing.marketing` in `src/config/site.ts` is true (MW-D22; false
-  until the launch, which also lifts the noindex meta and header) and never with the `.invalid`
-  origin. `node scripts/llms-txt.ts --check` (in `npm run gates`) refuses an index while indexing
+  until the launch), never with the `.invalid` origin, and never while a built page or `_headers`
+  still says noindex: the flag drops the noindex meta, and the launch change removes the header from
+  `public/_headers` in the same commit. `node scripts/llms-txt.ts --check` (in `npm run gates`) refuses an index while indexing
   is off and a missing or stale one while it is on, and validates on every build the index the
   launch would publish: the format, links only to built, listed pages on the site's origin whose
   paths name nothing internal or unpublished, the forbidden list, the publication scanner and the

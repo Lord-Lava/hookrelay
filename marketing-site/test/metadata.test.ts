@@ -1,9 +1,12 @@
 // scripts/check-metadata.ts: security.txt (RFC 9116), Open Graph tags and image, JSON-LD types and
 // strings, robots.txt and the noindex meta (maintainer review F05; plan 6.2, MW-D22).
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { deploymentProblems, formProblems, jsonLdProblems, openGraphProblems, originProblems, robotsProblems, securityTxtProblems } from '../scripts/check-metadata.ts';
-import { securityTxt as siteSecurityTxt, siteOrigin } from '../src/config/site.ts';
+import {
+  deploymentProblems, formProblems, indexingProblems, jsonLdProblems, openGraphProblems, originProblems, robotsProblems, securityTxtProblems,
+} from '../scripts/check-metadata.ts';
+import { indexing, securityTxt as siteSecurityTxt, siteOrigin } from '../src/config/site.ts';
 
 const origin = 'https://example.dev';
 const today = new Date('2026-12-15T00:00:00Z');
@@ -84,12 +87,52 @@ test('givenUnregisteredStringForeignUrlOrInvalidJson_whenChecked_thenFails', () 
 
 // ==================== ROBOTS TESTS ====================
 
-test('givenNoindexFlag_whenBuilt_thenEveryResponseCarriesNoindexAndRobotsAllowsCrawling', () => {
-  const pages = { '/index.html': '<meta name="robots" content="noindex, nofollow">' };
-  assert.deepEqual(robotsProblems('User-agent: *\nAllow: /\n', pages), []);
-  assert.equal(robotsProblems('User-agent: *\nDisallow: /\n', pages).length > 0, true);
-  assert.equal(robotsProblems('User-agent: *\nAllow: /\nSitemap: https://example.dev/sitemap.xml\n', pages).length > 0, true);
-  assert.equal(robotsProblems('User-agent: *\nAllow: /\n', { '/index.html': '<title>x</title>' }).length > 0, true);
+test('givenRobotsTxt_whenChecked_thenCrawlingIsAllowedAndNoSitemapIsNamedWhileIndexingIsOff', () => {
+  assert.deepEqual(robotsProblems('User-agent: *\nAllow: /\n', false), []);
+  assert.equal(robotsProblems('User-agent: *\nDisallow: /\n', false).length > 0, true);
+  assert.equal(robotsProblems('User-agent: *\nAllow: /\nSitemap: https://example.dev/sitemap.xml\n', false).length > 0, true);
+});
+
+// ==================== INDEXING STATE TESTS ====================
+
+const NOINDEX_META = '<meta name="robots" content="noindex, nofollow">';
+const NOINDEX_HEADERS = '# Response headers.\n/*\n  X-Content-Type-Options: nosniff\n  X-Robots-Tag: noindex, nofollow\n\n/_astro/*\n  Cache-Control: immutable\n';
+const INDEXABLE_HEADERS = '/*\n  X-Content-Type-Options: nosniff\n\n/_astro/*\n  Cache-Control: immutable\n';
+
+test('givenIndexingOff_whenEveryPageAndTheHeadersSayNoindex_thenNoProblem', () => {
+  // Then
+  assert.deepEqual(indexingProblems(false, { '/index.html': NOINDEX_META }, NOINDEX_HEADERS), []);
+});
+
+test('givenIndexingOff_whenAPageOrTheHeadersLackNoindex_thenRefused', () => {
+  // Then
+  assert.match(indexingProblems(false, { '/index.html': '<title>x</title>' }, NOINDEX_HEADERS).join('\n'), /\/index\.html: no noindex robots meta/);
+  assert.match(indexingProblems(false, { '/index.html': NOINDEX_META }, INDEXABLE_HEADERS).join('\n'), /_headers: \/\* sets no X-Robots-Tag: noindex/);
+  assert.match(indexingProblems(false, { '/index.html': NOINDEX_META }, null).join('\n'), /no _headers/);
+});
+
+test('givenIndexingOn_whenAPageOrTheHeadersStillSayNoindex_thenRefused', () => {
+  // Given: indexing.marketing is true, so llms.txt is published (MW-Q30: only while the site is indexed)
+  const pages = { '/index.html': '<title>x</title>', '/faq/index.html': NOINDEX_META };
+
+  // When
+  const problems = indexingProblems(true, pages, NOINDEX_HEADERS).join('\n');
+
+  // Then
+  assert.match(problems, /\/faq\/index\.html: noindex robots meta although indexing is on/);
+  assert.match(problems, /_headers: \/\* sets X-Robots-Tag: noindex, nofollow although indexing is on/);
+  assert.doesNotMatch(problems, /^\/index\.html:/m);
+});
+
+test('givenIndexingOn_whenNoPageOrHeaderSaysNoindex_thenNoProblem', () => {
+  // Then
+  assert.deepEqual(indexingProblems(true, { '/index.html': '<meta name="robots" content="index, follow">' }, INDEXABLE_HEADERS), []);
+  assert.deepEqual(indexingProblems(true, { '/index.html': '<title>x</title>' }, null), []);
+});
+
+test('givenTheCommittedHeadersAndTheBrandSource_whenCompared_thenTheyAgree', () => {
+  // Then: public/_headers is static, so the gate is what ties it to indexing.marketing
+  assert.deepEqual(indexingProblems(indexing.marketing, {}, readFileSync(new URL('../public/_headers', import.meta.url), 'utf8')), []);
 });
 
 // ==================== PREVIEW FORM TESTS ====================

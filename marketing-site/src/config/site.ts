@@ -21,8 +21,10 @@ export const brand = {
  * Whether search engines may index the site (plan MW-D22): false until the public launch. The shared
  * registry's `indexing.marketing` (brand/brand.json) holds the same flag; once MW.1 and this site are
  * both on main, the generated brand module supplies it (brand/README.md, "The marketing site"). Today
- * it decides only whether the build publishes llms.txt (scripts/llms-txt.ts): the launch change
- * switches the noindex robots meta and header together with it.
+ * it decides whether the build publishes llms.txt (scripts/llms-txt.ts) and whether
+ * src/layouts/Base.astro writes the noindex robots meta. public/_headers is static: the launch change
+ * removes its X-Robots-Tag in the same commit, and scripts/check-metadata.ts and the llms gate fail
+ * any build whose pages or headers disagree with this flag.
  */
 export const indexing = {
   marketing: false,

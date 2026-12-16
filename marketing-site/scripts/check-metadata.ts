@@ -9,8 +9,9 @@
 //   ListItem), every URL on the site's origin and every other string a registered one, and nothing
 //   the forbidden list refuses.
 // - Every form is a preview that cannot send anything (method="dialog", no action) until MW.4.
-// - robots.txt allows crawling and names no sitemap (indexing is off), and every page carries the
-//   noindex robots meta (the _headers file adds X-Robots-Tag; scripts/serve.ts tests apply it).
+// - robots.txt allows crawling and names no sitemap while indexing is off. The noindex robots meta of
+//   every page and the X-Robots-Tag of _headers agree with indexing.marketing of src/config/site.ts:
+//   both present while it is off, neither while it is on (scripts/serve.ts tests apply _headers).
 // - With --deployment (`npm run check:deployment`, for the deploy workflow): the origin and the
 //   security.txt contact are real, not the local placeholders, and the contact is approved
 //   (decisions 168 and 173).
@@ -207,22 +208,68 @@ export function formProblems(pages: Record<string, string>): string[] {
   return problems;
 }
 
-export function robotsProblems(robots: string, pages: Record<string, string>): string[] {
+export function robotsProblems(robots: string, indexable: boolean): string[] {
   const problems: string[] = [];
   if (!/^User-agent: \*$/m.test(robots) || /^Disallow:\s*\/\s*$/m.test(robots) || !/^Allow: \/$/m.test(robots)) {
     problems.push('robots.txt: crawling must be allowed (User-agent: *, Allow: /)');
   }
-  if (/^Sitemap:/im.test(robots)) problems.push('robots.txt: no sitemap while indexing is off');
+  if (!indexable && /^Sitemap:/im.test(robots)) problems.push('robots.txt: no sitemap while indexing is off');
+  return problems;
+}
+
+/** The path rules of a _headers file that set an X-Robots-Tag with noindex, with the header's value. */
+function noindexHeaderRules(headers: string): { rule: string; value: string }[] {
+  const rules: { rule: string; value: string }[] = [];
+  let rule: string | null = null;
+  for (const line of headers.split('\n')) {
+    if (line.trim() === '' || line.trimStart().startsWith('#')) continue;
+    if (!/^\s/.test(line)) {
+      rule = line.trim();
+      continue;
+    }
+    const header = /^\s+X-Robots-Tag:\s*(.*?)\s*$/i.exec(line);
+    if (rule !== null && header !== null && /\bnoindex\b/i.test(header[1]!)) rules.push({ rule, value: header[1]! });
+  }
+  return rules;
+}
+
+/**
+ * The indexing state of a build agrees with indexing.marketing (MW-D22; MW-Q30 publishes llms.txt
+ * only while the site is indexed): while it is off, every page carries the noindex robots meta and
+ * the /* rule of _headers sets X-Robots-Tag: noindex; while it is on, no page and no rule says
+ * noindex. src/layouts/Base.astro writes the meta from the flag; public/_headers is static, so this
+ * check is what keeps it in step. `headers` is null when the build has no _headers file.
+ */
+export function indexingProblems(indexable: boolean, pages: Record<string, string>, headers: string | null): string[] {
+  const problems: string[] = [];
   for (const [page, html] of Object.entries(pages)) {
-    if (!/<meta name="robots" content="noindex, nofollow"/.test(html)) problems.push(`${page}: no noindex robots meta`);
+    const noindex = /<meta name="robots" content="[^"]*\bnoindex\b[^"]*"/i.test(html);
+    if (!indexable && !/<meta name="robots" content="noindex, nofollow"/.test(html)) problems.push(`${page}: no noindex robots meta`);
+    if (indexable && noindex) problems.push(`${page}: noindex robots meta although indexing is on`);
+  }
+  const rules = headers === null ? [] : noindexHeaderRules(headers);
+  if (!indexable) {
+    if (headers === null) problems.push('no _headers file (it sets X-Robots-Tag: noindex while indexing is off)');
+    else if (!rules.some((entry) => entry.rule === '/*' && entry.value === 'noindex, nofollow')) problems.push('_headers: /* sets no X-Robots-Tag: noindex, nofollow while indexing is off');
+  } else {
+    for (const entry of rules) problems.push(`_headers: ${entry.rule} sets X-Robots-Tag: ${entry.value} although indexing is on`);
   }
   return problems;
+}
+
+/** The build's _headers file, or null without one. */
+export function readHeaders(root: string): string | null {
+  try {
+    return readFileSync(path.join(root, '_headers'), 'utf8');
+  } catch {
+    return null;
+  }
 }
 
 if (import.meta.main) {
   const { values } = parseArgs({ options: { dist: { type: 'string', default: 'dist' }, deployment: { type: 'boolean', default: false } } });
   const root = path.resolve(values.dist);
-  const { brand, securityTxt, siteOrigin } = await import('../src/config/site.ts');
+  const { brand, indexing, securityTxt, siteOrigin } = await import('../src/config/site.ts');
   const { registryStrings } = await import('./registry.ts');
   const pages = distPages(root);
   // Read without a separate existence check (no check-then-use race).
@@ -239,7 +286,8 @@ if (import.meta.main) {
     ...originProblems(siteOrigin, brand.domain),
     ...openGraphProblems(pages, images, siteOrigin),
     ...jsonLdProblems(pages, siteOrigin, registryStrings()),
-    ...robotsProblems(readFileSync(path.join(root, 'robots.txt'), 'utf8'), pages),
+    ...robotsProblems(readFileSync(path.join(root, 'robots.txt'), 'utf8'), indexing.marketing),
+    ...indexingProblems(indexing.marketing, pages, readHeaders(root)),
     ...formProblems(pages),
     ...(values.deployment ? deploymentProblems(siteOrigin, securityTxt.contact, securityTxt.contactApproved) : []),
   ]);
