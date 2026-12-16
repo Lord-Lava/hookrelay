@@ -146,7 +146,7 @@ waitlist utility pages `/waitlist/check-email/`, `/confirm/` and `/manage/`, `/4
       (the retry timeline) in both themes and at 390 px; the signature-lab section accepted (the
       whole section with the known-answer vectors and the OpenSSL listing in the dark theme, the
       lab's check panel in the light theme and at 390 px) and rejected after a tampered body;
-    - the disabled waitlist form at 390 px.
+    - the waitlist form at rest at 390 px.
   - **With motion allowed** (what most visitors see): Figure 1 at rest with its transcript closed,
     at 1440 and 390 px in both themes (`hero-motion-*`); the rest of the homepage is the same as
     under reduced motion, shifted by the transcript's height. The hero's autoplay is kept from

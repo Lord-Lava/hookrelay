@@ -346,8 +346,8 @@ test.describe('playground', () => {
 
 test.describe('early-access form on a phone', () => {
   test.use({ viewport: PHONE, colorScheme: 'dark', isMobile: true, hasTouch: true });
-  // The disabled form (MW.4 enables it); at 1440 px it is part of the page's first screen.
-  test('givenWaitlistForm_InTheme_dark_whenRenderedAt390_thenTheDisabledStateMatchesItsBaseline', async ({ page }) => {
+  // The live form at rest (MW.4), before the challenge loads; at 1440 px it is part of the page's first screen.
+  test('givenWaitlistForm_InTheme_dark_whenRenderedAt390_thenItsRestingStateMatchesItsBaseline', async ({ page }) => {
     await open(page, '/early-access/', 'dark');
     await captureElement(page, page.locator('#waitlist'), 'early-access-form-dark-390.png');
   });
