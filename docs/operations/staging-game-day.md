@@ -334,7 +334,9 @@ So the escrow step of signing-master-key-rotation.md (its step 5) is the maintai
 file records when the maintainer did it.
 
 - **Environment.** The agent runs in an environment that holds only the granted credentials: a
-  separate operating-system account, container or VM, not the maintainer's own account. The
+  separate operating-system account, container or VM, not the maintainer's own account. Because
+  the browser steps run in Docker, and membership of a shared daemon's group is root on that
+  machine, the environment is a container or VM with its own daemon, or uses rootless Docker. The
   evidence file records which. Any other credential readable there is in scope for item 3's
   rotation.
 - **Window.** The grant precedes any use by the agent, including the upgrade and unlock of
@@ -347,23 +349,80 @@ file records when the maintainer did it.
   its kind and scope, who granted it and when (UTC), when the window ended, and when it was revoked
   or rotated, by whom and how that was verified. It never holds a key, fingerprint, token, account
   or subscription identifier, address or file path.
-- **No value in view.** Every secret value that the procedure handles stays out of the agent's
-  terminal, output and transcript. These are the store's values, the synthetic API keys and
-  endpoint secrets, the dashboard session cookie of the console loop, the test users' and the
-  temporary Keycloak administrator's passwords, and the Grafana password. The store edits use a
-  method that writes no value anywhere (for example, an editor command that changes the file in
-  place and prints nothing); the evidence file records the method, and a difference from the
-  runbook's words ("generated inside the editor") is a deviation of that step. A step that the
-  agent cannot do without seeing a value is a stop: the maintainer does it on written instruction.
-  Some steps show a value by design, and P11 pre-registers them as the maintainer's, done on the
-  agent's request and recorded in the timeline as the maintainer's actions, not as stops:
-  - each session's re-keying of the synthetic tenants (staging-deployment.md section 20: a new API
-    key is shown once, and so is each rotated endpoint secret);
-  - the browser steps of `gd-owner` and `gd-member`: the sign-ins, the console cookie of the
-    console loop, and the dashboard steps of S-A1, S-A4, S-A5 and G-A3. A value that reaches an output or the transcript is
-  section 5's stop "a secret value appears in an output". The maintainer rotates that value under
-  secret-compromise.md (or deletes its account at cleanup), and the record names the secret, never
-  the value.
+- **Secret values: file-captured or no-view** (amended by the maintainer on 2026-12-16, the same
+  day). No secret value may ever appear in the agent's terminal, output or transcript. Values fall
+  into two classes.
+
+  *File-captured (synthetic, staging-only).* The agent does these steps itself:
+  - each session's re-keying of the synthetic tenants: the new API keys shown once in the
+    dashboard, and the endpoint secrets that `POST /v1/endpoints/{id}/rotate-secret` returns once
+    (staging-deployment.md section 20);
+  - the browser steps of `gd-owner` and `gd-member`: the sign-ins, the console loop's session
+    cookie, and the dashboard steps of S-A1, S-A4, S-A5 and G-A3.
+
+  How these values are handled:
+  - **Capture.** The agent captures each value straight into a file that only its own user can read
+    (mode 0600, in a 0700 directory), outside any repository and inside the isolated run
+    environment, and never prints it. That file is the one copy permitted besides the receiver's
+    tmpfs files of section 20 (which says "nowhere else"). Each re-keying deletes the superseded
+    values' files at once.
+  - **Provided by the maintainer.** Three inputs reach the agent only as such files, which the
+    maintainer writes into the agent's environment without echo:
+    - the test users' passwords and their sign-in addresses, before slot 1 with the grant;
+    - S-A4's invitation link, during S-A4, recorded in the timeline as the maintainer's action and
+      not as a stop.
+
+    The access record lists them by kind. The agent has no mailbox access, and the invitation is
+    sent only by email.
+  - **No value in arguments or the environment.** No value appears on a command line or in an
+    environment variable that the agent sets. The exceptions are the variables this procedure
+    itself sets from a file on the host or the receiver (the generator's `HR_GD_KEY`, GD-2's probe).
+    Commands run in a non-interactive shell without a history file. A value goes to the receiver's
+    tmpfs (`/run/hr-gameday`: section 20's files and the console loop's curl configuration) only
+    through an SSH pipe's standard input.
+  - **Headless browser.** The agent drives the browser steps headlessly in the repository's pinned
+    Playwright image (`PLAYWRIGHT_IMAGE` of `scripts/verify-dashboard-e2e.py`, by digest):
+    - it runs with the agent's own user ID;
+    - only the directory of input values is mounted, read-only, plus one 0700 output directory
+      outside any repository;
+    - the run uses its own configuration, with trace, video, screenshot and HAR off, a reporter that
+      prints no error context or page text, and no logging of values;
+    - the docs-site wrapper `docs-site/scripts/e2e-in-container.sh` is not used: it has no network,
+      writes inside the repository and keeps screenshots on failure.
+  - **Reviewed before the run.** The scripts and the configuration that do these steps replace the
+    manual wording of sections 8 and 20 ("paste", "in a browser", "with an editor"). They exist
+    before slot 1 and pass the independent review that every change gets. The evidence file records
+    their SHA-256 and records each replaced step as a deviation of the procedure, marked "plan". A
+    script changed during the run is a changed step, and so a stop. The scripts hold no value.
+
+  *No-view, unchanged.* The agent never reads these values into any output, and holds no copy of
+  them beyond what the procedure already places:
+  - the staging host age identity, which goes from its file to `unlock.sh` on standard input;
+  - the SOPS store's contents, including the files that `unlock.sh` renders on the host;
+  - the run SSH private key and the Azure run credential;
+  - the temporary Keycloak administrator's password;
+  - the Grafana password (no step of this procedure signs in to Grafana);
+  - the Resend keys.
+
+  The store edits use a method that writes no value anywhere (for example, an editor command that
+  changes the file in place and prints nothing). The evidence file records the method, and a
+  difference from the runbook's words ("generated inside the editor") is a deviation of that step.
+
+  **Pre-registered as the maintainer's, and why.** keycloak-operations.md has Keycloak prompt for
+  the temporary administrator's password, which stays no-view by the maintainer's decision. So the
+  maintainer does the steps that need it: creating the temporary administrator and every
+  `configure-realm.sh` or `kcadm.sh` sign-in with it. These are G-A1's realm check in GD-4 step 9,
+  G-A2, G-A3's `configure-realm.sh` and the cleanup's deletion of the temporary administrator with
+  its `kcadm.sh get users` checks. The maintainer does them on the agent's request, and the
+  timeline records them as the maintainer's actions, not as stops; inside GD-4 they are no
+  resumption. G-A2's operator is then the maintainer, also a non-author. Together with S-A4's
+  invitation link (above), these are the only in-run steps left to the maintainer. Any other step
+  that the agent cannot do without seeing a no-view value is a stop, and the maintainer does it on
+  written instruction.
+
+  A value of either class that reaches an output or the transcript is section 5's stop "a secret
+  value appears in an output". The maintainer then rotates that value under secret-compromise.md
+  (or deletes its account at cleanup), and the record names the secret, never the value.
 - **After the run: revoke, rotate and verify.**
   - The agent's last host step, before section 22 deallocates the last session, removes its run key
     from `deploy`'s authorised keys on both hosts.
@@ -393,9 +452,15 @@ file records when the maintainer did it.
      therefore does not rotate away from a key the agent held, and it does not count. They are part
      of item 7's residual, unless the maintainer rotates the master key after the run under
      signing-master-key-rotation.md, which counts;
-  6. the synthetic tenants' API keys and endpoint signing secrets of the last session: revoked or
-     rotated by the maintainer in the dashboard and the API, or listed under item 7. They work from
-     the internet against `api.staging.hook-relay.dev`;
+  6. the synthetic tenants' API keys of the last session work from the internet against
+     `api.staging.hook-relay.dev`. Cleanup deactivates the four organizations before `gd-owner` is
+     deleted (section 11), and a deactivation revokes every API key of the organization's projects
+     ([AUTH_PLAN.md](../AUTH_PLAN.md), D-A12). That is a revocation with no new credential, so the
+     agent may do it. The maintainer verifies it at the next start:
+     `psql_app -c "SELECT count(*) FROM api_keys WHERE revoked_at IS NULL AND project_id IN (SELECT p.id FROM projects p JOIN organizations o ON o.id = p.organization_id WHERE o.name LIKE 'gd-tenant-%')"`
+     prints `0`. The endpoint signing secrets sign only deliveries of these deactivated
+     organizations, and are listed under item 7. The agent's own files of file-captured values are
+     deleted at cleanup (section 11), and the access record gives the UTC time;
   7. **residual, accepted with this decision:** case 5 step 4 ("rotate every value in the store") is
      deliberately not run beyond item 4. During the window the agent could read every store value,
      the staging database and its backups, and it could have copied them. Rotating a value later
@@ -445,7 +510,7 @@ delegated conductor), before game day 3 and before any of its measurements, on t
 | P8 | G-A3 expects a re-sign-in: the dashboard's in-memory sessions are deliberate (ADR-037). G-A3 passes on "re-sign-in without a password prompt, a clean redirect, the Keycloak session intact"; phase-a-identity.md carries the dated amendment | section 8 |
 | P9 | A reviewed, scripted real restore, `scripts/backup/restore-host.sh` (a sibling of `restore-drill.sh` that restores into a fresh volume behind host and confirmation guards; `restore-from-backup.md` calls it), owned by R8.5/R8.6, added before the release candidate. **Merged on 2026-12-12** (pull request #97, with `scripts/backup/restore-point.sh`) | GD-4 uses both by name through the runbook; this document gives no hand-built restore commands |
 | P10 | The plan's hygiene grep matches its own command line once quoted in the evidence file | section 10 quotes an equivalent pattern that cannot match itself |
-| P11 | **Added by the maintainer on 2026-12-16, from game day 3 on.** The conductor may be the maintainer or a delegated agent that the maintainer authorises in writing for the named run, recorded before slot 1. The authorisation names the game day number and its dates, the agent (a session started for the run, with no task of writing runbooks), the candidate and N-1, the roles covered, and its date. It is made in a server-timestamped artefact of the maintainer's account, which the record links; each written instruction is made the same way. One authorisation may cover conductor and operator, and it may give GD-4's authorisation (G4-5) in advance in the same message. A delegated conductor's decisions are rule-based. A global stop condition, an exercise stop condition, a blocking deviation or an ambiguity about a destructive step stops the exercise and is recorded. It makes no discretionary continue or skip. Resumption needs a rule that this procedure already has (RS-1 to RS-15, with the narrower readings P11 adds marked) or the maintainer's written instruction. Every question that the procedure's text does not answer is a blocking deviation and a stop. The GD-1 and GD-2 incident's decisions are fixed in advance. Elevated access is granted for the run's window only, in an environment that holds nothing else, and logged without values. It is SSH from the allowlisted address with a run key; the Azure CLI for VM power and metrics with a run credential limited to `hookrelay-staging`, never the maintainer's sign-in; and the staging host age identity for unlocks and the store edits of GD-6 and G-A3. No repository write credential is granted. No secret value may enter the agent's output or transcript. After the run, the agent removes its SSH key from both hosts. The maintainer deletes the Azure credential and verifies both hosts and the Activity Log. The maintainer also rotates the staging host age identity and the store's recipients, the store values that reach beyond the staging hosts, and the synthetic tenants' keys or lists them as residual. GD-6's master-key rotation does not count as rotating away from a key the agent held. The residual (the agent could read every staging store value, the staging database and its backups during the window; synthetic data only) is accepted and recorded. With one agent as conductor, operator and scribe, criterion 9's non-author property rests on two things: the agent having written and edited none of the runbooks (attested for its session), and the maintainer's post-run signature of the deviation log, which stays required, unchanged (P4). Without the signature criterion 9 is not met. No criterion's bound, C3, P7, or the staging-only and synthetic-data rules change | section 1, [Delegated conductor](#delegated-conductor-p11); the authorisation, the access record and the stop log (template, sections 1 and 3); revocation and rotation (section 11) |
+| P11 | **Added by the maintainer on 2026-12-16, from game day 3 on.** The conductor may be the maintainer or a delegated agent that the maintainer authorises in writing for the named run, recorded before slot 1. The authorisation names the game day number and its dates, the agent (a session started for the run, with no task of writing runbooks), the candidate and N-1, the roles covered, and its date. It is made in a server-timestamped artefact of the maintainer's account, which the record links; each written instruction is made the same way. One authorisation may cover conductor and operator, and it may give GD-4's authorisation (G4-5) in advance in the same message. A delegated conductor's decisions are rule-based. A global stop condition, an exercise stop condition, a blocking deviation or an ambiguity about a destructive step stops the exercise and is recorded. It makes no discretionary continue or skip. Resumption needs a rule that this procedure already has (RS-1 to RS-15, with the narrower readings P11 adds marked) or the maintainer's written instruction. Every question that the procedure's text does not answer is a blocking deviation and a stop. The GD-1 and GD-2 incident's decisions are fixed in advance. Elevated access is granted for the run's window only, in an environment that holds nothing else, and logged without values. It is SSH from the allowlisted address with a run key; the Azure CLI for VM power and metrics with a run credential limited to `hookrelay-staging`, never the maintainer's sign-in; and the staging host age identity for unlocks and the store edits of GD-6 and G-A3. No repository write credential is granted. No secret value may enter the agent's output or transcript. The synthetic values of each session's re-keying and of the test users' browser steps are captured by the agent straight into 0600 files of its own in the run environment, never on a command line or in an environment variable, and used headlessly by scripts reviewed before slot 1. They are deleted at cleanup (amended the same day). The test users' passwords and S-A4's emailed invitation link reach the agent only as files that the maintainer writes. The age identity, the store's contents (rendered files included), the run SSH key and Azure credential, the temporary Keycloak administrator's password, the Grafana password and the Resend keys stay no-view, so the steps that sign in as the temporary Keycloak administrator are pre-registered as the maintainer's. After the run, the agent removes its SSH key from both hosts. The maintainer deletes the Azure credential and verifies both hosts and the Activity Log. The maintainer also rotates the staging host age identity and the store's recipients, the store values that reach beyond the staging hosts, and the synthetic tenants' keys or lists them as residual. GD-6's master-key rotation does not count as rotating away from a key the agent held. The residual (the agent could read every staging store value, the staging database and its backups during the window; synthetic data only) is accepted and recorded. With one agent as conductor, operator and scribe, criterion 9's non-author property rests on two things: the agent having written and edited none of the runbooks (attested for its session), and the maintainer's post-run signature of the deviation log, which stays required, unchanged (P4). Without the signature criterion 9 is not met. No criterion's bound, C3, P7, or the staging-only and synthetic-data rules change | section 1, [Delegated conductor](#delegated-conductor-p11); the authorisation, the access record and the stop log (template, sections 1 and 3); revocation and rotation (section 11) |
 | C1 | Criterion 1, "drained": the outbox backlog (`sum(hookrelay_outbox_backlog)`) returns to the baseline's steady-state level, its **p95 over the 30-minute baseline**, within the bound `1.5 * P` after the broker's start, and stays at or below it for 2 minutes. The ledger check still requires every event to be delivered | `gd-prom.py steady` and `drain` (section 3) |
 | C2 | Criterion 2, TTA: from the first Prometheus evaluation at which the rule's **condition** is true to the first at which the alert is `firing`, compared with the rule's `for` plus two scrape intervals (30 s). Injection to condition-true is recorded separately as TTD | Prometheus's `activeAt` (the first evaluation with the condition true) and Alertmanager's `startsAt` (the evaluation at which the alert fired), `updatedAt` and receiver, from `alerts.log` (section 3); `gd-prom.py tta` cross-checks them |
 | C3 | **Added by the maintainer on 2026-12-15, from game day 3 on.** Criterion 3: a `500` answered during GD-2 meets the contract, and counts as a conforming sample of the 100 % and not as a "status 500" of the criterion, only when it is a `500 application/problem+json` without `BODY-LEAK` (where the sample records them: the probe and the edge sampler) and the backend's own log shows that the request's session had ended before its `COMMIT` reply arrived (the `COMMIT` was in flight when the database stopped). That is the one case that `components.responses.ServiceUnavailable` of `docs/openapi.yaml` answers with `500`, because the outcome is unknown (pull request #136, `common/DatabaseUnavailability.java`: a session ended before `COMMIT` is the database `503`; `DatabaseShutdownIntegrationTest` pins the `COMMIT` case at `500`). The evidence is a **COMMIT case**: one `requestId` (set by `RequestIdFilter` on every line a request logs, and returned as `X-Request-Id`) whose backend lines in the GD-2 window (T0 to T1 plus 60 s) contain, in this order, (a) the WARN of logger `com.zaxxer.hikari.pool.ProxyConnection` `... marked as broken because of SQLSTATE(<state>), ...` with `<state>` one of `57P01`, `57P02`, `57P03` (`SERVER_SHUTDOWN_STATES`) or `08000`, `08001`, `08003`, `08004`, `08006` (`CONNECTION_LOST_STATES`); (b) the ERROR of logger `org.springframework.jdbc.support.JdbcTransactionManager` `Commit exception overridden by rollback exception` with `error.type` `org.springframework.dao.DataAccessResourceFailureException` and an `error.message` that begins with `JDBC commit;`; and (c) the ERROR of logger `com.hookrelay.api.ApiExceptionHandler` `Unexpected exception while handling a request` with `error.type` `org.springframework.transaction.TransactionSystemException`. **Matching**, by `requestId` first: a probe `500` by its `X-Request-Id` (the backend probe records it for every response that is not `503`). Then every other `500` of the window, the generators' (their request records) and the edge sampler's, by time: the COMMIT case's line (c) falls within the request's span (generator: `startedAt` to `startedAt + durationMs`; edge sample: `at` to `at` plus 5 s), widened by the two hosts' recorded clock offsets and 1 ms of rounding. Each COMMIT case matches at most one `500`. **Criterion 3 fails** on any `500` left unmatched, and on any `OTHER-500` of the helper, whether or not a sample recorded its response: an `Unexpected exception while handling a request` line that is not line (c) of a COMMIT case, or an ERROR line of a logger under `org.apache.catalina` (Tomcat's own `500` for an exception that left the filters, which carries no `requestId`; any such line in the window counts, even one that no request explains, so the rule fails closed). A COMMIT case that no sample matched is recorded and fails nothing. Every other ERROR line of the window is recorded and explained; one that no known cause explains is a defect (section 10). A COMMIT-case `500` is not counted as accepted: its event may or may not exist | GD-2: the probe prints `X-Request-Id` for every response that is not `503`; after T1 plus 60 s, `gd2_commit_cases` classifies the backend log of the window (counts, logger names, `error.type` and `requestId`s; a message only for the known loggers); the evidence file lists every `500` with its matched COMMIT case, the three lines' times and the SQLSTATE (template, section 3) |
@@ -471,6 +536,8 @@ upgraded first: `scripts/deploy-staging.sh --upgrade`, then `--recheck 13`
 ([staging-deployment.md, Upgrading a deployed host](staging-deployment.md#upgrading-a-deployed-host)). With a delegated conductor (P11), the run's
 authorisation and the access grant are recorded before the first session's start (section 1,
 [Delegated conductor](#delegated-conductor-p11)), and every stop in a session goes to the stop log.
+Each session's re-keying of the synthetic tenants (staging-deployment.md section 20) is then the
+agent's, with every value captured to a file as item 3 states, never printed.
 Then, at the start of every session, in this order.
 
 **Host (root):** the helpers of staging-deployment.md section 2 (they create `/run/hookrelay/gameday`
@@ -2167,7 +2234,7 @@ sampler).
 | S-A5 | `gen d 10 300 sa5` (tenant D, which exists only for this scenario); after 2 minutes `gd-owner` deactivates `gd-tenant-d` in the dashboard (the exact name) | the generator's histogram: `202` until the commit, then `401`; no `5xx`; every event answered `202` reaches a terminal delivery (`wait_terminal <start> 900`, then `export_window sa5 <start>` and the status counts for `d1`); the deactivation time from the organization audit log. Tenant C is not touched, so GD-6's stuck-lease injection in tenant C can follow in slot 8 |
 | G-A1 | GD-4 steps 1 and 9 | as GD-4 |
 | G-A2 | [keycloak-operations.md](../runbooks/keycloak-operations.md#bootstrap-administrator): the temporary administrator and the admin console through the SSH tunnel (`ssh -N -L 8081:172.30.0.30:8080 hr-staging`, then `http://localhost:8081/admin/master/console/`), by the operator from the runbook alone | every deviation logged; at the end `kcadm.sh get users -r master -q username=tmp-admin` lists nothing |
-| G-A3 | [keycloak-operations.md, Client-secret rotation](../runbooks/keycloak-operations.md#client-secret-rotation) for `keycloak-dashboard-client-secret`: the conductor edits the staging store; the operator renders (`unlock.sh --render-only` from the conductor's workstation), runs `configure-realm.sh`, then `deploy.sh --recreate-frontend` | P8: `gd-owner`'s open dashboard, on its next page, goes through Keycloak and back **without a password prompt**, with a clean redirect (no error page, no `token_exchange_failed` in the dashboard's log) and the Keycloak session intact (the account console at `https://auth.staging.hook-relay.dev/realms/hookrelay/account` still shows the same session) |
+| G-A3 | [keycloak-operations.md, Client-secret rotation](../runbooks/keycloak-operations.md#client-secret-rotation) for `keycloak-dashboard-client-secret`: the conductor edits the staging store; the operator renders (`unlock.sh --render-only` from the conductor's workstation), runs `configure-realm.sh` (a delegated conductor: `configure-realm.sh` is the maintainer's, section 1, Delegated conductor, item 3), then `deploy.sh --recreate-frontend` | P8: `gd-owner`'s open dashboard, on its next page, goes through Keycloak and back **without a password prompt**, with a clean redirect (no error page, no `token_exchange_failed` in the dashboard's log) and the Keycloak session intact (the account console at `https://auth.staging.hook-relay.dev/realms/hookrelay/account` still shows the same session) |
 | G-A4 | throughout the day: `resources.log` | `free -m` and `docker stats` at the start, at the peak (GD-1 drain, GD-3 phase a) and at the end; `oom` (section 3) prints `false` for every container; headroom (`available`) at least 512 MiB. The R-A5 contention measurement of phase-a-identity.md section 3.2 needs a scripted console client with 16 racers, which staging does not have: "not measured" unless one exists |
 
 S-A3's injection (host, root):
@@ -2353,8 +2420,15 @@ are until the maintainer retires the environment, except after a run with a dele
 (below).
 
 **After a run with a delegated conductor (P11).** Section 1, [Delegated conductor](#delegated-conductor-p11),
-item 3, applies. The agent's last host step, before staging-deployment.md section 22 deallocates the
-last session, removes its run key from `deploy`'s authorised keys on both hosts. The maintainer
+item 3, applies. The agent first deletes the two synthetic test users, as above, headlessly; the
+deactivation of `gd-tenant-a` to `gd-tenant-d` that the deletion needs first also revokes their
+API keys (item 3, 6). The temporary administrator's steps of the check are the maintainer's (item
+3). The agent
+then deletes every file of file-captured values in its run environment: the tenants' keys and
+endpoint secrets, the test users' passwords, the session cookies and the browser's storage state.
+It records the UTC time, the number of files deleted and a listing that shows none remains, by
+name only. Its last host step, before staging-deployment.md section 22 deallocates the last
+session, removes its run key from `deploy`'s authorised keys on both hosts. The maintainer
 then revokes, rotates and verifies the rest, item by item:
 
 - the SSH key (the hosts' accounts and units checked at the next start);
