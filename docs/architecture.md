@@ -6484,7 +6484,8 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
    unsubscribe. Its mail carries links at `manage_epoch + 1`, the epoch its confirmation will set;
    every other entry's mail carries `manage_epoch`. An entry accepts a token at its `manage_epoch`
    and, only while it is a pending re-join, also at `manage_epoch + 1`; any other epoch answers
-   invalid-link. `manage_epoch` changes in exactly three places, each authenticated:
+   invalid-link. `manage_epoch` changes in exactly three places in normal operation, each
+   authenticated, and is only ever raised, never lowered, by the restore procedure of decision 10:
    - *The confirmation of a pending re-join* sets it to `manage_epoch + 1`, and the same atomic
      batch deletes the address's `unsubscribed` ledger row (decision 10); until then the row stays,
      and the pre-send re-check lets only the re-join's own `confirm` mail past it (decision 9).
@@ -6502,7 +6503,7 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
    A submission never changes it, because submitting is unauthenticated and would let anyone
    revoke another person's links. An ordinary unsubscribe, of a CONFIRMED entry or of a PENDING
    entry that is not a re-join, leaves it unchanged, so RFC 8058 retries of the same `POST` and a
-   later erasure through the same mail's manage link still work. A restore keeps the newer epoch
+   later erasure through the same mail's manage link still work. A restore never lowers it
    (decision 10). Confirmation and manage tokens travel in the URL fragment, which the page
    removes from the address bar before it sends the token in a `POST` body. A forwarded mail
    carries the manage link, and whoever holds it can unsubscribe or erase that entry; the mail
