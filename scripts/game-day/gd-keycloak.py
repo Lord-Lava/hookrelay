@@ -60,10 +60,10 @@ CREATE = '''cd /opt/hookrelay
 dc() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml "$@"; }
 IFS= read -r HR_GD_TMP_ADMIN_PASSWORD || true
 [ -n "$HR_GD_TMP_ADMIN_PASSWORD" ] || { unset HR_GD_TMP_ADMIN_PASSWORD; echo "no password on standard input" >&2; exit 3; }
+log=$(umask 077; mktemp)
 dc stop keycloak </dev/null
 export HR_GD_TMP_ADMIN_PASSWORD
 status=0
-log=$(umask 077; mktemp)
 dc run --rm --no-deps -T -e HR_GD_TMP_ADMIN_PASSWORD keycloak --config-file=/run/secrets/keycloak.conf \\
   bootstrap-admin user --optimized --username tmp-admin --password:env HR_GD_TMP_ADMIN_PASSWORD </dev/null \\
   > "$log" 2>&1 || status=$?
@@ -131,8 +131,8 @@ def runbook_form(arguments):
     """True only for the kcadm.sh forms of the runbooks that this helper serves (an allowlist: other
     reads, such as `get clients` or a realm export, would print a client secret): `get users` of realm
     master or hookrelay with -q username/email/exact, --fields of user attributes only and --format
-    csv --noquotes; `update users/<id> -r hookrelay` that sets emailVerified or clears requiredActions;
-    `delete users/<id> -r master` (the temporary administrator)."""
+    csv --noquotes; `update users/<id> -r hookrelay` that sets emailVerified or clears requiredActions.
+    The administrator's deletion is delete-admin's, which looks its id up itself."""
     if len(arguments) < 2 or any('\n' in a or '\0' in a for a in arguments):
         return False
     verb, target, rest = arguments[0], arguments[1], list(arguments[2:])
@@ -157,8 +157,6 @@ def runbook_form(arguments):
             and (flag != '--format' or value == 'csv') for flag, value in options)
     if verb == 'update' and re.fullmatch(f'users/{UUID}', target):
         return realm == 'hookrelay' and all(flag == '-r' or (flag == '-s' and value in SETTINGS) for flag, value in options)
-    if verb == 'delete' and re.fullmatch(f'users/{UUID}', target):
-        return realm == 'master' and all(flag == '-r' for flag, _ in options)
     return False
 
 
@@ -167,7 +165,7 @@ def cmd_kcadm(args):
     if not runbook_form(arguments):
         raise GdError('kcadm runs only the runbooks\' forms: get users -r master|hookrelay [-q username=|email=|exact=] '
                       '[--fields user attributes] [--format csv --noquotes]; update users/<id> -r hookrelay -s emailVerified=… '
-                      '-s requiredActions=[]; delete users/<id> -r master', 2)
+                      '-s requiredActions=[] (the deletion of tmp-admin is delete-admin)', 2)
     script = PRELUDE + 'trap remove_config EXIT\nsign_in\nkcadm ' + ' '.join(shlex.quote(a) for a in arguments) + '\n'
     run(script, password_stdin(), 'kcadm.sh ' + arguments[0])
     return 0

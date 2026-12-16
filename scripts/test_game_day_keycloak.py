@@ -134,7 +134,8 @@ class GdKeycloakTest(case.GameDayCase):
                           ['get', 'clients/x/installation/providers/keycloak-oidc-keycloak-json'], ['get', 'realms/hookrelay'],
                           ['get', 'users', '-r', 'hookrelay', '--fields', 'id,credentials'], ['get', 'users', '-r', 'other'],
                           ['update', 'users/11111111-2222-3333-4444-555555555555', '-r', 'hookrelay', '-s', 'enabled=false'],
-                          ['delete', 'users/11111111-2222-3333-4444-555555555555', '-r', 'hookrelay']):
+                          ['delete', 'users/11111111-2222-3333-4444-555555555555', '-r', 'hookrelay'],
+                          ['delete', 'users/11111111-2222-3333-4444-555555555555', '-r', 'master']):
             with self.subTest(arguments=arguments[0]):
                 # When
                 result = self.run_script('gd-keycloak.py', 'kcadm', '--', *arguments, env=self.fake_env)
@@ -153,8 +154,7 @@ class GdKeycloakTest(case.GameDayCase):
                           ['get', 'users', '-r', 'hookrelay', '-q', 'username=gd-'],
                           ['get', 'users', '-r', 'hookrelay', '-q', 'email=gd-owner@mailbox.example.invalid', '-q', 'exact=true',
                            '--fields', 'id,username,email,emailVerified,requiredActions'],
-                          ['update', f'users/{user}', '-r', 'hookrelay', '-s', 'emailVerified=true', '-s', 'requiredActions=[]'],
-                          ['delete', f'users/{user}', '-r', 'master']):
+                          ['update', f'users/{user}', '-r', 'hookrelay', '-s', 'emailVerified=true', '-s', 'requiredActions=[]']):
             with self.subTest(arguments=' '.join(arguments[:2])):
                 # When
                 result = self.run_script('gd-keycloak.py', 'kcadm', '--', *arguments, env=self.fake_env)

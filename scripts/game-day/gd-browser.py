@@ -104,6 +104,9 @@ def container_user():
         raise GdError('docker info timed out', 2) from None
     if info.returncode != 0:
         raise GdError('docker info failed; is the daemon running?', 2)
+    if 'name=userns' in info.stdout:
+        raise GdError('the Docker daemon remaps user namespaces (userns-remap): the container could not read '
+                      'the 0600 input files; use a rootful daemon without it, or rootless Docker', 2)
     return '0:0' if 'rootless' in info.stdout else f'{os.getuid()}:{os.getgid()}'
 
 

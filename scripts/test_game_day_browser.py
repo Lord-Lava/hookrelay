@@ -115,6 +115,17 @@ class GdBrowserStaticTest(case.GameDayCase):
                 # Then
                 self.assertEqual(user, expected)
 
+    def test_givenUsernsRemap_whenContainerUser_thenRefused(self):
+        # Given
+        answer = subprocess.CompletedProcess(['docker'], 0, '["name=seccomp,profile=builtin","name=userns"]', '')
+
+        # When
+        with mock.patch.object(browser.subprocess, 'run', return_value=answer), self.assertRaises(gdlib.GdError) as raised:
+            browser.container_user()
+
+        # Then
+        self.assertIn('userns-remap', str(raised.exception))
+
     def test_givenStep_whenDockerCommand_thenNoContainerLog(self):
         # When
         command = browser.docker_command('ga3-check', [], '/out', image='i', network='bridge', settings={}, name='n', user='0:0')
