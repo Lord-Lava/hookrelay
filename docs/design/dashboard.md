@@ -122,7 +122,7 @@ Each theme sets `color-scheme`, so the browser draws native controls, scrollbars
 
 The dashboard has no charts, so B's chart colours are not used.
 
-**Roles.** Each property the components read, and the registry role whose value it has; the values per theme are in `brand/generated/tokens.json` (resolved) and `brand/generated/contrast.md`. A property whose name equals the registry role's (`--hr-color-text-nav` is `color.text.nav`) is the registry's own; the others are the aliases of `legacy-aliases.json` (marketing plan MW-D19 keeps the dashboard's names).
+**Roles.** Each property the components read, and the registry role whose value it has; the values per theme are in `brand/generated/tokens.json` (resolved) and `brand/generated/contrast.md`. A property whose name equals the registry role's (`--hr-color-text-nav` is `color.text.nav`) is the registry's own; the others are the aliases of `legacy-aliases.json` (decision MW-D19 keeps the dashboard's names).
 
 | Dashboard property (without `--hr-`) | Registry role | Use |
 |---|---|---|
