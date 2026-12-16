@@ -5717,9 +5717,10 @@ That suite includes the F.7 base's last end-to-end regression (a delayed Keycloa
 Follow-up regressions of 2026-12-11 add the skip link followed by Tab with the page held behind
 its loading skeleton (the wait, a second Tab, a header before the skeleton and the 1 s limit) and
 on ten fresh loads of an organization's overview (`keyboard.spec.ts`; the dashboard now holds a Tab
-from `main` while the page is behind its loading skeleton, design D.1). That brings the Playwright
-suite to its current size (109 tests per browser in the main phase and one in the backend-401
-phase, Chromium and Firefox). E3 of `docs/EMAIL_PLAN.md` added the invitation Resend journey.
+from `main` while the page is behind its loading skeleton, design D.1). The shared brand tokens
+(MW-Q24, 2026-12-16) add a check that both typefaces are served from the dashboard's origin and
+load. That brings the Playwright suite to its current size (110 tests per browser in the main phase
+and one in the backend-401 phase, Chromium and Firefox). E3 of `docs/EMAIL_PLAN.md` added the invitation Resend journey.
 
 **Amendment (Node.js baseline, 2026-12-10).** The maintainer moved the dashboard's toolchain from
 Node.js 26.13.0 and npm 11.20.0 to **Node.js 26.15.0 'Lithium' (LTS) and its bundled npm 11.21.3**:
