@@ -79,6 +79,23 @@ class CheckDocsSiteLinksTest(unittest.TestCase):
         self.assertTrue(any('v0.3/guide/index.html: canonical link' in problem for problem in problems), problems)
         self.assertTrue(any('guide2/index.html: canonical link' in problem for problem in problems), problems)
 
+    # ==================== LLMS.TXT ====================
+
+    def test_givenLlmsTxtListingBuiltPages_whenChecked_thenNoProblem(self):
+        # The index an indexable build publishes (docs-site/scripts/llms-txt.ts, decision MW-Q30).
+        self.files['llms.txt'] = f'# Docs\n\n> Summary.\n\n## Pages\n\n- [Home]({ORIGIN}/): x\n- [Guide]({ORIGIN}/guide/#steps): y\n'
+        self.assertEqual([], self.problems())
+
+    def test_givenLlmsTxtListingAMissingPageOrFragment_whenChecked_thenProblems(self):
+        self.files['llms.txt'] = f'# Docs\n\n> Summary.\n\n## Pages\n\n- [Gone]({ORIGIN}/gone/): x\n- [Guide]({ORIGIN}/guide/#nowhere)\n'
+        self.assertEqual([f'llms.txt: {ORIGIN}/gone/: no built file for /gone/',
+                          f'llms.txt: {ORIGIN}/guide/#nowhere: guide/index.html has no element with id "nowhere"'], self.problems())
+
+    def test_givenLlmsTxtListingAnotherOriginOrARelativeLink_whenChecked_thenProblems(self):
+        self.files['llms.txt'] = '# Docs\n\n> Summary.\n\n## Pages\n\n- [Staging](https://staging.example.org/guide/)\n- [Relative](guide/)\n'
+        self.assertEqual(['llms.txt: https://staging.example.org/guide/: not on the site origin https://docs.example.org',
+                          f'llms.txt: guide/: not on the site origin https://docs.example.org'], self.problems())
+
     def test_givenMissingDistDirectory_whenMainRuns_thenFails(self):
         self.assertEqual(1, links.main(['--dist', str(self.dist / 'absent')]))
 

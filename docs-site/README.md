@@ -21,9 +21,10 @@ scripts/run-in-container.sh lint test   # brand check, content lint, ESLint (no 
                                         # unit tests, offline in the pinned image, as CI runs them
 npm run typecheck            # astro check and tsc
 npm run projection           # build/public-openapi.json from docs/openapi.yaml
-npm run build                # dist/, third-party notices, CSP hashes and _headers
+npm run build                # dist/, llms.txt (indexable builds only), third-party notices, CSP
+                             # hashes and _headers
 npm run gates                # allowlist, claims, completeness, request samples, quickstart, changelog,
-                             # future references, publication scanner, CSP
+                             # future references, llms.txt, publication scanner, CSP
 npm run rebrand-test         # a second build with a sentinel brand; no old-brand spelling may remain
 DOCS_RELEASE_TAG=vX.Y.Z DOCS_COMMIT=<sha> DOCS_BUILD_DATE=<ISO UTC> scripts/build-release.sh
                              # a release's whole build: archived copy, latest, gates, combined tree, tars
@@ -193,6 +194,21 @@ text check can read them.
   bundles made entirely of third-party packages get the narrower secret rules. `public/` may hold
   only `favicon.svg` (`scripts/check-allowlist.ts`), so no first-party file can take a third-party
   file's name in `dist/`.
+- **llms.txt.** `scripts/llms-txt.ts` (decision MW-Q30, the llms.txt proposal v2.1 of
+  llmstxt.org) generates the site's `llms.txt` after `astro build`: the H1 and the summary are the
+  registry's site title and description (`src/brand.ts`), and the file lists are the sidebar's pages
+  that `public-sources.json` publishes in the build's release, each with its built title, meta
+  description and canonical URL; the quickstart and the API reference, authentication, signature,
+  retry, idempotency and replay pages come first (`PRIORITY_ROUTES`). It writes `dist/llms.txt` only
+  when `release.json` says the build is indexable (the latest release after the launch,
+  `src/launch.ts`), so no build before DD.6, no preview and no archived copy has one.
+  `node scripts/llms-txt.ts --check` (in `npm run gates`) refuses an index in a build that is not
+  indexable and a missing or stale one in a build that is, and validates on every build the index
+  the launch would publish: the format, links only to built, published pages on the docs origin
+  whose paths name nothing internal or unpublished, the forbidden-claims list and the publication
+  scanner's rules. `--preview FILE` writes that index elsewhere; the rebrand test scans it under the
+  sentinel brand. A published index also passes the link check (`scripts/check-docs-site-links.py`),
+  the Trivy secret scan and the post-deploy check, which requests every page it lists.
 - **Lint and Lighthouse.** ESLint (`eslint.config.mjs`: the recommended rules of ESLint,
   typescript-eslint and `eslint-plugin-astro`, plus the plugin's `no-set-html-directive` and
   `no-unsafe-inline-scripts`) allows no warning and no unused disable directive. The content lint
@@ -267,8 +283,9 @@ checks that, and attaches the release artefact to the GitHub release.
 - `scripts/check-deployment.ts` is the post-deploy check: every file of the upload requested from a
   host without following redirects, the same bytes (so no injected script), the headers that the
   upload's `_headers` sets for that host and path, Section 9's policy invariants, `noindex` on every
-  `pages.dev` host and on every host before the launch, and the served `release.json` and
-  `versions.json`. `--preview release-check`, `--production` (the `pages.dev` host, the custom domain
+  `pages.dev` host and on every host before the launch, the served `release.json` and
+  `versions.json`, and an `llms.txt` only in an indexable upload, listing only its own pages on the
+  docs origin. `--preview release-check`, `--production` (the `pages.dev` host, the custom domain
   once it answers, only the custom domain once `pages.dev` redirects there) or `--origin`.
 - `src/launch.ts` holds `launched = false`; DD.6 changes it. Until then release builds send
   `noindex` everywhere and Lighthouse skips only `is-crawlable` for them; the `pages.dev` rules of
