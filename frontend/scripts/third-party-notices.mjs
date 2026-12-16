@@ -172,7 +172,7 @@ async function main() {
     // notices: --manifest alone stays plain JavaScript for older Node.js versions (scripts/check-frontend.py).
     const { brand } = await import('../src/lib/brand.ts');
     writeFileSync(values.out, render(root, manifest, brand.productName));
-    process.stderr.write(`third-party-notices: ${manifest.included.length} packages and ${manifest.fonts.length} font in ${values.out}\n`);
+    process.stderr.write(`third-party-notices: ${manifest.included.length} packages and ${manifest.fonts.length} fonts in ${values.out}\n`);
   }
 }
 
