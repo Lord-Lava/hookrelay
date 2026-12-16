@@ -10,7 +10,8 @@ font-src 'self'` without hashes or `unsafe-*`. Every page is `noindex`. Nothing 
 `/`, `/how-it-works/`, `/playground/`, `/security/`, `/early-access/` (the waitlist page; every call to
 action leads to `/early-access/#waitlist`; its form is visibly disabled and sends nothing until MW.4),
 `/design-partners/`, `/faq/`, `/privacy/` and `/terms/` (status pages, not legal documents), `/404`,
-`/robots.txt`, `/third-party-notices.txt`. Routes live in `src/config/site.ts`.
+`/robots.txt`, `/third-party-notices.txt`, and `/llms.txt` only once indexing is on (below). Routes
+live in `src/config/site.ts`.
 
 ## Rules
 
@@ -60,6 +61,21 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
   `dist/`. That gate fails on a placeholder or reserved origin or contact, and while
   `securityTxt.contactApproved` in `src/config/site.ts` is false. The maintainer sets it once the
   reporting route is decided (decisions 168 and 173).
+- **llms.txt** (decision MW-Q30; the llms.txt proposal v2.1 of llmstxt.org). `scripts/llms-txt.ts`
+  generates the index after `astro build`: the H1 is the product name, the summary the home page's
+  description, and the file lists are the primary navigation and the private-beta pages
+  (`LISTED_SECTIONS`), each with its built title, meta description and URL; every other route has
+  its reason in `UNLISTED_ROUTES` (the home page, and the privacy notice and terms until they are
+  published), and a new route fails the unit tests until it is in one of the two. The build writes
+  `dist/llms.txt` only while `indexing.marketing` in `src/config/site.ts` is true (MW-D22; false
+  until the launch, which also lifts the noindex meta and header) and never with the `.invalid`
+  origin. `node scripts/llms-txt.ts --check` (in `npm run gates`) refuses an index while indexing
+  is off and a missing or stale one while it is on, and validates on every build the index the
+  launch would publish: the format, links only to built, listed pages on the site's origin whose
+  paths name nothing internal or unpublished, the forbidden list, the publication scanner and the
+  brand-host rule. A published index is also covered by `check-publication`, `check-links` and the
+  Trivy secret scan; `npm run rebrand` scans the would-be index (`--preview FILE`) under the
+  sentinel brand.
 - **Rebrand.** `npm run rebrand` builds a sentinel-brand copy and fails on any old spelling in it.
 - **Simulation** (MW.3). `src/sim/` is a pure TypeScript delivery engine (no DOM, network or clock;
   seeded) that runs the policy of `src/sim/policy.generated.json`. `node scripts/gen-sim-policy.ts`
@@ -226,9 +242,9 @@ Run with the pinned Node.js 26.15.0 and the user npm configuration disabled (as 
 ```sh
 export NPM_CONFIG_USERCONFIG=/dev/null ASTRO_TELEMETRY_DISABLED=1
 npm ci --ignore-scripts
-npm run build                 # dist/ and the CSP check of every page
+npm run build                 # dist/ (llms.txt only while indexing is on) and the CSP check of every page
 npm run typecheck             # astro check and tsc
-npm run gates                 # copy, forbidden, programme, code, glyphs, publication, metadata, ledger, links, CSP, lock, manifest
+npm run gates                 # copy, forbidden, programme, code, glyphs, llms.txt, publication, metadata, ledger, links, CSP, lock, manifest
 npm run rebrand               # the rebrand rehearsal (a sentinel-brand build)
 npm run check:deployment      # the deploy gate: fails on a placeholder origin or contact, or an unapproved contact
 npm run preview               # serves dist/ with public/_headers and gzip on http://127.0.0.1:4322/
