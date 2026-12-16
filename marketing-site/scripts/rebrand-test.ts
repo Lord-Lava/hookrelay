@@ -7,8 +7,11 @@
 //
 // It copies marketing-site/ (without its installed and generated trees) into build/rebrand/, links
 // node_modules, rewrites the copy's src/config/site.ts to the sentinel values (the brand object
-// only), runs `astro build` there and scans every text file of the result. It fails when the old
-// brand appears, when the sentinel does not, or when the rewrite changed nothing. The only spellings
+// only), runs `astro build` there and scans every text file of the result. Indexing is off, so the
+// sentinel build publishes no llms.txt; the index the launch would publish (scripts/llms-txt.ts
+// --preview, decision MW-Q30) is generated beside it and scanned the same way. It fails when the old
+// brand appears, when the sentinel does not (in the build or in that index), or when the rewrite
+// changed nothing. The only spellings
 // allowed to stay are those inside a contract listing (data-source), whose bytes are the released
 // contract's own and change only with a newer contract release. Binary output (the fonts and the
 // Open Graph image) and file names are not scanned: the image is covered by `og.ts --check`, whose
@@ -72,6 +75,8 @@ if (import.meta.main) {
     if (!SKIPPED.has(entry)) cpSync(path.join(SITE, entry), path.join(copy, entry), { recursive: true });
   }
   symlinkSync(path.join(SITE, 'node_modules'), path.join(copy, 'node_modules'), 'dir');
+  // The publication scanner, which the llms.txt step runs, reads the docs-site's shared patterns.
+  symlinkSync(path.join(SITE, '..', 'docs-site'), path.join(work, 'docs-site'), 'dir');
   const config = path.join(copy, 'src', 'config', 'site.ts');
   const original = readFileSync(config, 'utf8');
   const rewritten = rewriteBrand(original);
@@ -90,5 +95,15 @@ if (import.meta.main) {
     }
   }
   if (!sentinelSeen) problems.push('rebrand-test: the sentinel brand appears nowhere in the build');
+  if (build.status === 0) {
+    const preview = path.join(work, 'llms-preview.txt');
+    const step = spawnSync(process.execPath, [path.join('scripts', 'llms-txt.ts'), '--preview', preview], { cwd: copy, stdio: 'inherit' });
+    if (step.status !== 0 || !existsSync(preview)) problems.push(`rebrand-test: the would-be llms.txt failed in the sentinel copy (${step.status})`);
+    else {
+      const index = readFileSync(preview, 'utf8');
+      problems.push(...findings('llms.txt (would-be)', index));
+      if (!index.includes(SENTINEL.productName)) problems.push('rebrand-test: the would-be llms.txt does not name the sentinel brand');
+    }
+  }
   process.exitCode = report('rebrand-test', problems);
 }
