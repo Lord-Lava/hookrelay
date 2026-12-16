@@ -22,6 +22,8 @@ change later in their own approved product pull requests, are listed in `frozen-
 | `tokens/theme.dark.tokens.json`, `tokens/theme.light.tokens.json` | The semantic colour roles of each theme as references to primitives. Dark is the default. |
 | `tokens/contrast-pairs.json` | Every foreground and background pair a component may produce, with its WCAG 2.2 minimum (text 4.5:1, non-text 3:1). |
 | `templates/` | The templates of the generated source modules. |
+| `assets/fonts/` | The shared typefaces: Atkinson Hyperlegible Next and JetBrains Mono as Latin and Latin Extended variable subsets (WOFF2), their SIL OFL 1.1 licences, `SHA256SUMS` and `coverage.txt` (the code points each subset maps). Built, never edited (below). |
+| `tools/fonts/` | How the typefaces are built: the pinned upstream sources (`SOURCES`), the code points (`unicode-ranges.txt`), the subset script and `build-fonts.sh`. |
 | `generated/tokens.css`, `generated/tokens.json` | Generated: the tokens as `--hr-*` custom properties, and resolved per theme with every contrast ratio. |
 | `test-fixtures/brand-matcher.json` | Matcher cases with a fictitious brand, run by both matchers (below). |
 
@@ -180,6 +182,27 @@ first. Adoption, each in its own reviewed change: the marketing site when it lan
 dashboard in its token step (MW-Q24), which replaces `frontend/src/styles/tokens.css` and its
 byte-equality test; the documentation site's colours first, its typefaces after a measured budget
 check. This change alters no dashboard colour.
+
+## Typefaces
+
+`font.sans` and `font.mono` name **Atkinson Hyperlegible Next** 2.001 and **JetBrains Mono** 2.304,
+each followed by its size-adjusted fallback face (`Atkinson Fallback`, `JetBrains Mono Fallback`)
+and the system stacks. `assets/fonts/` holds the self-hosted files every surface serves: variable
+WOFF2 subsets for Latin and Latin Extended (`tools/fonts/unicode-ranges.txt`), the sans limited to
+weights 400 to 800 with `tnum` and `case` kept, the mono to 400 to 600 with its ligature features
+removed, and both SIL OFL 1.1 licences (no Reserved Font Name).
+
+`brand/tools/fonts/build-fonts.sh` rebuilds them from the pinned upstream files of
+`tools/fonts/SOURCES` (each refused unless its SHA-256 matches), with Debian 13's signed
+`python3-fonttools` and `python3-brotli` in the digest-pinned `python:3.13-slim` image, the second
+container without network, and a fixed `SOURCE_DATE_EPOCH`, so a rebuild gives the same bytes. These
+are the pins, image, packages and subset script of the marketing site's MW.2 subsets (decision 133),
+and the output is byte for byte its files (checked on 2026-12-16 with two runs). The admission record
+is in `docs/dependency-review.md` ("Shared typefaces").
+
+The token gates of `scripts/build-brand.py` also check the typefaces: every file `SHA256SUMS`
+records must have that SHA-256, and no other file may sit beside them, so a changed or added font
+fails the build before any surface copies it.
 
 ## The marketing site (when it lands)
 

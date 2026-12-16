@@ -15,8 +15,9 @@ Outputs (brand/check-scope.json lists the same set under "generated"):
 
 Token gates (any failure stops the build): every token has a known type and a valid value, every
 alias resolves to a primitive, both themes define the same roles, every role is a colour, every pair
-of brand/tokens/contrast-pairs.json meets its minimum in both themes, and no token file names the
-brand.
+of brand/tokens/contrast-pairs.json meets its minimum in both themes, no token file names the
+brand, and every file of the shared typefaces (brand/assets/fonts/) has the SHA-256 that its
+SHA256SUMS records, with no unrecorded file beside them.
 
 Usage:
   scripts/build-brand.py             write every output that changed
@@ -328,7 +329,7 @@ def tokens_json(tokens):
 
 def outputs(brand, frozen, tokens):
     """{repository path: text} of every generated output."""
-    problems = token_problems(tokens)
+    problems = token_problems(tokens) + brand_registry.font_problems()
     if problems:
         raise BrandError('token gates failed:\n  ' + '\n  '.join(problems))
     return {

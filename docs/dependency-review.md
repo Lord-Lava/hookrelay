@@ -2360,3 +2360,42 @@ Not verified: the full live Compose smoke (`verify-compose-prod.py --live`, incl
 arm64; the `image-topology` job of the pull request runs it. The QUIC handshake cost was not measured. The linux/amd64 `verify-postgres-image.py` run printed Docker's emulation warning into the
 captured output and is not counted. The handshake cost on the beta's Azure host was not measured.
 `check-suppression-expiry.py` does not read the Trivy files: Trivy itself enforces `expired_at`.
+
+## Shared typefaces - 2026-12-16 (maintainer decision MW-Q24)
+
+The maintainer accepted MW-Q24 on 2026-12-16: the dashboard adopts the shared brand colour tokens and
+typefaces, with the MW.1 brand registry as the authoritative source, and verifies "font coverage,
+licensing, loading and bundle-size impact". The two typefaces enter the registry as
+`brand/assets/fonts/` (built by `brand/tools/fonts/build-fonts.sh`, `brand/README.md` "Typefaces"),
+from where `scripts/build-brand.py` copies them to the surfaces that serve them. They are not npm
+packages, so neither a lock file nor the image SBOM covers them; this record, the checksums and the
+tests named below do. The files are byte for byte the subsets that the marketing site admitted in
+MW.2 (decision 133; its record is in `marketing-site/docs/dependency-review.md` on that branch).
+
+### Admission review (AGENTS.md section 4.1)
+
+| Item | Atkinson Hyperlegible Next | JetBrains Mono |
+|---|---|---|
+| Identity | `github.com/googlefonts/atkinson-hyperlegible-next`, the upstream of the Braille Institute's family (designers per Google Fonts' metadata: Braille Institute, Applied Design Works, Elliott Scott, Megan Eiswerth, Letters From Sweden); file `fonts/variable/AtkinsonHyperlegibleNext[wght].ttf`, version 2.001 | `github.com/JetBrains/JetBrainsMono`, release `v2.304` (2023-01-14), asset `JetBrainsMono-2.304.zip`, file `fonts/variable/JetBrainsMono[wght].ttf`, version 2.304 |
+| Pin | Commit `7925f50f649b3813257faf2f4c0b381011f434f1` (2025-02-21; the repository has no release tags); source SHA-256 `5a455d1cfa099b601ab70751bb9673e8fe1854dc4500c80e1a220d0d75e31745`, `OFL.txt` `aca6a428580965d2297d1b718042dd427c2a9443ece3b0d02d758e161e0c4030` (`brand/tools/fonts/SOURCES`) | Release asset SHA-256 `6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf` (GitHub records no digest for this 2023 asset) |
+| Provenance | Re-checked on 2026-12-16 through the GitHub API (read only): Google Fonts' own repository `google/fonts` (active, not archived) ships `ofl/atkinsonhyperlegiblenext/AtkinsonHyperlegibleNext[wght].ttf` with git blob `92a357554bdcca62a7e80d5e3724bf4eb8932e5e` and `OFL.txt` with blob `88955733b80000358ef3e5521f3369b276e066a9`, equal to the blobs of the pinned commit, and its `METADATA.pb` names the same repository and commit as its source (added 2025-01-07, "Version 2.001 added") | The archive's variable font and `OFL.txt` equal the blobs of the `v2.304` tag (marketing record of 2026-12-15); `v2.304` is still the latest release (`GET /repos/JetBrains/JetBrainsMono/releases/latest`, 2026-12-16) |
+| Licence | SIL Open Font License 1.1, "Copyright 2020-2024 The Atkinson Hyperlegible Next Project Authors"; no Reserved Font Name. Permits use, bundling and redistribution with software, including commercial, if the font is not sold by itself and the licence accompanies redistributed copies; a subset is a Modified Version, which the OFL permits under the same licence (no Reserved Font Name, so the name may stay) | SIL OFL 1.1, "Copyright 2020 The JetBrains Mono Project Authors"; no Reserved Font Name; the same terms |
+| Maintainer health | **The upstream repository is archived** (`archived: true`, last push 2025-06-10): the family is finished at 2.001. Google Fonts (`google/fonts`, active, pushed 2026-12-16) is its maintained distribution and serves the identical file. AGENTS.md section 2.1 admits an archived upstream only with the maintainer's explicit approval and a documented exception: the approval is MW-Q24 itself, which names this typeface; the exception is below and proposed as decision row 285 | JetBrains; repository active (not archived; last push 2025-01-31), `v2.304` the current release |
+| Vulnerabilities | Not code: browsers parse web fonts through their sanitiser (OTS in Chromium and Firefox) before use, and the subset has no hinting programs (`hinting = False` in `subset.py`). NVD keyword search `Atkinson Hyperlegible` (2026-12-16): 0 CVEs. A font is not a package of any GitHub Advisory Database or OSV ecosystem, so neither holds entries to query | NVD keyword search `JetBrains Mono` (2026-12-16): 0 CVEs; the same note on GitHub and OSV |
+| Footprint | Subset to Latin, Latin Extended and the figure operators (`brand/tools/fonts/unicode-ranges.txt`), weights 400 to 800, `tnum` and `case` kept (GSUB `case`, `ccmp`, `frac`, `locl`, `tnum`; GPOS `kern`, `mark`, `mkmk`; 368 glyphs): 34,540 bytes WOFF2, SHA-256 `8d1e5522cbbf7b0ceff0b913166dc55d2e59556bdc2ff0156e684555b244d0ca`. The upstream family itself covers only Latin scripts (Google Fonts lists the subsets `latin` and `latin-ext`), so the subset drops no script the family has | Subset to the same ranges, weights 400 to 600, ligature features removed (GSUB `ccmp`, `frac`, `locl`; 514 glyphs): 21,600 bytes WOFF2, SHA-256 `fb67b9f43111a9729c6fa068cc6e02a1ef075576ca6b90ada4c37197020bf52f` |
+| Reproducibility | `brand/tools/fonts/build-fonts.sh` (two runs on 2026-12-16, identical output, equal to the marketing site's committed files): each source refused unless its SHA-256 matches; Debian 13's signed `python3-fonttools` 4.57.0-1+deb13u1 and `python3-brotli` 1.1.0-2+deb13u1 in the digest-pinned `python:3.13-slim` image (`sha256:168d3a5d…`), installed in a second container without network; fixed `SOURCE_DATE_EPOCH`. The tools are build-time only and ship nothing | Same run |
+| Integrity in the build | `scripts/build-brand.py` refuses to build when a file of `brand/assets/fonts/` differs from `SHA256SUMS` or an unrecorded file sits beside them (`font_problems()` in `scripts/brand_registry.py`, tests in `scripts/test_build_brand.py`) | Same |
+| Alternatives | IBM Plex Sans and IBM Plex Mono (OFL, active IBM repository) remain the creative direction's fallback, and are the replacement if this exception is declined. Keeping Inter 4.1 on the dashboard was the alternative to adopting the shared faces, which MW-Q24 decided against | |
+
+### Exception: archived upstream of Atkinson Hyperlegible Next (decision row 285, PROPOSED)
+
+| Item | Record |
+|---|---|
+| Component | `AtkinsonHyperlegibleNext[wght].ttf` 2.001 of `googlefonts/atkinson-hyperlegible-next` at commit `7925f50f…`, shipped as the subset `atkinson-hyperlegible-next-latin-wght.woff2`. |
+| Finding | The upstream repository is archived, so it receives no fixes; its only distribution channel that is still maintained is Google Fonts (`google/fonts`), which ships the identical file. |
+| Why acceptable | A font file is data, not code: it runs no program in the dashboard, the browser sanitises it (OTS) before use, and the subset carries no hinting instructions. The maintainer's decision MW-Q24 (2026-12-16) names this typeface. The design is complete (2.001), so the absence of releases is not by itself a sign of neglect. |
+| Residual risk | A malformed-font flaw in a browser's font stack would be the browser's to fix; a flaw in this file would not be fixed upstream. Glyph or metric errors stay unfixed. |
+| Compensating controls | The pinned source SHA-256, the reproducible subset build, `SHA256SUMS` checked by the build gate, self-hosting on each surface's own origin under `font-src 'self'`, and the system font stacks after the face in `font.sans` (a missing or refused font falls back without loss of content). |
+| Owner | The maintainer. |
+| Review date | 2027-03-16 (90 days), and whenever Google Fonts changes or removes the family. |
+| Removal condition and fallback | Remove the face if Google Fonts withdraws or replaces the family, if an advisory names this file, or if the maintainer declines this exception; the fallback is IBM Plex Sans (OFL), one change to `font.sans` and `brand/tools/fonts/SOURCES` plus a rebuild. |

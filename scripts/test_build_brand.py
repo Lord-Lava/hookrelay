@@ -6,7 +6,9 @@ import copy
 import importlib.util
 import json
 import re
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -329,6 +331,55 @@ class BuildBrandTest(unittest.TestCase):
         self.assertIn('--hr-font-sans: "Atkinson Hyperlegible Next",', css)
         self.assertIn('--hr-easing-standard: cubic-bezier(0.2, 0, 0, 1);', css)
         self.assertNotIn('breakpoint', css)
+
+    # ==================== TYPEFACE TESTS ====================
+
+    def test_givenRegistryTypefaces_whenHashed_thenEveryFileMatchesSha256Sums(self):
+        # When
+        problems = brand_registry.font_problems()
+
+        # Then
+        self.assertEqual([], problems)
+        self.assertEqual(['AtkinsonHyperlegibleNext-OFL.txt', 'JetBrainsMono-OFL.txt',
+                          'atkinson-hyperlegible-next-latin-wght.woff2', 'jetbrains-mono-latin-wght.woff2'],
+                         sorted(brand_registry.font_sums()))
+
+    def test_givenChangedOrUnrecordedTypefaceFile_whenChecked_thenEachReported(self):
+        # Given: a copy of the typefaces with one byte of a font changed and an unrecorded file
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch) / 'fonts'
+            shutil.copytree(brand_registry.FONTS_DIR, directory)
+            font = directory / 'jetbrains-mono-latin-wght.woff2'
+            data = bytearray(font.read_bytes())
+            data[-1] ^= 0x01
+            font.write_bytes(bytes(data))
+            (directory / 'Extra-Italic.woff2').write_bytes(b'unrecorded')
+
+            # When
+            problems = brand_registry.font_problems(directory)
+
+        # Then
+        self.assertEqual(2, len(problems))
+        self.assertTrue(any('jetbrains-mono-latin-wght.woff2' in problem for problem in problems))
+        self.assertTrue(any('Extra-Italic.woff2' in problem for problem in problems))
+
+    def test_givenTypefaceLicences_whenRead_thenSilOpenFontLicence11WithoutReservedFontName(self):
+        for name in ('AtkinsonHyperlegibleNext-OFL.txt', 'JetBrainsMono-OFL.txt'):
+            # When
+            licence = (brand_registry.FONTS_DIR / name).read_text(encoding='utf-8')
+
+            # Then
+            self.assertIn('SIL Open Font License, Version 1.1', licence, name)
+            self.assertNotIn('Reserved Font Name', licence.split('\n')[0], name)
+
+    def test_givenRegistryFontFamilies_whenRead_thenSelfHostedFaceAndItsMetricFallbackFirst(self):
+        # When
+        sans = TOKENS['primitives'][('font', 'sans')]['$value']
+        mono = TOKENS['primitives'][('font', 'mono')]['$value']
+
+        # Then: the faces the subsets are, each followed by its size-adjusted fallback face
+        self.assertEqual(['Atkinson Hyperlegible Next', 'Atkinson Fallback'], sans[:2])
+        self.assertEqual(['JetBrains Mono', 'JetBrains Mono Fallback'], mono[:2])
 
     # ==================== REHEARSAL TESTS ====================
 
