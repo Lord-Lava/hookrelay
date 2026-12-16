@@ -39,7 +39,7 @@
     "eslint-plugin-astro": "3.2.3",
     "globals": "17.15.0",
     "lighthouse": "13.8.0",
-    "playwright-core": "1.65.2",
+    "playwright-core": "1.66.0",
     "typescript": "5.9.3",
     "typescript-eslint": "8.75.0"
   }
