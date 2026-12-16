@@ -6486,9 +6486,11 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
    and, only while it is a pending re-join, also at `manage_epoch + 1`; any other epoch answers
    invalid-link. `manage_epoch` changes in exactly three places, each authenticated:
    - *The confirmation of a pending re-join* sets it to `manage_epoch + 1`, and the same atomic
-     batch deletes the address's `unsubscribed` ledger row (decision 10). Links sent before the
-     unsubscribe, which may have leaked, can then no longer unsubscribe or erase the re-joined
-     entry, while the links in the re-join's own confirmation mail keep working.
+     batch deletes the address's `unsubscribed` ledger row (decision 10); until then the row stays,
+     and the pre-send re-check lets only the re-join's own `confirm` mail past it (decision 9).
+     After the confirmation, links sent before the unsubscribe, which may have leaked, can no
+     longer unsubscribe or erase the re-joined entry, while the links in the re-join's own
+     confirmation mail keep working.
    - *An unsubscribe that ends a pending re-join*, by a token at either accepted epoch, sets it to
      `manage_epoch + 1`, returns the entry to UNSUBSCRIBED, cancels its queued confirmation mail
      and supersedes its confirmation token. The cancelled mail's links keep answering, and a path
@@ -6522,19 +6524,28 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
    member, so the API adds no brand-bearing identifier. The contract is
    `marketing-site/worker/openapi.yaml`, kept equal to the handlers by a contract test (MW.4).
 9. **Mail.** A fenced outbox in D1: after the 202, the Worker leases the row with a random lease
-   token, re-checks the entry and the withdrawal ledger, takes the send budget, and calls the
-   provider through a `MailTransport` port with no transaction open (AGENTS.md rule 9), the outbox
-   id as the provider's idempotency key where it has one, and a timeout shorter than the lease; the
-   outcome write is fenced on the lease token. A cron re-dispatches due rows and expired leases
-   with exponential backoff and jitter until a 23-hour give-up. Delivery is at least once: a
-   duplicate mail stays possible after a crash, and either link works. Budgets per address, network
-   prefix, IP and in total, and a send budget over a rolling 24 hours and a rolling 31 days, counted
-   at send time, with a share reserved for confirmation mail. Two mail kinds: `confirm` and
-   `beta_update` (queued by hand by the maintainer through the outbox, never sent from a personal
-   mailbox, never automated). Every mail carries `List-Unsubscribe`, `List-Unsubscribe-Post` and a
-   manage link; plain text plus minimal HTML, with no remote image, tracking pixel or click
-   tracking. Only the chosen provider's adapter and a capture transport exist, and the capture
-   transport refuses to run on the production origin.
+   token, re-checks the entry and the withdrawal ledger, takes the send budget, renders the mail
+   with links minted at the entry's current epoch (decision 6), and calls the provider through a
+   `MailTransport` port with no transaction open (AGENTS.md rule 9), the outbox id as the provider's
+   idempotency key where it has one, and a timeout shorter than the lease; the outcome write is
+   fenced on the lease token. The pre-send re-check cancels a mail whose entry is gone, a `confirm`
+   mail whose entry is no longer PENDING or whose confirmation token is no longer the entry's live
+   one, and a `beta_update` whose entry is not CONFIRMED. An `erased` or `suppressed` ledger row for
+   the address cancels every mail. An `unsubscribed` row cancels every mail except the `confirm`
+   mail of a pending re-join, which the re-join needs while the row stays (decision 6); the entry
+   check still cancels that mail once the re-join is cancelled, because the entry is then
+   UNSUBSCRIBED and its token superseded. The maintainer's revocation leaves the re-join pending and
+   its token valid, so its mail is sent with links at the new epoch. The per-address budget bounds
+   how many confirmation mails re-joins can bring to an unsubscribed address. A cron re-dispatches
+   due rows and expired leases with exponential backoff and jitter until a 23-hour give-up. Delivery
+   is at least once: a duplicate mail stays possible after a crash, and either link works. Budgets
+   per address, network prefix, IP and in total, and a send budget over a rolling 24 hours and a
+   rolling 31 days, counted at send time, with a share reserved for confirmation mail. Two mail
+   kinds: `confirm` and `beta_update` (queued by hand by the maintainer through the outbox, never
+   sent from a personal mailbox, never automated). Every mail carries `List-Unsubscribe`,
+   `List-Unsubscribe-Post` and a manage link; plain text plus minimal HTML, with no remote image,
+   tracking pixel or click tracking. Only the chosen provider's adapter and a capture transport
+   exist, and the capture transport refuses to run on the production origin.
 10. **Withdrawal ledger and restore.** A mandatory hash-only ledger (`erased`, `unsubscribed`,
     `suppressed`; the address hash and its version only) outlives the entries it withdraws. Every
     Time Travel restore runs a procedure under maintenance mode (a Worker secret, never a D1 row,
@@ -6578,7 +6589,9 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
 
   Requirements: every period is configurable; a scheduled cleanup enforces it; sending or opening
   a mail never extends it; an unsubscribe stops further mail at once, whatever the cleanup
-  schedule (the ledger row, the cancelled outbox rows and the dispatcher's pre-send re-check);
+  schedule (the ledger row, the cancelled outbox rows and the dispatcher's pre-send re-check),
+  and after it only the confirmation mail of a later re-join, which a new submission requests,
+  can reach the address (decision 9);
   suppression and erasure records are minimised (hash only, no event, no proof); the restore
   safeguards of decision 10 keep deleted or unsubscribed entries from returning; expiry
   boundaries, cleanup idempotency and backup restoration are tested; the final privacy notice
@@ -6709,6 +6722,10 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
   (`givenOneClickPost_whenListUnsubscribeBody_thenUnsubscribedWithoutOriginHeader`),
   `givenManageLinkWithOldEpoch_whenUnsubscribing_thenInvalidLink`, and, added by this ADR for MW.4,
   `givenUnsubscribeDuringLease_whenDispatcherRechecks_thenMailCancelled`,
+  `givenPendingRejoin_whenConfirmMailDispatched_thenSentDespiteUnsubscribedLedgerRow`,
+  `givenCancelledRejoin_whenItsConfirmMailDispatched_thenCancelled`,
+  `givenUnsubscribedLedgerRow_whenBetaUpdateDispatched_thenCancelled`,
+  `givenRevokedPendingRejoin_whenConfirmMailDispatched_thenSentWithLinksAtNewEpoch`,
   `givenRejoinedAfterUnsubscribe_whenOldOneClickTokenPosted_thenInvalidLinkAndEntryStaysConfirmed`,
   `givenRejoinedAfterUnsubscribe_whenOldManageTokenErases_thenInvalidLinkAndEntryKept`,
   `givenRejoinConfirmed_whenOneClickTokenFromItsConfirmationMailPosted_thenUnsubscribed`,
@@ -6777,7 +6794,7 @@ ledger's retention; PRIV-9 a restore never undoes a withdrawal or resends mail.
 | Encrypted data in D1, no raw identifiers (5) | SEC-5, SEC-6, SEC-11 | MW.4, MW.5 |
 | Purpose-bound tokens and epoch revocation (6) | SEC-10 | MW.4 (including exception B's re-join, cancellation, ledger, no-change-on-submission and revocation tests) |
 | Double opt-in and consent records (7, MW-Q16) | PRIV-1 (mechanism), PRIV-4, PRIV-5 | MW.4; PRIV-1 text in MW.8 |
-| Mail outbox, budgets and templates (9) | PRIV-6, SEC-20 | MW.4 (outbox, budgets), MW.6 (provider, templates, bounce path) |
+| Mail outbox, pre-send re-check, budgets and templates (9) | PRIV-3, PRIV-6, SEC-20 | MW.4 (outbox, budgets), MW.6 (provider, templates, bounce path) |
 | Retention (MW-Q15) | PRIV-2, PRIV-8 | MW.4 (mechanism, configurable values, the decided defaults), MW.8 (legal review of the final policy, production `vars` equal to the decided values, the notice) |
 | Unsubscribe and erasure (7) | PRIV-3 | MW.4; one-click at Gmail in MW.6 |
 | Withdrawal ledger and restore (10) | PRIV-9 | MW.4 (tests, including the epoch re-application), MW.5 (drill on the preview) |
