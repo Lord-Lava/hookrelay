@@ -518,6 +518,30 @@ class BuildBrandTest(unittest.TestCase):
         # Then
         self.assertTrue(any('color.text.headline' in problem for problem in problems), problems)
 
+    def test_givenDocsVariableDerivedFromAnUnmappedOne_whenGated_thenFails(self):
+        # Given: Starlight's derived variables must lead to a mapped scale variable
+        tokens = copy.deepcopy(TOKENS)
+        tokens['docs']['derived']['light']['--sl-color-bg-nav'] = '--sl-color-gray-9'
+
+        # When
+        problems = build_brand.docs_problems(tokens)
+
+        # Then
+        self.assertTrue(any('--sl-color-gray-9' in problem for problem in problems), problems)
+
+    def test_givenDocsPairNamingAnUnknownVariable_whenGated_thenFails(self):
+        # Given
+        tokens = copy.deepcopy(TOKENS)
+        tokens['docs']['pairs'].append({'foreground': '--sl-color-white', 'background': '--sl-color-pink-low 12% over --sl-color-bg',
+                                        'minimum': 4.5, 'use': 'unknown tint'})
+
+        # When
+        problems = build_brand.docs_problems(tokens)
+
+        # Then
+        self.assertEqual(2, len(problems))
+        self.assertTrue(all('--sl-color-pink-low' in problem for problem in problems))
+
     def test_givenDocsTintedBackground_whenResolved_thenMixedOverItsBase(self):
         # Given: an aside's background, 12 % of its accent over the page (Starlight's color-mix)
         tokens = copy.deepcopy(TOKENS)

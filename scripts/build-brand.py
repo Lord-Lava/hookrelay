@@ -351,15 +351,18 @@ def dashboard_tokens_css(tokens):
     primitives = tokens['primitives']
     primitive_lines = [(path, f'{css_name(path, True)}: {literal_text(token)};') for path, token in primitives.items()
                        if path[0] == 'color' or path[:2] in (('font', 'sans'), ('font', 'mono'))]
-    alias_lines = [((name,), f'{CSS_PREFIX}{name}: var({css_name(tuple(role.split(".")), False)});')
+    alias_lines = [f'  {CSS_PREFIX}{name}: var({css_name(tuple(role.split(".")), False)});'
                    for name, role in tokens['aliases'].items()]
     note = ' * ' + '\n * '.join(wrap(GENERATED_NOTE, 97) + [''] + wrap(DASHBOARD_NOTE, 97))
     out = ['/* ' + note[3:].replace('\n * \n', '\n *\n'), ' */', ':root {', *css_block(primitive_lines, '  '), '}', '',
-           *theme_blocks(tokens), '', ':root {', *(f'  {text}' for _, text in alias_lines), '}']
+           *theme_blocks(tokens), '', ':root {', *alias_lines, '}']
     return '\n'.join(out) + '\n'
 
 
 DASHBOARD_FONTS = 'frontend/src/styles/fonts/'
+# The outputs built from the token files and typefaces alone: a rebrand must not change them.
+TOKEN_OUTPUTS = ['brand/generated/tokens.css', 'brand/generated/tokens.json', 'brand/generated/contrast.md',
+                 'frontend/src/styles/tokens.generated.css', 'docs-site/src/styles/brand-tokens.css']
 
 # Starlight's selectors for its dark (default) and light colour scales (@astrojs/starlight/style/props.css).
 DOCS_SELECTORS = {'dark': [':root,', '::backdrop {'], 'light': [":root[data-theme='light'],", "[data-theme='light'] ::backdrop {"]}
@@ -369,26 +372,34 @@ TINT = re.compile(r'^(--sl-[a-z0-9-]+) (\d+)% over (--sl-[a-z0-9-]+)$')
 def docs_colours(tokens, theme):
     """{Starlight variable: #rrggbb} of a theme: the mapped scale resolved through the registry, then
     Starlight's derived variables. Raises BrandError for a role the registry does not have."""
-    roles = {**tokens[theme]}
     colours = {}
     for name, role in tokens['docs']['themes'][theme].items():
-        value = brand_registry.resolve(tuple(role.split('.')), tokens['primitives'], roles)
+        value = brand_registry.resolve(tuple(role.split('.')), tokens['primitives'], tokens[theme])
         if not isinstance(value, str) or not brand_registry.HEX.match(value):
-            raise BrandError(f'docs {theme}: {name} -> {role} is not a colour')
+            raise BrandError(f'{name} -> {role} is not a colour')
         colours[name] = value
-    for _ in range(4):  # derived variables may name other derived ones (bg-sidebar is bg on light)
-        for name, source in tokens['docs']['derived'][theme].items():
-            if source in colours:
-                colours[name] = colours[source]
+    derived = tokens['docs']['derived'][theme]
+    for name in derived:
+        source, seen = derived[name], {name}
+        while source in derived and source not in colours:  # one derived from another (bg-sidebar is bg on light)
+            if source in seen:
+                raise BrandError(f'{name}: derived variables form a cycle')
+            seen.add(source)
+            source = derived[source]
+        if source not in colours:
+            raise BrandError(f'{name} derives from {source}, which is not mapped')
+        colours[name] = colours[source]
     return colours
 
 
 def docs_colour(spec, colours):
     """The colour of a pair member: a variable, or 'A N% over B' (Starlight's color-mix tint)."""
     tint = TINT.match(spec)
+    names = (tint[1], tint[3]) if tint else (spec,)
+    unknown = [name for name in names if name not in colours]
+    if unknown:
+        raise BrandError(f'unknown Starlight colour {unknown[0]}')
     if not tint:
-        if spec not in colours:
-            raise BrandError(f'unknown Starlight colour {spec}')
         return colours[spec]
     top, share, base = colours[tint[1]], int(tint[2]) / 100, colours[tint[3]]
     mixed = [round(int(top[index:index + 2], 16) * share + int(base[index:index + 2], 16) * (1 - share))
@@ -415,7 +426,7 @@ def docs_problems(tokens):
             try:
                 ratio = brand_registry.contrast(docs_colour(pair['foreground'], colours[theme]),
                                                 docs_colour(pair['background'], colours[theme]))
-            except (BrandError, KeyError) as error:
+            except BrandError as error:
                 problems.append(f'docs contrast {theme}: {pair["use"]}: {error}')
                 continue
             if ratio < pair['minimum']:
@@ -511,7 +522,7 @@ def contrast_record(tokens):
 # Build, check and rehearsal.
 
 def outputs(brand, frozen, tokens):
-    """{repository path: text} of every generated output."""
+    """{repository path: text, or bytes for a typeface copy} of every generated output."""
     problems = token_problems(tokens) + docs_problems(tokens) + brand_registry.font_problems()
     if problems:
         raise BrandError('token gates failed:\n  ' + '\n  '.join(problems))
@@ -599,10 +610,6 @@ def rehearse(brand, frozen, tokens):
             problems.append(f'rehearsal: {relative} changes with the brand; tokens must not carry it')
     return problems
 
-
-# The outputs built from the token files and typefaces alone: a rebrand must not change them.
-TOKEN_OUTPUTS = ['brand/generated/tokens.css', 'brand/generated/tokens.json', 'brand/generated/contrast.md',
-                 'frontend/src/styles/tokens.generated.css', 'docs-site/src/styles/brand-tokens.css']
 
 
 def main(argv=None):
