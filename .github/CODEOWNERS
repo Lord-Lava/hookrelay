@@ -26,3 +26,10 @@
 /docs-site/deploy/                                   @Lord-Lava
 /docs-site/src/headers.template                      @Lord-Lava
 /docs-site/src/launch.ts                             @Lord-Lava
+
+# The marketing site's deploy project, Worker configuration template, migrations and header policy (step MW.5)
+/marketing-site/deploy/                              @Lord-Lava
+/marketing-site/worker/wrangler.template.json        @Lord-Lava
+/marketing-site/worker/migrations/                   @Lord-Lava
+/marketing-site/worker/migrations-preview/           @Lord-Lava
+/marketing-site/public/_headers                      @Lord-Lava
