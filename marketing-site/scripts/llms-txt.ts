@@ -177,7 +177,8 @@ export function buildIndex(dist: string, options: Options): { index: LlmsIndex; 
         problems.push(`llms: the page URL ${meta.url} is not ${url}`);
         return [];
       }
-      return [{ title: meta.title, url, description: meta.description }];
+      // A description that only repeats the title tells a reader nothing the link text does not.
+      return [{ title: meta.title, url, description: meta.description === meta.title ? '' : meta.description }];
     }),
   })).filter((section) => section.entries.length > 0);
   return { index: { title: options.site.title, summary: homeMeta?.description ?? '', sections }, problems };

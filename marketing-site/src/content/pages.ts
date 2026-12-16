@@ -71,7 +71,7 @@ export const securityPage = {
 };
 
 export const earlyAccess = {
-  meta: programme('cta-waitlist'),
+  meta: programme('access-line'),
   access: programme('access-line'),
   noAccess: programme('no-access'),
   heading: programme('cta-waitlist'),

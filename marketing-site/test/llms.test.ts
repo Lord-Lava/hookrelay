@@ -63,7 +63,7 @@ const EXPECTED = `# Example
 
 ## Private beta
 
-- [Join the beta waitlist](https://www.example.test/early-access/): Join the beta waitlist
+- [Join the beta waitlist](https://www.example.test/early-access/)
 `;
 
 // ==================== GENERATION TESTS ====================
@@ -79,6 +79,17 @@ test('givenBuiltPagesOfTheManifest_whenGenerated_thenTheSpecFormatWithEachPagesO
   assert.deepEqual(problems, []);
   assert.equal(render(index), EXPECTED);
   assert.deepEqual(parseIndex(EXPECTED), { index, problems: [] });
+});
+
+test('givenPageWhoseDescriptionRepeatsItsTitle_whenGenerated_thenTheEntryHasNoNotes', () => {
+  // Given: the fixture's early-access page describes itself with its own title
+  const directory = dist();
+
+  // When
+  const entry = buildIndex(directory, options()).index.sections[1]!.entries[0]!;
+
+  // Then: the notes would tell a reader nothing the link text does not
+  assert.deepEqual(entry, { title: 'Join the beta waitlist', url: `${SITE.origin}/early-access/`, description: '' });
 });
 
 test('givenBuiltHead_whenRead_thenTheTitleLosesTheBrandSuffixAndEntitiesAreDecoded', () => {

@@ -17,10 +17,11 @@ export interface ClaimEntry {
 
 /**
  * Pages whose <title> or meta description may repeat a programme sentence outside ProgrammeText:
- * page file to the statement ids (a page named after a statement, such as the waitlist page).
+ * page file to the statement ids (a page named after a statement, such as the waitlist page, whose
+ * meta description is the MW-Q28 access line).
  */
 export const TITLE_ALLOWLIST: Readonly<Record<string, readonly string[]>> = {
-  '/early-access/index.html': ['cta-waitlist'],
+  '/early-access/index.html': ['cta-waitlist', 'access-line'],
   '/design-partners/index.html': ['partners-offer'],
 };
 
