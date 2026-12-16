@@ -6548,16 +6548,39 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
    exist, and the capture transport refuses to run on the production origin.
 10. **Withdrawal ledger and restore.** A mandatory hash-only ledger (`erased`, `unsubscribed`,
     `suppressed`; the address hash and its version only) outlives the entries it withdraws. Every
-    Time Travel restore runs a procedure under maintenance mode (a Worker secret, never a D1 row,
-    because the restore rewinds D1): export the ledger and the `(entry id, manage_epoch)` pairs
-    whose epoch is above 1, restore, re-apply the ledger (delete erased entries, unsubscribe and
-    suppress the others, cancel their mail), set each exported entry that still exists to the
-    larger of its restored and exported `manage_epoch`, cancel every outbox row created before the
-    restore point that is still pending or sending, then re-open. A restore therefore never undoes
-    an erasure, an unsubscribe or a suppression, never resends mail, and never revives a link that
-    a re-join, a cancelled re-join or a revocation retired (decision 6). Bumping every entry's
-    epoch instead would break the unsubscribe links of every mail already delivered. The epoch
-    export is handled as an export (decision 12, PRIV-7).
+    unsubscribe, one that ends a pending re-join included, writes its address's `unsubscribed` row
+    afresh, so the row is kept for the Time Travel window plus one day after the latest unsubscribe
+    (MW-Q15), and the export holds every unsubscribe made after any restore point that the window
+    still allows. Every Time Travel restore runs a procedure under maintenance mode (a Worker
+    secret, never a D1 row, because the restore rewinds D1):
+    1. export the ledger and, for every entry whose epoch is above 1 or that is a pending re-join,
+       its id, its `manage_epoch` and whether it is a pending re-join;
+    2. restore, and replace the restored ledger with the exported one, which also drops a row
+       that a re-join's confirmation deleted after the restore point;
+    3. raise each exported entry that still exists to the larger of its restored and exported
+       `manage_epoch` (its *raised epoch*);
+    4. re-apply the ledger: delete the entries of `erased` rows, suppress those of `suppressed`
+       rows and unsubscribe those of `unsubscribed` rows, a pending re-join included, cancelling
+       their mail;
+    5. end every pending re-join that the restore brought back and step 4 left, as an unsubscribe
+       ends one (decision 6), except one that the export lists as no longer a pending re-join:
+       with no `unsubscribed` row left for its address, its re-join was confirmed after the
+       restore point, so its `unsubscribed_at` is cleared and it becomes an ordinary PENDING entry
+       at its raised epoch, which its confirmation leaves unchanged;
+    6. cancel every outbox row created before the restore point that is still pending or sending,
+       then re-open.
+
+    Every entry that steps 4 and 5 leave UNSUBSCRIBED moves to one past its raised epoch when the
+    export lists it as a pending re-join (the epoch of the links in its latest mail), and otherwise
+    keeps its raised epoch; this replaces decision 6's increment, which would count from the
+    restored epoch. Outside step 5's exception, a re-join pending at the restore point is ended
+    rather than kept, because its restored confirmation token may be one that a cancellation after
+    the restore point superseded; such a re-join, like any re-join submitted after the restore
+    point, is lost, and the recipient submits again. A restore never undoes an erasure, an
+    unsubscribe or a suppression, never resends mail, and never revives a link that a re-join, a
+    cancelled re-join or a revocation retired, or a confirmation token that a cancellation
+    superseded (decision 6). Bumping every entry's epoch instead would break the unsubscribe links
+    of every mail already delivered. The epoch export is handled as an export (decision 12, PRIV-7).
 11. **Secrets and logs.** Versioned JSON key rings as Worker secrets, set by the maintainer, never in
     GitHub, distinct for the preview and production Workers; the Turnstile widget is restricted to
     the site's hostnames. One structured log line per request (`route`, `outcome`, `code`,
@@ -6580,7 +6603,7 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
   | UNSUBSCRIBED entry | 30 days |
   | Outbox parameters | wiped at the terminal state; metadata 30 days |
   | Idempotency records and rate counters | 24 hours, at most 48 |
-  | Ledger rows `erased` and `unsubscribed` | the D1 Time Travel window plus one day |
+  | Ledger rows `erased` and `unsubscribed` | the D1 Time Travel window plus one day after the latest withdrawal of the address |
   | Ledger rows `suppressed` | 12 months |
   | Funnel aggregates | 24 months |
   | Worker logs | at most 7 days; no personal data written by the Worker |
@@ -6700,22 +6723,27 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
   acts, so `GET` prefetches change nothing. The token is revoked when its key version retires or the
   entry's epoch moves past it (decision 6): at the confirmation of a pending re-join (a PENDING
   entry whose `unsubscribed_at` is set), at an unsubscribe that ends a pending re-join, and on the
-  maintainer's revocation at the recipient's request, never on a submission. A path leaked from mail
-  sent before an unsubscribe therefore cannot unsubscribe a recipient who has joined again, and the
-  re-join's confirmation mail, minted at the epoch its confirmation sets, keeps a working
-  unsubscribe for as long as the entry stays at that epoch. The route is rate-limited (30 per 60
-  seconds per IP). The Worker never logs a path or token; MW.5 verifies what Cloudflare's invocation
-  logs capture and configures observability to minimise it. An unsubscribe takes effect at once
-  (ledger row, queued mail cancelled, pre-send re-check).
+  maintainer's revocation at the recipient's request, never on a submission; a restore only raises
+  the epoch (decision 10). A path leaked from mail sent before an unsubscribe therefore cannot
+  unsubscribe a recipient who has joined again, and the re-join's confirmation mail, minted at the
+  epoch its confirmation sets, keeps a working unsubscribe for as long as the entry stays at that
+  epoch. The route is rate-limited (30 per 60 seconds per IP). The Worker never logs a path or
+  token; MW.5 verifies what Cloudflare's invocation logs capture and configures observability to
+  minimise it. An unsubscribe takes effect at once (ledger row, queued mail cancelled, pre-send
+  re-check).
 - **Residual risks.** The token has no time expiry. Anyone who sees a recipient's mail headers or a
   log that holds the path can unsubscribe that recipient; the recipient can join again through a
   fresh double opt-in, whose confirmation retires the leaked path while the confirmation mail's own
   links keep working. Until that confirmation a path leaked from mail sent before the re-join can
   cancel the re-join, once, because the cancellation retires that path's epoch. An observer who
   keeps reading new mail headers or logs can keep unsubscribing the recipient, and the maintainer's
-  revocation does not stop that. Logs outside the Worker's control (the provider's and Cloudflare's)
-  may keep the path for their own retention, disclosed in the privacy notice. Access to Cloudflare's
-  logs already implies access to the account, which grants more than an unsubscribe.
+  revocation does not stop that. After a Time Travel restore, a re-join that was pending at, or
+  submitted after, the restore point is lost, except that one confirmed after the restore point
+  waits for its confirmation again; the links of a lost re-join's mail may then answer
+  invalid-link while its address stays unsubscribed, and no retired link comes back (decision 10).
+  Logs outside the Worker's control (the provider's and Cloudflare's) may keep the path for their
+  own retention, disclosed in the privacy notice. Access to Cloudflare's logs already implies
+  access to the account, which grants more than an unsubscribe.
 - **Verification.** SEC-8 (`givenMissingOrigin_whenPostingJson_thenForbidden`; the exception on its
   route only), SEC-10 (`givenOneClickToken_whenErasing_thenInvalidLink`), SEC-5
   (`givenSentinelValues_whenFlowRuns_thenNoLogLineOrColumnContainsThem`), PRIV-3
@@ -6737,7 +6765,8 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
   `givenMaintainerRevocation_whenOldOneClickTokenPosted_thenInvalidLink`,
   `givenPendingRejoinRevoked_whenEitherEarlierEpochTokenPosted_thenInvalidLink` (parameterised over
   both epochs; the confirmation token still confirms) and
-  `givenRestoreBeforeRejoinConfirmation_whenRestoreCompletes_thenOldEpochLinksStayInvalid`
+  `givenRestoreBeforeRejoinConfirmation_whenRestoreCompletes_thenOldEpochLinksStayInvalid` and
+  `givenRejoinConfirmedAfterRestorePoint_whenRestoreCompletes_thenOrdinaryPendingAtExportedEpoch`
   (decision 10); in MW.6,
   `givenSentConfirmation_whenHeadersInspected_thenListUnsubscribeAndPostPresent`, DKIM coverage of
   both unsubscribe headers in a captured received header, and a working one-click unsubscribe at
@@ -6758,7 +6787,7 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
 | 5 | Token leakage through request logs, mail headers or forwarded mail | Exception B; the epoch rules of decision 6 (a confirmed or cancelled re-join and the maintainer's revocation retire older links, and a re-join's confirmation mail is minted at the epoch its confirmation sets) | Exception B; a forwarded mail's manage link lets its holder unsubscribe or erase that entry (decision 6) | SEC-5, SEC-8, SEC-10, SEC-16 |
 | 6 | Personal data on the public preview | Test-domain addresses only, daily purge, capture transport only, no real mail binding, own D1 and key rings | None known while the checks pass | SEC-18 |
 | 7 | Same-site exposure after the rebrand | Separate registrable domains for the marketing site and the product (MW-Q21); no marketing record under the product's domain | A future decision to share a domain needs a new same-site analysis (ADR-039) | SEC-15, SEC-19 |
-| 8 | A restore undoing withdrawals or resending mail | The withdrawal ledger and the maintenance-mode restore procedure (decision 10), rehearsed on the preview by someone other than its author | Mail already in flight at an erasure can still be delivered once (disclosed) | PRIV-9 |
+| 8 | A restore undoing withdrawals, resending mail or reviving retired links | The withdrawal ledger, the maintenance-mode restore procedure and its max-epoch re-application (decision 10), rehearsed on the preview by someone other than its author | Mail already in flight at an erasure can still be delivered once (disclosed); a re-join pending at the restore point or submitted after it is lost and submitted again | PRIV-9, SEC-10 |
 
 *Acceptance criteria.* The identifiers are those of the marketing programme's security, privacy,
 accessibility and performance requirements; the security and privacy ones this ADR relies on are:
@@ -6797,7 +6826,7 @@ ledger's retention; PRIV-9 a restore never undoes a withdrawal or resends mail.
 | Mail outbox, pre-send re-check, budgets and templates (9) | PRIV-3, PRIV-6, SEC-20 | MW.4 (outbox, budgets), MW.6 (provider, templates, bounce path) |
 | Retention (MW-Q15) | PRIV-2, PRIV-8 | MW.4 (mechanism, configurable values, the decided defaults), MW.8 (legal review of the final policy, production `vars` equal to the decided values, the notice) |
 | Unsubscribe and erasure (7) | PRIV-3 | MW.4; one-click at Gmail in MW.6 |
-| Withdrawal ledger and restore (10) | PRIV-9 | MW.4 (tests, including the epoch re-application), MW.5 (drill on the preview) |
+| Withdrawal ledger and restore (10) | PRIV-9, SEC-10 | MW.4 (tests, including the epoch re-application and the restored re-joins), MW.5 (drill on the preview) |
 | Secrets and logs (11) | SEC-5, SEC-11 | MW.4, MW.5 |
 | Export and tools (12) | PRIV-7 | MW.4 |
 | D1 location (MW-Q19) and mail provider (MW-Q22) | PRIV-8, SEC-20 | MW.6, MW.8 |
@@ -6813,6 +6842,9 @@ covered by `givenRestoreBeforeUnsubscribe_whenLedgerReapplied_thenEntryUnsubscri
 `givenRestoreBeforeErasure_whenLedgerReapplied_thenEntryGone`,
 `givenRestoredOutboxRows_whenRestoreCompletes_thenCancelled`,
 `givenRestoreBeforeRejoinConfirmation_whenRestoreCompletes_thenOldEpochLinksStayInvalid`,
+`givenRejoinConfirmedAfterRestorePoint_whenRestoreCompletes_thenOrdinaryPendingAtExportedEpoch`,
+`givenPendingRejoinAtRestorePoint_whenRestoreCompletes_thenRejoinEndedAndLatestMailLinksAnswer`,
+`givenLedgerRowDeletedAfterRestorePoint_whenRestoreCompletes_thenRestoredLedgerEqualsExport`,
 `givenRestoreBeforeRevocation_whenRestoreCompletes_thenRevokedLinksStayInvalid` and
 `givenRejoinConfirmedBeforeRestorePoint_whenLedgerReapplied_thenEntryStaysConfirmed`.
 
