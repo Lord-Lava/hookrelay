@@ -6518,9 +6518,10 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
    for new, pending, confirmed and unsubscribed addresses. An optional, unticked design-partner
    checkbox and three enumerated follow-up answers are accepted only after confirmation. A
    confirmation needs a PENDING entry and its live token, and every unsubscribe of a PENDING entry
-   supersedes that token, in normal operation and in the restore procedure (decision 10). A re-join
-   submission deletes the entry's earlier answers, design-partner choice and consent events, so a
-   re-joined entry holds only what a new submission would.
+   supersedes that token, in normal operation and in the restore procedure (decision 10). The
+   submission that turns an UNSUBSCRIBED entry into a pending re-join deletes the entry's earlier
+   answers, design-partner choice and consent events, so a re-joined entry holds only what a new
+   submission would.
 8. **Submission.** `POST` only on an exact route table; JSON only; a reader that aborts past 4 KiB
    whatever `Content-Length` says; unknown fields, duplicate keys and depth over 3 rejected; a
    honeypot; `Origin` equal to the site origin and `Sec-Fetch-Site: same-origin` when present; the
@@ -6562,15 +6563,18 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
     withdraws. An `erased` or `unsubscribed` row applies only to an entry created before the row was
     written, so a new sign-up after an erasure or after an unsubscribed entry's purge is an ordinary
     new entry; a `suppressed` row applies to every entry of its address. Every unsubscribe in normal
-    operation, a repeated one and one that ends a pending re-join included, writes its address's
-    `unsubscribed` row afresh, so the row is kept for the D1 Time Travel window plus one day after
-    the latest unsubscribe (MW-Q15), and the export holds every unsubscribe made after any restore
-    point that the window still allows. A configuration check refuses a ledger period shorter than
-    the window plus one day; when the window grows (Workers Free to Paid), the expiry of every
-    existing row is extended to the new window first; and the restore tool refuses a restore point
-    earlier than the latest change of the address-hash version. Every Time Travel restore runs a
-    procedure under maintenance mode (a Worker secret, never a D1 row, because the restore rewinds
-    D1):
+    operation that starts an UNSUBSCRIBED period, one that ends a pending re-join included, writes
+    its address's `unsubscribed` row afresh with its own time; a repeated unsubscribe of an
+    UNSUBSCRIBED entry only extends the row's expiry and changes neither the row's time nor the
+    entry's `purge_after`, so a leaked path cannot prolong the entry's retention. The row is thus
+    kept for the D1 Time Travel window plus one day after the latest unsubscribe (MW-Q15), its time
+    is the start of the current UNSUBSCRIBED period, and the export holds every unsubscribe made
+    after any restore point that the window still allows. A configuration check refuses a ledger
+    period shorter than the window plus one day; when the window grows (Workers Free to Paid), the
+    expiry of every existing row is extended to the new window first; and the restore tool refuses a
+    restore point earlier than the latest change of the address-hash version. Every Time Travel
+    restore runs a procedure under maintenance mode (a Worker secret, never a D1 row, because the
+    restore rewinds D1):
     1. export the ledger and, for every entry whose epoch is above 1 or that is a pending re-join,
        its id, its `manage_epoch` and whether it is a pending re-join;
     2. restore, and replace the restored ledger with the exported one;
@@ -6588,16 +6592,17 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
     Every entry that is UNSUBSCRIBED after step 4 moves to one past its raised epoch when the export
     lists it as a pending re-join (the epoch of the links in its latest mail), and otherwise keeps
     its raised epoch; this replaces decision 6's increment, which would count from the restored
-    epoch. Step 4 keeps the exported rows as they are and writes a row, at the restore's time, only
-    for a re-join that it ends without one. No step extends retention: an entry that step 4
-    unsubscribes keeps its restored `purge_after` when that is earlier than the UNSUBSCRIBED period
-    counted from the exported row it re-applies, or from the restore for a re-join ended without
-    such a row. Step 4 ends every restored pending re-join, even one whose re-join was confirmed
-    after the restore point, because the export cannot tell that confirmation from one of a later
-    re-join, and the restored confirmation token may be one that a cancellation after the restore
-    point superseded. A restore therefore loses every submission, confirmation and follow-up answer
-    made after the restore point, and every re-join pending at it, and the people affected confirm
-    or join again. It never undoes an erasure, an unsubscribe or a suppression, never resends mail,
+    epoch. Step 4 keeps the exported rows as they are and writes a row, at the restore's time taken
+    from D1 in the same statement, only for a re-join that it ends without one. No step extends
+    retention: an entry that step 4 unsubscribes keeps its restored `purge_after` when that is
+    earlier than the UNSUBSCRIBED period counted from the exported row it re-applies, or from the
+    restore for a re-join ended without such a row. Step 4 ends every restored pending re-join, even
+    one whose re-join was confirmed after the restore point, because the export cannot tell that
+    confirmation from one of a later re-join, and the restored confirmation token may be one that a
+    cancellation after the restore point superseded. A restore therefore loses every submission,
+    confirmation and follow-up answer made after the restore point, and every re-join pending at it,
+    except where the restored state already matches their result, and the people affected confirm or
+    join again. It never undoes an erasure, an unsubscribe or a suppression, never resends mail,
     never revives a link that a re-join, a cancelled re-join or a revocation retired, or a
     confirmation token that a cancellation superseded (decision 6), and never keeps an entry past
     its retention. Bumping every entry's epoch instead would break the unsubscribe links of every
@@ -6759,11 +6764,12 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
   cancel the re-join, once, because the cancellation retires that path's epoch. An observer who
   keeps reading new mail headers or logs can keep unsubscribing the recipient, and the maintainer's
   revocation does not stop that. After a Time Travel restore, every re-join that was pending at, or
-  submitted after, the restore point is lost and the recipient joins again; the links of a lost
-  re-join's earlier mail may then answer invalid-link while its address stays unsubscribed, and no
-  retired link comes back (decision 10). Logs outside the Worker's control (the provider's and
-  Cloudflare's) may keep the path for their own retention, disclosed in the privacy notice. Access
-  to Cloudflare's logs already implies access to the account, which grants more than an unsubscribe.
+  submitted after, the restore point is lost, unless the restored state already matches its result,
+  and the recipient joins again; the links of a lost re-join's earlier mail may then answer
+  invalid-link while its address stays unsubscribed, and no retired link comes back (decision 10).
+  Logs outside the Worker's control (the provider's and Cloudflare's) may keep the path for their
+  own retention, disclosed in the privacy notice. Access to Cloudflare's logs already implies access
+  to the account, which grants more than an unsubscribe.
 - **Verification.** SEC-8 (`givenMissingOrigin_whenPostingJson_thenForbidden`; the exception on its
   route only), SEC-10 (`givenOneClickToken_whenErasing_thenInvalidLink`), SEC-5
   (`givenSentinelValues_whenFlowRuns_thenNoLogLineOrColumnContainsThem`), PRIV-3
@@ -6807,7 +6813,7 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
 | 5 | Token leakage through request logs, mail headers or forwarded mail | Exception B; the epoch rules of decision 6 (a confirmed or cancelled re-join and the maintainer's revocation retire older links, and a re-join's confirmation mail is minted at the epoch its confirmation sets) | Exception B; a forwarded mail's manage link lets its holder unsubscribe or erase that entry (decision 6) | SEC-5, SEC-8, SEC-10, SEC-16 |
 | 6 | Personal data on the public preview | Test-domain addresses only, daily purge, capture transport only, no real mail binding, own D1 and key rings | None known while the checks pass | SEC-18 |
 | 7 | Same-site exposure after the rebrand | Separate registrable domains for the marketing site and the product (MW-Q21); no marketing record under the product's domain | A future decision to share a domain needs a new same-site analysis (ADR-039) | SEC-15, SEC-19 |
-| 8 | A restore undoing withdrawals, resending mail or reviving retired links | The withdrawal ledger, the maintenance-mode restore procedure with its max-epoch re-application and its retention cleanup before re-opening (decision 10), rehearsed on the preview by someone other than its author | Mail already in flight at an erasure can still be delivered once (disclosed); every submission, confirmation and follow-up answer after the restore point, and every re-join pending at it, is lost, and the people affected confirm or join again (decision 10) | PRIV-9, SEC-10 |
+| 8 | A restore undoing withdrawals, resending mail or reviving retired links | The withdrawal ledger, the maintenance-mode restore procedure with its max-epoch re-application and its retention cleanup before re-opening (decision 10), rehearsed on the preview by someone other than its author | Mail already in flight at an erasure can still be delivered once (disclosed); every submission, confirmation and follow-up answer after the restore point, and every re-join pending at it, is lost unless the restored state already matches its result, and the people affected confirm or join again (decision 10) | PRIV-9, SEC-10 |
 
 *Acceptance criteria.* The identifiers are those of the marketing programme's security, privacy,
 accessibility and performance requirements; the security and privacy ones this ADR relies on are:
@@ -6876,7 +6882,8 @@ covered by `givenRestoreBeforeUnsubscribe_whenLedgerReapplied_thenEntryUnsubscri
 `givenRestorePointBeforeHashVersionChange_whenRestoreRequested_thenRefused`. Decisions 7, 9 and 10
 also add `givenErasedAddressResubmitted_whenConfirmMailDispatched_thenSent`,
 `givenUnsubscribedEntryPurgedWhileLedgerRowHeld_whenResubmitted_thenConfirmMailSent`,
-`givenRepeatedUnsubscribe_whenProcessed_thenLedgerRowRewritten`,
+`givenRepeatedUnsubscribe_whenProcessed_thenOnlyLedgerRowExpiryExtended`,
+`givenRepeatedUnsubscribe_whenRestoreReappliesRow_thenPurgeAfterCountedFromFirstUnsubscribe`,
 `givenLedgerPeriodShorterThanTimeTravelWindow_whenConfigChecked_thenRejected`,
 `givenUnsubscribedPendingEntry_whenEarlierConfirmationTokenPosted_thenExpiredLink`,
 `givenRejoinSubmitted_whenProcessed_thenEarlierAnswersAndConsentEventsDeleted` and
