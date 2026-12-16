@@ -6592,21 +6592,24 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
     Every entry that is UNSUBSCRIBED after step 4 moves to one past its raised epoch when the export
     lists it as a pending re-join (the epoch of the links in its latest mail), and otherwise keeps
     its raised epoch; this replaces decision 6's increment, which would count from the restored
-    epoch. Step 4 keeps the exported rows as they are and writes a row, at the restore's time taken
-    from D1 in the same statement, only for a re-join that it ends without one. No step extends
-    retention: an entry that step 4 unsubscribes keeps its restored `purge_after` when that is
-    earlier than the UNSUBSCRIBED period counted from the exported row it re-applies, or from the
-    restore for a re-join ended without such a row. Step 4 ends every restored pending re-join, even
-    one whose re-join was confirmed after the restore point, because the export cannot tell that
-    confirmation from one of a later re-join, and the restored confirmation token may be one that a
-    cancellation after the restore point superseded. A restore therefore loses every submission,
-    confirmation and follow-up answer made after the restore point, and every re-join pending at it,
-    except where the restored state already matches their result, and the people affected confirm or
-    join again. It never undoes an erasure, an unsubscribe or a suppression, never resends mail,
-    never revives a link that a re-join, a cancelled re-join or a revocation retired, or a
-    confirmation token that a cancellation superseded (decision 6), and never keeps an entry past
-    its retention. Bumping every entry's epoch instead would break the unsubscribe links of every
-    mail already delivered. The epoch export is handled as an export (decision 12, PRIV-7).
+    epoch. Step 4 keeps the exported rows as they are and writes a row only where an entry it leaves
+    UNSUBSCRIBED has none: for a re-join it ends, at the restore's time taken from D1 in the same
+    statement, and for any other such entry, at its `unsubscribed_at`, each expiring as any
+    `unsubscribed` row does from its time, so a later restore cannot bring it back subscribed and
+    the row's time stays the start of its UNSUBSCRIBED period. No step extends retention: an entry
+    that step 4 unsubscribes keeps its restored `purge_after` when that is earlier than the
+    UNSUBSCRIBED period counted from the exported row it re-applies, or from the restore for a
+    re-join ended without such a row. Step 4 ends every restored pending re-join, even one whose
+    re-join was confirmed after the restore point, because the export cannot tell that confirmation
+    from one of a later re-join, and the restored confirmation token may be one that a cancellation
+    after the restore point superseded. A restore therefore loses every submission, confirmation and
+    follow-up answer made after the restore point, and every re-join pending at it, except where the
+    restored state already matches their result, and the people affected confirm or join again. It
+    never undoes an erasure, an unsubscribe or a suppression, never resends mail, never revives a
+    link that a re-join, a cancelled re-join or a revocation retired, or a confirmation token that a
+    cancellation superseded (decision 6), and never keeps an entry past its retention. Bumping every
+    entry's epoch instead would break the unsubscribe links of every mail already delivered. The
+    epoch export is handled as an export (decision 12, PRIV-7).
 11. **Secrets and logs.** Versioned JSON key rings as Worker secrets, set by the maintainer, never in
     GitHub, distinct for the preview and production Workers; the Turnstile widget is restricted to
     the site's hostnames. One structured log line per request (`route`, `outcome`, `code`,
@@ -6884,6 +6887,7 @@ also add `givenErasedAddressResubmitted_whenConfirmMailDispatched_thenSent`,
 `givenUnsubscribedEntryPurgedWhileLedgerRowHeld_whenResubmitted_thenConfirmMailSent`,
 `givenRepeatedUnsubscribe_whenProcessed_thenOnlyLedgerRowExpiryExtended`,
 `givenRepeatedUnsubscribe_whenRestoreReappliesRow_thenPurgeAfterCountedFromFirstUnsubscribe`,
+`givenRestoreLeavesUnsubscribedEntryWithoutRow_whenStepFourRuns_thenRowWrittenAtUnsubscribedAt`,
 `givenLedgerPeriodShorterThanTimeTravelWindow_whenConfigChecked_thenRejected`,
 `givenUnsubscribedPendingEntry_whenEarlierConfirmationTokenPosted_thenExpiredLink`,
 `givenRejoinSubmitted_whenProcessed_thenEarlierAnswersAndConsentEventsDeleted` and
