@@ -135,6 +135,10 @@ export async function applyAfterRestore(db: D1Database, config: Config, exported
   const { retention } = config;
   // A scratch copy of the export in a temporary table keeps every step one set-based statement.
   const scratch = [
+    // The restore lock (migration 0002), before any change: until the last step below deletes it, the
+    // Worker stays closed whatever MAINTENANCE_MODE says, so a reconciliation that fails half way never
+    // re-opens a half-reconciled database. Running apply again (it is safe to repeat) clears it.
+    q(db, 'INSERT INTO restore_lock (id, started_at) VALUES (1, :now) ON CONFLICT (id) DO NOTHING', { now: restoreTime }),
     q(db, 'DROP TABLE IF EXISTS restore_ledger'),
     q(db, 'DROP TABLE IF EXISTS restore_epoch'),
     q(db, `CREATE TABLE restore_ledger (email_hash BLOB NOT NULL, email_hash_version INTEGER NOT NULL, kind TEXT NOT NULL,
@@ -227,6 +231,8 @@ export async function applyAfterRestore(db: D1Database, config: Config, exported
   const results = await db.batch(steps.map((statement) => q(db, statement, p)));
   // 5. The retention cleanup, before the maintainer re-opens.
   const cleanup = await retentionCleanup(db, config, restoreTime);
+  // Every step succeeded: the lock goes. The maintainer re-opens by clearing MAINTENANCE_MODE.
+  await q(db, 'DELETE FROM restore_lock WHERE id = 1').run();
   const unsubscribedTotal = results[10]!.meta.changes;
   return {
     ledgerRows: results[1]!.meta.changes,

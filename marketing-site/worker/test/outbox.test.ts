@@ -566,7 +566,9 @@ describe('cron, logs and the capture transport', () => {
       const h = new Harness({ env });
       const response = await h.fetch(h.request('/api/v1/health', { method: 'GET' }));
       assert.equal(response.status, 503, env.ENVIRONMENT);
-      assert.match(h.logs.at(-1)!, /"code":"config:(?:capture_transport_on_production|production_origin_outside_production)"/);
+      // On production the preview-only capture ring and dev- key versions are refused first (MW.5
+      // requirement 3); checkVars below proves the capture refusal on its own.
+      assert.match(h.logs.at(-1)!, /"code":"config:(?:capture_transport_on_production|production_origin_outside_production|email_hash_key_id_not_production|capture_keys_on_production)"/);
       await h.worker.scheduled({ cron: '* * * * *', scheduledTime: 0 }, h.env, h.ctx());
       assert.match(h.logs.at(-1)!, /"outcome":"unavailable"/);
     }

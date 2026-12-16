@@ -17,14 +17,36 @@ export interface ChallengeVerifier {
 }
 
 export const SITEVERIFY = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
+
+/**
+ * Cloudflare's documented dummy sitekeys and secret keys (developers.cloudflare.com/turnstile/
+ * troubleshooting/testing/, read 2026-12-16). They work on any hostname and answer for the dummy
+ * token only, so they may run on the preview but never on production (MW.5 requirement 3): the
+ * production configuration check, the wrangler template check and the post-deploy check refuse them.
+ */
+export const TURNSTILE_TEST_SITEKEYS: ReadonlySet<string> = new Set([
+  '1x00000000000000000000AA', '2x00000000000000000000AB', '1x00000000000000000000BB', '2x00000000000000000000BB', '3x00000000000000000000FF',
+]);
+export const TURNSTILE_TEST_SECRETS: ReadonlySet<string> = new Set([
+  '1x0000000000000000000000000000000AA', '2x0000000000000000000000000000000AA', '3x0000000000000000000000000000000AA',
+]);
+/** The hostname siteverify names for every success under a test secret key (Cloudflare's testing page). */
+export const TURNSTILE_TEST_HOSTNAME = 'example.com';
+
+/** Whether `value` (surrounding whitespace ignored) is one of Cloudflare's Turnstile test credentials. */
+export function isTurnstileTestCredential(value: string): boolean {
+  const trimmed = value.trim();
+  return TURNSTILE_TEST_SITEKEYS.has(trimmed) || TURNSTILE_TEST_SECRETS.has(trimmed);
+}
 const TIMEOUT_MS = 5000;
 
 /**
  * Turnstile siteverify (form-encoded POST to a fixed URL, so no request-controlled destination).
  * A token is single use and valid for 300 seconds; the idempotency key lets a retry of the same
  * request re-verify its token while a solved token cannot carry another body. The answer's hostname
- * must be the site's; only outside production (the preview with Cloudflare's test keys, whose answers
- * may name no hostname, VERIFY in MW.5) may it be absent.
+ * must be the site's. Only outside production (the preview, which runs Cloudflare's test keys until a
+ * preview widget exists) may it be absent, or the test keys' fixed `example.com` (verified in MW.5:
+ * a test secret answers every success with that hostname, so the site's own could never match).
  */
 export function turnstileVerifier(secret: string, expectedHost: string, fetcher: typeof fetch = fetch, requireHostname = true): ChallengeVerifier {
   return {
@@ -44,7 +66,7 @@ export function turnstileVerifier(secret: string, expectedHost: string, fetcher:
         return 'unavailable';
       }
       if (answer.success !== true) return 'failed';
-      if (answer.hostname === undefined && !requireHostname) return 'ok';
+      if (!requireHostname && (answer.hostname === undefined || answer.hostname === TURNSTILE_TEST_HOSTNAME)) return 'ok';
       if (answer.hostname !== expectedHost) return 'failed';
       return 'ok';
     },

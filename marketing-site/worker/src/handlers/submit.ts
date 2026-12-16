@@ -8,7 +8,7 @@
 // the global send budget of the complete hours before the current one (`mailDelayed`, src/time.ts),
 // which is the same for every address and which no submission of the current hour can change.
 import type { RequestContext } from '../app.ts';
-import { DAY, HOUR, TEST_DOMAINS } from '../config.ts';
+import { DAY, HOUR, PREVIEW_DOMAIN, TEST_DOMAINS } from '../config.ts';
 import { encrypt, equalBytes, utf8 } from '../crypto.ts';
 import { decodeUtf8, fields, HttpError, json, parseStrictJson, problem } from '../http.ts';
 import { CURRENT_TEMPLATES, FORMS, NOTICES } from '../legal.generated.ts';
@@ -19,6 +19,11 @@ import {
 } from '../subjects.ts';
 import { newRandomToken } from '../tokens.ts';
 import { IDEMPOTENCY_KEY, isTestDomain, normaliseEmail } from '../validate.ts';
+
+/** The preview's rule: the normalised address's domain is exactly example.com. */
+function isPreviewDomain(address: string): boolean {
+  return address.slice(address.lastIndexOf('@') + 1) === PREVIEW_DOMAIN;
+}
 import { dispatchSoon } from '../outbox.ts';
 
 const SPEC = {
@@ -138,7 +143,10 @@ export async function submit(rc: RequestContext, body: Uint8Array): Promise<Resp
   const normalised = normaliseEmail(email);
   if (!normalised.ok) throw new HttpError(400, 'invalid-email');
   // MW-D23: the local and preview Workers accept reserved test domains only (no real personal data).
-  if (config.environment !== 'production' && !isTestDomain(normalised.address, TEST_DOMAINS)) throw new HttpError(400, 'invalid-email');
+  // Outside production no real address may enter the database (MW-D23): the public preview takes
+  // example.com addresses only (decision row 370), a local Worker the reserved test TLDs.
+  const allowed = config.environment === 'preview' ? isPreviewDomain(normalised.address) : isTestDomain(normalised.address, TEST_DOMAINS);
+  if (config.environment !== 'production' && !allowed) throw new HttpError(400, 'invalid-email');
   const designPartner = input.designPartnerContact === true;
 
   const print = await fingerprint(config, JSON.stringify([normalised.address, noticeVersion, formVersion, designPartner]));

@@ -21,7 +21,7 @@ import { followUp } from './handlers/follow-up.ts';
 import { erasure, oneClick, unsubscribe } from './handlers/manage.ts';
 import { health } from './handlers/health.ts';
 import { runScheduled } from './scheduled.ts';
-import { schemaCurrent } from './schema-gate.ts';
+import { schemaOpen } from './schema-gate.ts';
 
 export { MIN_SCHEMA_VERSION } from './schema-gate.ts';
 
@@ -142,7 +142,9 @@ export function createWorker(deps: Deps) {
       if (!allowed) throw new HttpError(429, 'rate-limited', { 'Retry-After': '60' });
     }
     const body = await readCapped(request);
-    if (!(await schemaCurrent(env.DB))) throw new HttpError(503, 'temporarily-unavailable', { 'Retry-After': '300' });
+    // The schema gate and the restore lock (MW-D25, migration 0002): a schema this code cannot run
+    // against, or a restore reconciliation in progress, refuses as maintenance mode does.
+    if (!(await schemaOpen(env.DB))) throw new HttpError(503, 'temporarily-unavailable', { 'Retry-After': '300' });
     return { response: await route.handler(rc, body), route: route.name };
   }
 

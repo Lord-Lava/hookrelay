@@ -49,8 +49,11 @@ CREATE TABLE rate_counter ( scope TEXT NOT NULL CHECK (scope IN ('email_send_day
 -- index rate_counter_expiry
 CREATE INDEX rate_counter_expiry ON rate_counter (expires_at);
 
+-- table restore_lock
+CREATE TABLE restore_lock ( id INTEGER PRIMARY KEY CHECK (id = 1), started_at INTEGER NOT NULL ) STRICT;
+
 -- table schema_version
-CREATE TABLE schema_version ( id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL CHECK (version > 0) ) STRICT;
+CREATE TABLE schema_version ( id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL CHECK (version > 0) , min_code_level INTEGER NOT NULL DEFAULT 1 CHECK (min_code_level > 0)) STRICT;
 
 -- table waitlist_entry
 CREATE TABLE waitlist_entry ( id TEXT PRIMARY KEY CHECK (length(id) = 36), email_hash BLOB NOT NULL UNIQUE CHECK (length(email_hash) = 32), email_hash_version INTEGER NOT NULL CHECK (email_hash_version > 0), email_ciphertext BLOB NOT NULL CHECK (length(email_ciphertext) BETWEEN 29 AND 282), email_key_version INTEGER NOT NULL CHECK (email_key_version > 0), status TEXT NOT NULL CHECK (status IN ('pending', 'confirmed', 'unsubscribed')), locale TEXT NOT NULL DEFAULT 'en' CHECK (locale IN ('en')), design_partner_contact INTEGER NOT NULL DEFAULT 0 CHECK (design_partner_contact IN (0, 1)), suppressed INTEGER NOT NULL DEFAULT 0 CHECK (suppressed IN (0, 1)), manage_epoch INTEGER NOT NULL DEFAULT 1 CHECK (manage_epoch > 0), created_at INTEGER NOT NULL CHECK (created_at > 0), updated_at INTEGER NOT NULL CHECK (updated_at >= created_at), confirmed_at INTEGER, unsubscribed_at INTEGER, last_confirmation_sent_at INTEGER, last_request BLOB CHECK (last_request IS NULL OR length(last_request) = 16), purge_after INTEGER NOT NULL, CHECK (status <> 'confirmed' OR confirmed_at IS NOT NULL), CHECK (status <> 'unsubscribed' OR unsubscribed_at IS NOT NULL), CHECK (status <> 'pending' OR unsubscribed_at IS NULL OR unsubscribed_at < updated_at) ) STRICT;

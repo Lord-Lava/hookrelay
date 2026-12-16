@@ -6,6 +6,7 @@
 // window plus one day (ADR-042 decision 10), or a retention period over its ceiling (MW-Q15).
 // Values are never logged; an invalid configuration is reported by a code only.
 import { siteOrigin as PRODUCTION_ORIGIN } from '../../src/config/site.ts';
+import { isTurnstileTestCredential } from './challenge.ts';
 import { aesKey, fromBase64Url, hmacKey } from './crypto.ts';
 import type { D1Database, Fetcher, RateLimit } from './platform.ts';
 import { CURRENT_NOTICE, CURRENT_TEMPLATES, NOTICES, TEMPLATES } from './legal.generated.ts';
@@ -160,6 +161,52 @@ export function placeholderLegalInUse(): boolean {
     || Object.values(CURRENT_TEMPLATES).some((version) => TEMPLATES[version]?.placeholder !== false);
 }
 
+/** Names of mail-provider credentials and settings, refused outside production. */
+const MAIL_PROVIDER_NAME = /^(?:(?:RESEND|SES|AWS|SENDGRID|POSTMARK|MAILGUN|MAIL_PROVIDER)_|PROVIDER_EVENTS_KEY$)/;
+/**
+ * The Worker's own bindings (Env above). They are skipped by the mail-binding check below: workerd's
+ * Fetcher (ASSETS) is an RPC stub on which any property, `send` included, reads as a function.
+ */
+const OWN_BINDINGS: ReadonlySet<string> = new Set(['DB', 'ASSETS', 'RL_SUBMIT', 'RL_CONFIRM', 'RL_FOLLOW_UP', 'RL_MANAGE', 'RL_ONE_CLICK']);
+
+const KEY_RINGS = ['EMAIL_HASH_KEYS', 'EMAIL_ENC_KEYS', 'MANAGE_LINK_KEYS', 'CAPTURE_KEYS'] as const;
+const KEY_IDS = ['EMAIL_HASH_KEY_ID', 'EMAIL_ENC_KEY_ID', 'MANAGE_LINK_KEY_ID', 'CAPTURE_KEY_ID'] as const;
+
+/**
+ * What production refuses beyond the key-prefix check of parseRing (MW.5 requirement 3): Cloudflare's
+ * Turnstile test secret or sitekey, the preview-only capture ring CAPTURE_KEYS (plan 11.10: its absence on
+ * production is asserted), and any key-version id or ring version that is not `prod-`. The
+ * Worker runs it before anything else on production, and the wrangler template check runs it on a
+ * production configuration's vars; the codes name the setting, never its value.
+ */
+export function productionCredentialProblems(env: Readonly<Record<string, unknown>>): string[] {
+  const problems: string[] = [];
+  const secret = env.TURNSTILE_SECRET;
+  if (typeof secret === 'string' && isTurnstileTestCredential(secret)) problems.push('turnstile_test_secret_on_production');
+  const sitekey = env.TURNSTILE_SITEKEY;
+  if (typeof sitekey === 'string' && isTurnstileTestCredential(sitekey)) problems.push('turnstile_test_sitekey_on_production');
+  if (env.CAPTURE_KEYS !== undefined) problems.push('capture_keys_on_production');
+  if (env.CAPTURE_KEY_ID !== undefined) problems.push('capture_key_id_on_production');
+  for (const name of KEY_IDS) {
+    const id = env[name];
+    if (typeof id === 'string' && !/^prod-[1-9][0-9]{0,5}$/.test(id)) problems.push(`${name.toLowerCase()}_not_production`);
+  }
+  for (const name of KEY_RINGS) {
+    const raw = env[name];
+    if (typeof raw !== 'string') continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      continue; // parseRing refuses it with its own code
+    }
+    if (typeof parsed === 'object' && parsed !== null && Object.keys(parsed).some((id) => !id.startsWith('prod-'))) {
+      problems.push(`${name.toLowerCase()}_holds_non_production_version`);
+    }
+  }
+  return problems;
+}
+
 /** Checks the vars alone (no key material): the part a test or a deploy check can run on a wrangler file. */
 export function checkVars(env: Env): { environment: Environment; siteOrigin: URL; retention: Retention; budgets: Budgets; transport: 'capture'; verifier: 'turnstile' | 'stub' } {
   const name = text(env, 'ENVIRONMENT');
@@ -174,6 +221,17 @@ export function checkVars(env: Env): { environment: Environment; siteOrigin: URL
   // The challenge stub runs only locally (ADR-042 exception A: tests and wrangler dev); the preview
   // runs Turnstile with Cloudflare's test keys (SEC-2) and production with the real ones.
   if (verifier === 'stub' && environment !== 'local') throw new ConfigError('challenge_stub_outside_local');
+  // No mail provider outside production (MW-D23; MW.5 requirement 5): the preview and local Workers
+  // have the capture transport only, so a provider binding (any other binding with a send method, such
+  // as a send_email binding) or a provider credential in their configuration is refused, never ignored.
+  if (environment !== 'production') {
+    for (const [key, value] of Object.entries(env)) {
+      if (!OWN_BINDINGS.has(key) && typeof value === 'object' && value !== null && typeof (value as { send?: unknown }).send === 'function') {
+        throw new ConfigError('mail_binding_outside_production');
+      }
+      if (MAIL_PROVIDER_NAME.test(key)) throw new ConfigError('mail_provider_outside_production');
+    }
+  }
   const transport = text(env, 'MAIL_TRANSPORT');
   // MW.4 has only the capture transport (ADR-042 decision 9); it never runs on the production origin
   // (MW.4 criterion 5). MW.6 adds the chosen provider's transport for production.
@@ -223,6 +281,10 @@ export function checkVars(env: Env): { environment: Environment; siteOrigin: URL
 }
 
 async function build(env: Env): Promise<Config> {
+  if (text(env, 'ENVIRONMENT') === 'production') {
+    const problems = productionCredentialProblems(env);
+    if (problems.length > 0) throw new ConfigError(problems[0]!);
+  }
   const vars = checkVars(env);
   // No real sign-up before the reviewed texts (MW-Q27): production refuses placeholder notices and
   // templates. Unreachable while checkVars refuses production; it stays when MW.6 adds a transport.
@@ -232,7 +294,8 @@ async function build(env: Env): Promise<Config> {
   const encRing = parseRing(text(env, 'EMAIL_ENC_KEYS'), text(env, 'EMAIL_ENC_KEY_ID'), prefix, 'email_enc_keys');
   const linkRing = parseRing(text(env, 'MANAGE_LINK_KEYS'), text(env, 'MANAGE_LINK_KEY_ID'), prefix, 'manage_link_keys');
   // Every environment of MW.4 runs the capture transport, so every one needs the capture ring. MW.6,
-  // which adds the provider transport, must make it optional and refuse it on production (plan 11.10).
+  // which adds the provider transport, makes it optional; production already refuses it
+  // (productionCredentialProblems, plan 11.10).
   const captureRing = parseRing(text(env, 'CAPTURE_KEYS'), text(env, 'CAPTURE_KEY_ID'), prefix, 'capture_keys');
   const bucket = fromBase64Url(text(env, 'RATE_BUCKET_KEY') ?? '');
   if (bucket === null || bucket.length !== 32) throw new ConfigError('invalid_rate_bucket_key');
@@ -270,5 +333,8 @@ export function loadConfig(env: Env): Promise<Config> {
   return config;
 }
 
-/** The test domains the local and preview Workers accept (MW-D23); production accepts every domain. */
+/** The test domains the local Worker accepts (MW-D23); production accepts every domain. */
 export const TEST_DOMAINS = ['.example', '.test', '.invalid'] as const;
+
+/** The only address domain the public preview accepts (decision row 370): example.com itself, no subdomain. */
+export const PREVIEW_DOMAIN = 'example.com';

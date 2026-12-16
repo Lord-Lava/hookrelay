@@ -9,12 +9,21 @@ import path from 'node:path';
 import { loadConfig, type Config, type Env } from '../../worker/src/config.ts';
 import type { D1Database, D1PreparedStatement, D1Result } from '../../worker/src/platform.ts';
 import { hmac } from '../../worker/src/crypto.ts';
+import { schemaState } from '../../worker/src/schema-gate.ts';
 import { q } from '../../worker/src/sql.ts';
 
 export const SITE = path.resolve(import.meta.dirname, '..', '..');
 export const WRANGLER = path.join(SITE, 'deploy', 'node_modules', '.bin', 'wrangler');
 
 export class ToolError extends Error {}
+
+/**
+ * The User-Agent of the tools' HTTP requests. Cloudflare runs Browser Integrity Check on every
+ * workers.dev host, and a default library User-Agent can be refused with error 1010 before the Worker
+ * runs; Cloudflare recommends a descriptive one (developers.cloudflare.com/workers/configuration/
+ * routing/workers-dev/, read 2026-12-16).
+ */
+export const TOOL_USER_AGENT = 'marketing-waitlist-tools/1 (maintainer tool)';
 
 /** The root of the git work tree that holds `start` (a directory with .git), or null. */
 export function workTreeOf(start: string): string | null {
@@ -175,6 +184,54 @@ class WranglerStatement implements D1PreparedStatement {
   }
 }
 
+/** The only remote database the tools may reach (MW.5 requirement 6): the dedicated preview database. */
+export const PREVIEW_DATABASE = 'waitlist-preview';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Why a remote target is refused, or null (MW.5 requirement 6). Until MW.6 decides production's tools,
+ * remote use is limited to the preview: the configuration names exactly one D1 database, called
+ * waitlist-preview, with ENVIRONMENT=preview, and its id equals MARKETING_PREVIEW_D1_DATABASE_ID of the
+ * maintainer's shell (the id is never committed), so a configuration pointed at another database
+ * fails before any wrangler call.
+ */
+export function remoteTargetProblem(wrangler: { vars?: Record<string, string>; d1_databases?: { database_name?: string; database_id?: string }[] }, expectedId: string | undefined): string | null {
+  const databases = wrangler.d1_databases ?? [];
+  if (databases.length !== 1) return 'a remote configuration must name exactly one D1 database';
+  const [database] = databases as [{ database_name?: string; database_id?: string }];
+  if (database.database_name !== PREVIEW_DATABASE) return `remote use is limited to only the preview database ${PREVIEW_DATABASE}`;
+  if (wrangler.vars?.ENVIRONMENT !== 'preview') return 'remote use needs a preview configuration (ENVIRONMENT=preview)';
+  if (expectedId === undefined || !UUID.test(expectedId)) return 'set MARKETING_PREVIEW_D1_DATABASE_ID to the preview database id (wrangler d1 info) for remote use';
+  if (database.database_id !== expectedId) return "the configuration's database id is not the preview database's (MARKETING_PREVIEW_D1_DATABASE_ID)";
+  return null;
+}
+
+/**
+ * Refuses a reconciliation on a database whose schema this code cannot run against: a Time Travel
+ * restore rewinds the schema with the data, so a restore point before a migration (or a database that
+ * was never migrated) needs the migrations again before `apply` (MW-D25; maintenance mode stays on).
+ */
+export async function requireRunnableSchema(db: D1Database): Promise<void> {
+  const state = await schemaState(db);
+  if (!state.current) {
+    throw new ToolError('the restored database is not at a schema this code runs against (the restore point is before a migration): '
+      + 'maintenance mode stays ON; apply worker/migrations/ to the preview database again, then run apply');
+  }
+}
+
+/** The message of a failed restore reconciliation (MW.5 requirement 7); it never holds the cause's text. */
+export const RECONCILIATION_FAILED = 'the reconciliation failed: maintenance mode stays ON (MAINTENANCE_MODE and the restore lock keep the Worker closed); '
+  + 'do not clear MAINTENANCE_MODE; fix the cause, then run apply again with the same export within the hour';
+
+/** Runs the reconciliation; any failure becomes RECONCILIATION_FAILED, and nothing here can re-open the Worker. */
+export async function reconcileOrStayClosed<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch {
+    throw new ToolError(RECONCILIATION_FAILED);
+  }
+}
+
 const SECRET_NAMES = ['EMAIL_HASH_KEYS', 'EMAIL_ENC_KEYS', 'MANAGE_LINK_KEYS', 'RATE_BUCKET_KEY', 'CAPTURE_KEYS', 'TURNSTILE_SECRET'] as const;
 
 export interface ToolContext {
@@ -196,6 +253,10 @@ export async function open(options: { config: string; keys: string; remote: bool
   const secrets = JSON.parse(readFileSync(keysFile, 'utf8')) as Record<string, unknown>;
   const env: Record<string, unknown> = { ...wrangler.vars, DB: null };
   for (const name of SECRET_NAMES) if (secrets[name] !== undefined) env[name] = typeof secrets[name] === 'string' ? secrets[name] : JSON.stringify(secrets[name]);
+  if (options.remote) {
+    const problem = remoteTargetProblem(wrangler as Parameters<typeof remoteTargetProblem>[0], process.env.MARKETING_PREVIEW_D1_DATABASE_ID);
+    if (problem !== null) throw new ToolError(problem);
+  }
   const database = wrangler.d1_databases?.[0]?.database_name;
   if (database === undefined) throw new ToolError('the wrangler configuration names no D1 database');
   const target: WranglerTarget = { config: path.resolve(options.config), database, remote: options.remote, persistTo: options.persistTo };

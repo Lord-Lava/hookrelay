@@ -7,7 +7,8 @@ import { existsSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } fro
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
-import { csvCell, entriesOf, literal, refuseInsideWorkTree, render, SITE, ToolError, WranglerD1, workTreeOf } from '../tools/waitlist/lib.ts';
+import { csvCell, entriesOf, literal, reconcileOrStayClosed, refuseInsideWorkTree, remoteTargetProblem, render, requireRunnableSchema, SITE, ToolError, WranglerD1, workTreeOf } from '../tools/waitlist/lib.ts';
+import { SqliteD1 } from '../worker/test/d1-sqlite.ts';
 import { loadConfig } from '../worker/src/config.ts';
 import { randomBytes, toBase64Url } from '../worker/src/crypto.ts';
 import { Harness } from '../worker/test/harness.ts';
@@ -110,5 +111,60 @@ describe('the export file', () => {
     const file = path.join(outside, 'leads.csv');
     writeFileSync(file, 'earlier');
     assert.throws(() => writeFileSync(file, 'later', { flag: 'wx' }));
+  });
+});
+
+// ==================== MW.5 REQUIREMENT 6: REMOTE D1 ONLY ON waitlist-preview ====================
+
+describe('remote D1 scope (MW.5 requirement 6)', () => {
+  const ID = '0f1e2d3c-4b5a-4968-8776-655443322110';
+  const config = (name: string, id: string, environment = 'preview') => ({ vars: { ENVIRONMENT: environment }, d1_databases: [{ binding: 'DB', database_name: name, database_id: id }] });
+
+  test('givenRemoteTargetOtherThanThePreviewDatabase_whenToolOpens_thenRefused', () => {
+    assert.equal(remoteTargetProblem(config('waitlist-preview', ID), ID), null);
+    assert.match(String(remoteTargetProblem(config('waitlist', ID), ID)), /only the preview database waitlist-preview/);
+    assert.match(String(remoteTargetProblem(config('waitlist-preview', ID, 'production'), ID)), /ENVIRONMENT=preview/);
+    assert.match(String(remoteTargetProblem(config('waitlist-preview', ID), undefined)), /MARKETING_PREVIEW_D1_DATABASE_ID/);
+    assert.match(String(remoteTargetProblem(config('waitlist-preview', ID), 'not-a-uuid')), /MARKETING_PREVIEW_D1_DATABASE_ID/);
+    assert.match(String(remoteTargetProblem(config('waitlist-preview', ID), '00000000-0000-4000-8000-000000000001')), /database id is not the preview database's/);
+    assert.match(String(remoteTargetProblem({ ...config('waitlist-preview', ID), d1_databases: [...config('waitlist-preview', ID).d1_databases, { binding: 'DB2', database_name: 'waitlist-preview', database_id: ID }] }, ID)), /exactly one D1 database/);
+  });
+
+  test('givenRemoteFlagWithTheLocalConfig_whenToolRuns_thenRefusedBeforeAnyWranglerCall', () => {
+    const keys = path.join(mkdtempSync(path.join(tmpdir(), 'waitlist-remote-')), 'keys.json');
+    writeFileSync(keys, '{}', { mode: 0o600 });
+    const result = spawnSync(process.execPath, [path.join(SITE, 'tools', 'waitlist-status.ts'), '--keys', keys, '--remote'], { encoding: 'utf8', env: { ...process.env, MARKETING_PREVIEW_D1_DATABASE_ID: ID } });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /only the preview database waitlist-preview/);
+    assert.equal(result.stdout, '');
+  });
+});
+
+// ==================== MW.5 REQUIREMENT 7: A FAILED RECONCILIATION SAYS MAINTENANCE STAYS ON ====================
+
+describe('restore tool failure (MW.5 requirement 7)', () => {
+  test('givenFailedReconciliation_whenToolReports_thenMaintenanceStaysOnAndNoSecretCommandRuns', async () => {
+    const calls: string[][] = [];
+    const failing = async () => {
+      calls.push(['apply']);
+      throw new Error('simulated D1 failure with a value 0123456789abcdef');
+    };
+    await assert.rejects(reconcileOrStayClosed(failing), (error: unknown) => error instanceof ToolError
+      && /maintenance mode stays ON/.test(error.message) && /run apply again with the same export/.test(error.message)
+      && !error.message.includes('0123456789abcdef'));
+    assert.deepEqual(calls, [['apply']]);
+    assert.deepEqual(await reconcileOrStayClosed(async () => ({ erased: 1 })), { erased: 1 });
+  });
+
+  test('givenRestorePointBeforeAMigration_whenApplyStarts_thenRefusedBeforeAnyChange', async () => {
+    // Given: Time Travel rewound the schema to the first migration (no min_code_level, no restore lock)
+    const rewound = new SqliteD1();
+    rewound.sqlite.exec('CREATE TABLE schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL) STRICT; INSERT INTO schema_version VALUES (1, 1)');
+
+    // Then
+    await assert.rejects(requireRunnableSchema(rewound), (error: unknown) => error instanceof ToolError && /maintenance mode stays ON; apply worker\/migrations\//.test(error.message));
+    const current = new SqliteD1();
+    current.migrate({ preview: true });
+    await requireRunnableSchema(current);
   });
 });

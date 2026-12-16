@@ -94,9 +94,11 @@ describe('validation', () => {
     const refused = await h.post('/api/v1/waitlist', h.submission('someone@example.net'), { Origin: origin, 'Idempotency-Key': crypto.randomUUID() });
     assert.equal(refused.status, 400);
     assert.equal((await bodyOf(refused)).code, 'invalid-email');
+    // Decision row 370 (MW.5): the preview accepts example.com addresses only, no reserved TLD.
     for (const email of ['tester@demo.example', 'tester@demo.test', 'tester@demo.invalid']) {
-      assert.equal((await h.post('/api/v1/waitlist', h.submission(email), { Origin: origin, 'Idempotency-Key': crypto.randomUUID() })).status, 202, email);
+      assert.equal((await h.post('/api/v1/waitlist', h.submission(email), { Origin: origin, 'Idempotency-Key': crypto.randomUUID() })).status, 400, email);
     }
+    assert.equal((await h.post('/api/v1/waitlist', h.submission('tester@example.com'), { Origin: origin, 'Idempotency-Key': crypto.randomUUID() })).status, 202);
   });
 
   test('givenAddressSpellings_whenSubmitted_thenNormalisedToOneEntry', async () => {
