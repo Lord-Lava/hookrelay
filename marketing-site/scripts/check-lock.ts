@@ -2,6 +2,9 @@
 // an entry already admitted in docs-site/package-lock.json (same version, resolved URL and
 // integrity), resolves on https://registry.npmjs.org/, carries a sha512 integrity and a licence on
 // the allowlist below, and only the allowlisted optional package declares an install script.
+// The same policy applies to marketing-site/deploy (MW-D32): the waitlist Worker's Wrangler, whose
+// lock must equal docs-site/deploy's (DD.5 admitted it) entry for entry, whose manifest holds the one
+// dependency and no scripts, and whose .npmrc pins the public registry and ignore-scripts.
 // Usage (from marketing-site/): node scripts/check-lock.ts
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -36,8 +39,42 @@ export function lockProblems(lock: Lock, admitted: Lock): string[] {
   return problems;
 }
 
+/** docs-site/deploy's licences (docs/dependency-review.md, DD.5): the site's plus Wrangler's dual licence. */
+export const DEPLOY_LICENCES = new Set([...LICENCES, 'MIT OR Apache-2.0']);
+/** The deploy packages that declare an install script; none runs (ignore-scripts), and workerd and
+ * esbuild run from their platform packages without it (measured in MW.4, docs/dependency-review.md). */
+const DEPLOY_INSTALL_SCRIPTS = new Set(['node_modules/esbuild', 'node_modules/workerd', 'node_modules/fsevents']);
+
+export function deployProblems(lock: Lock, admitted: Lock, manifest: Record<string, unknown>, npmrc: string): string[] {
+  const problems: string[] = [];
+  for (const [name, entry] of Object.entries(lock.packages)) {
+    if (name === '' || entry.link === true) continue;
+    const other = admitted.packages[name];
+    if (other === undefined || other.version !== entry.version || other.resolved !== entry.resolved || other.integrity !== entry.integrity) {
+      problems.push(`${name}: ${String(entry.version ?? '')} is not the entry docs-site/deploy admitted; update both deploy locks in the same change`);
+    }
+    if (!String(entry.resolved ?? '').startsWith('https://registry.npmjs.org/')) problems.push(`${name}: resolved outside the public registry`);
+    if (!String(entry.integrity ?? '').startsWith('sha512-')) problems.push(`${name}: no sha512 integrity`);
+    if (!DEPLOY_LICENCES.has(String(entry.license ?? ''))) problems.push(`${name}: licence ${String(entry.license)} is not on the allowlist`);
+    if (entry.hasInstallScript === true && !DEPLOY_INSTALL_SCRIPTS.has(name)) problems.push(`${name}: declares an install script`);
+  }
+  for (const name of Object.keys(admitted.packages)) if (name !== '' && lock.packages[name] === undefined) problems.push(`${name}: in docs-site/deploy's lock only`);
+  const dependencies = manifest.dependencies as Record<string, string> | undefined;
+  if (JSON.stringify(Object.keys(dependencies ?? {})) !== '["wrangler"]' || 'devDependencies' in manifest || 'optionalDependencies' in manifest) {
+    problems.push('deploy/package.json: exactly one dependency, wrangler');
+  }
+  if ('scripts' in manifest) problems.push('deploy/package.json: has a "scripts" key; the project holds Wrangler only');
+  const settings = new Map(npmrc.split('\n').filter((line) => /^[a-z-]+=/.test(line)).map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
+  if (settings.get('ignore-scripts') !== 'true' || settings.get('registry') !== 'https://registry.npmjs.org/') problems.push('deploy/.npmrc: needs ignore-scripts=true and registry=https://registry.npmjs.org/');
+  return problems;
+}
+
 if (import.meta.main) {
   const site = path.resolve(import.meta.dirname, '..');
   const read = (file: string): Lock => JSON.parse(readFileSync(file, 'utf8')) as Lock;
-  process.exitCode = report('check-lock', lockProblems(read(path.join(site, 'package-lock.json')), read(path.join(site, '..', 'docs-site', 'package-lock.json'))));
+  process.exitCode = report('check-lock', [
+    ...lockProblems(read(path.join(site, 'package-lock.json')), read(path.join(site, '..', 'docs-site', 'package-lock.json'))),
+    ...deployProblems(read(path.join(site, 'deploy', 'package-lock.json')), read(path.join(site, '..', 'docs-site', 'deploy', 'package-lock.json')),
+      JSON.parse(readFileSync(path.join(site, 'deploy', 'package.json'), 'utf8')) as Record<string, unknown>, readFileSync(path.join(site, 'deploy', '.npmrc'), 'utf8')),
+  ]);
 }

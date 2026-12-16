@@ -51,3 +51,27 @@ download and subsets, with `SOURCE_DATE_EPOCH` fixed, so two runs give identical
 2026-12-15: two consecutive runs, equal SHA-256). Output sums: `public/fonts/SHA256SUMS`; code points
 each subset maps: `tools/fonts/coverage.txt`, which `scripts/check-glyphs.ts` compares with every page. Notices:
 `public/third-party-notices.txt` (served), licence texts in `legal/fonts/`.
+
+## Waitlist Worker (MW.4, 2026-12-16)
+
+The authoritative record is the central `docs/dependency-review.md`, "Marketing waitlist Worker:
+Wrangler, workerd and Miniflare run locally" (with the Turnstile service record of ADR-042's
+exception A). In short:
+
+- **The Worker bundle has no npm dependency** (SEC-12). `worker/src/` imports only its own modules,
+  the site's brand source `src/config/site.ts` and the generated `worker/src/legal.generated.ts`
+  (`worker/test/bundle.test.ts`); the platform interfaces it uses are written out in
+  `worker/src/platform.ts` instead of a types package. The integration suite measures the bundle
+  Wrangler builds (`wrangler deploy --dry-run`): at most 50 KB, no `node_modules` input.
+- **The site's tree is unchanged.** The Worker's unit tests run with the site's existing `node --test`
+  and Node.js's built-in `node:sqlite` (MW-D11); the YAML subset of `worker/openapi.yaml` is read by a
+  small reader in the tests, not a package.
+- **`deploy/`** is a second project with Wrangler only. Its lock equals `docs-site/deploy`'s entry for
+  entry (`scripts/check-lock.ts`, `deployProblems`), so DD.5's review of the 136 entries applies;
+  MW.4's delta is that workerd, Miniflare and esbuild now run (locally and in CI, never against
+  Cloudflare). workerd's platform binary works without its install script: measured offline in the
+  pinned Playwright image (linux/arm64), `workerd --version` and a `wrangler dev --local` D1 query.
+- **Commands** (TLS-intercepting workstation; CI installs directly): fill a cache on the host with
+  `npm ci --ignore-scripts --os=linux --cpu=<arch> --libc=glibc --cache DIR` in a copy of `deploy/`,
+  then `npm ci --offline --cache DIR --ignore-scripts` in the pinned `node:26.15.0-alpine3.24` image,
+  `NPM_CONFIG_USERCONFIG=/dev/null` and `--registry=https://registry.npmjs.org` throughout.

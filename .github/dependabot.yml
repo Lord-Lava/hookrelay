@@ -233,3 +233,17 @@ updates:
       prefix: chore(deps)
     labels:
       - dependencies
+
+  # The waitlist Worker's Wrangler (step MW.4 of the marketing website plan, MW-D32): its own lock
+  # file, never grouped. Every entry must equal docs-site/deploy's (marketing-site/scripts/check-lock.ts),
+  # so a proposal here merges only together with, or after, the matching /docs-site/deploy update and
+  # its admission row (check-dependency-records.py).
+  - package-ecosystem: npm
+    directory: /marketing-site/deploy
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: chore(deps)
+    labels:
+      - dependencies
