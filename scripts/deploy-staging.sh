@@ -24,7 +24,7 @@
 #
 # This script does NOT provision Azure resources, run the game day, perform GD-4, create tenant
 # accounts/API keys, or execute §22 cleanup/deallocation. It leaves staging running and unlocked.
-# The operator remains conductor, operator and scribe (P4). Do not paste secrets into the log.
+# Roles: staging-game-day.md section 1 (P4, P11). Do not paste secrets into the log.
 set -Eeuo pipefail
 shopt -s inherit_errexit
 unset PYTHONOPTIMIZE

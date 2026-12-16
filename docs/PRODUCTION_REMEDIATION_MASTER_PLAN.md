@@ -5811,6 +5811,12 @@ synthetic-data rules change.
   someone other than the agent. The GD-6 master-key rotation does not count as rotating away from a
   key the agent held. The residual is accepted and recorded: the agent could read every staging
   store value and the staging database during the window, synthetic data only.
+- **Secret values** (amended the same day). The agent itself captures the synthetic values of each
+  session's re-keying and of the test users' browser steps, straight into 0600 files in its run
+  environment. It never prints them, drives the browser steps headlessly from those files, and
+  deletes the files at cleanup. The age identity, the store's contents, the temporary Keycloak
+  administrator's password, the Grafana password and the Resend keys stay no-view. The steps that
+  need the temporary administrator are the maintainer's.
 - **Criterion 9.** With one agent as conductor, operator and scribe, the non-author property rests
   on two things: the agent having written and edited none of the runbooks, and the maintainer's
   post-run signature of the deviation log, which stays required, unchanged. Without the signature,
