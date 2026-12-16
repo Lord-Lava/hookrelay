@@ -6,7 +6,8 @@ maintainer's written acceptance of the Keycloak exception, quoted in the evidenc
   gd-keycloak.py create-admin        generate kc-admin-password (0600) and create tmp-admin
                                      (keycloak-operations.md, Bootstrap administrator)
   gd-keycloak.py configure-realm     deploy/keycloak/bin/configure-realm.sh --admin-user tmp-admin
-  gd-keycloak.py kcadm -- ARGS...    one kcadm.sh command of a runbook, signed in as tmp-admin
+  gd-keycloak.py kcadm -- ARGS...    one kcadm.sh command of a runbook (an allowlist of the runbooks'
+                                     user commands), signed in as tmp-admin
   gd-keycloak.py delete-admin        the runbook's deletion of tmp-admin and its kcadm.config, then the
                                      database count of P11 item 3, 8; at 0 the password file is deleted
 
@@ -33,8 +34,10 @@ from gdlib import GdError  # noqa: E402
 
 PASSWORD = 'kc-admin-password'
 HOST = 'hr-staging'
-# kcadm.sh arguments that would carry or set a credential, or change the sign-in this helper manages.
-REFUSED = re.compile(r'password|secret|credential|storepass|keypass|trustpass|^config$', re.I)
+UUID = r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+QUERY = re.compile(r'(username|email|exact)=[^\n\0]{1,320}')
+FIELDS = {'id', 'username', 'email', 'emailVerified', 'requiredActions', 'enabled', 'createdTimestamp'}
+SETTINGS = {'emailVerified=true', 'emailVerified=false', 'requiredActions=[]'}
 
 PRELUDE = '''cd /opt/hookrelay
 dc() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml "$@"; }
@@ -60,12 +63,13 @@ IFS= read -r HR_GD_TMP_ADMIN_PASSWORD || true
 dc stop keycloak </dev/null
 export HR_GD_TMP_ADMIN_PASSWORD
 status=0
+log=$(umask 077; mktemp)
 dc run --rm --no-deps -T -e HR_GD_TMP_ADMIN_PASSWORD keycloak --config-file=/run/secrets/keycloak.conf \\
   bootstrap-admin user --optimized --username tmp-admin --password:env HR_GD_TMP_ADMIN_PASSWORD </dev/null \\
-  > /tmp/gd-bootstrap-admin.log 2>&1 || status=$?
+  > "$log" 2>&1 || status=$?
 unset HR_GD_TMP_ADMIN_PASSWORD
-grep -E 'KC-SERVICES0077|ERROR' /tmp/gd-bootstrap-admin.log | tail -n 5 || true
-rm -f /tmp/gd-bootstrap-admin.log
+grep -E 'KC-SERVICES0077|ERROR' "$log" | tail -n 5 || true
+rm -f "$log"
 dc start keycloak </dev/null
 [ "$status" = 0 ] || { echo "bootstrap-admin exited $status; Keycloak started again" >&2; exit 5; }
 for _ in $(seq 1 60); do
@@ -123,14 +127,47 @@ def cmd_configure(_):
     return 0
 
 
+def runbook_form(arguments):
+    """True only for the kcadm.sh forms of the runbooks that this helper serves (an allowlist: other
+    reads, such as `get clients` or a realm export, would print a client secret): `get users` of realm
+    master or hookrelay with -q username/email/exact, --fields of user attributes only and --format
+    csv --noquotes; `update users/<id> -r hookrelay` that sets emailVerified or clears requiredActions;
+    `delete users/<id> -r master` (the temporary administrator)."""
+    if len(arguments) < 2 or any('\n' in a or '\0' in a for a in arguments):
+        return False
+    verb, target, rest = arguments[0], arguments[1], list(arguments[2:])
+    options, realm = [], None
+    while rest:
+        flag = rest.pop(0)
+        if flag == '--noquotes':
+            options.append((flag, None))
+            continue
+        if not rest:
+            return False
+        value = rest.pop(0)
+        if flag == '-r':
+            if realm is not None:
+                return False
+            realm = value
+        options.append((flag, value))
+    if verb == 'get' and target == 'users':
+        allowed = {('-r', None), ('-q', None), ('--fields', None), ('--format', None), ('--noquotes', None)}
+        return realm in ('master', 'hookrelay') and all((flag, None) in allowed for flag, _ in options) and all(
+            (flag != '-q' or QUERY.fullmatch(value)) and (flag != '--fields' or set(value.split(',')) <= FIELDS)
+            and (flag != '--format' or value == 'csv') for flag, value in options)
+    if verb == 'update' and re.fullmatch(f'users/{UUID}', target):
+        return realm == 'hookrelay' and all(flag == '-r' or (flag == '-s' and value in SETTINGS) for flag, value in options)
+    if verb == 'delete' and re.fullmatch(f'users/{UUID}', target):
+        return realm == 'master' and all(flag == '-r' for flag, _ in options)
+    return False
+
+
 def cmd_kcadm(args):
     arguments = args.arguments[1:] if args.arguments[:1] == ['--'] else args.arguments
-    if not arguments:
-        raise GdError('kcadm needs the arguments of one kcadm.sh command', 2)
-    if arguments[0] == 'set-password' or any(REFUSED.search(argument) for argument in arguments):
-        raise GdError('kcadm arguments that carry or set a credential are refused', 2)
-    if any('\n' in argument or '\0' in argument for argument in arguments):
-        raise GdError('kcadm arguments may not hold a line break', 2)
+    if not runbook_form(arguments):
+        raise GdError('kcadm runs only the runbooks\' forms: get users -r master|hookrelay [-q username=|email=|exact=] '
+                      '[--fields user attributes] [--format csv --noquotes]; update users/<id> -r hookrelay -s emailVerified=… '
+                      '-s requiredActions=[]; delete users/<id> -r master', 2)
     script = PRELUDE + 'trap remove_config EXIT\nsign_in\nkcadm ' + ' '.join(shlex.quote(a) for a in arguments) + '\n'
     run(script, password_stdin(), 'kcadm.sh ' + arguments[0])
     return 0

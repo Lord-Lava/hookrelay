@@ -190,8 +190,11 @@ def endpoint_by_name(endpoints, name):
 
 def cmd_rotate(args):
     origin = urllib.parse.urlsplit(args.api)
-    if origin.scheme != 'https' or not origin.hostname or origin.path not in ('', '/') or origin.query or origin.username:
+    if (origin.scheme != 'https' or not origin.hostname or origin.path not in ('', '/') or origin.query
+            or origin.fragment or origin.username or origin.password):
         return gdlib.fail('--api must be an https:// origin', 2)
+    if args.api.rstrip('/') != API and origin.hostname not in ('127.0.0.1', 'localhost'):
+        return gdlib.fail(f'--api must be {API} (or a loopback origin for a local test)', 2)
     base = args.api.rstrip('/')
     context = ssl.create_default_context()
     context.minimum_version = ssl.TLSVersion.TLSv1_2

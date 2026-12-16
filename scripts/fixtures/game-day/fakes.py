@@ -123,8 +123,9 @@ def invitation_message(to, link, subject="You're invited to join gd-tenant-a", w
 class FakeImap:
     """messages: list of (internal datetime, raw bytes). Records commands in .commands."""
 
-    def __init__(self, cert, key, user, password, messages):
+    def __init__(self, cert, key, user, password, messages, trailing_meta=False):
         self.user, self.password, self.messages, self.commands = user, password, messages, []
+        self.trailing_meta = trailing_meta
         context = server_context(cert, key)
         imap = self
 
@@ -185,8 +186,12 @@ class FakeImap:
                         body = head
                     else:
                         section, body = '[]', raw
-                    self.wfile.write(f'* {uid} FETCH (UID {uid} INTERNALDATE "{date}" BODY{section} {{{len(body)}}}\r\n'.encode()
-                                     + body + b')\r\n')
+                    if imap.trailing_meta:
+                        self.wfile.write(f'* {uid} FETCH (BODY{section} {{{len(body)}}}\r\n'.encode() + body
+                                         + f' UID {uid} INTERNALDATE "{date}")\r\n'.encode())
+                    else:
+                        self.wfile.write(f'* {uid} FETCH (UID {uid} INTERNALDATE "{date}" BODY{section} {{{len(body)}}}\r\n'.encode()
+                                         + body + b')\r\n')
                 self.wfile.write(f'{tag} OK FETCH done\r\n'.encode())
 
         class Server(socketserver.ThreadingTCPServer):

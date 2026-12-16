@@ -569,6 +569,8 @@ directory `values/`, mode 0700, outside any repository):
 
 ```bash
 (cd scripts/game-day && sha256sum -c SHA256SUMS)                  # the evidence file quotes this output
+sha256sum frontend/package-lock.json                              # and this (the browser runs frontend/node_modules)
+grep '^PLAYWRIGHT_IMAGE = ' scripts/verify-dashboard-e2e.py        # and the image digest
 (cd frontend && NPM_CONFIG_USERCONFIG=/dev/null npm ci --ignore-scripts --registry=https://registry.npmjs.org)
 python3 scripts/game-day/gd-values.py init                        # the run root and values/, both 0700
 python3 scripts/game-day/gd-values.py list                        # the maintainer's files, by name only
@@ -591,7 +593,7 @@ a path) and indexes the value's SHA-256 digests for the hygiene check.
 | `gd-browser.py sa4-invite`, then `gd-mailbox.py fetch --purpose invitation --recipient gd-member --since <UTC of the invitation>`, then `gd-browser.py sa4-accept`, `sa4-lower` and later `sa4-remove` | S-A4's dashboard steps and its emailed invitation link | the link goes from the synthetic test mailbox (IMAP over TLS, `EXAMINE`, `BODY.PEEK`) to `link-invitation`; `sa4-lower` opens `gd-member`'s write form, lowers the role and records that the write is refused; `sa4-remove` records `gd-member`'s next page (`not found`) and the audit log's role change and removal |
 | `gd-browser.py deactivate --organization gd-tenant-d` | S-A5's deactivation in the dashboard (the exact name) | prints the UTC time and the revoked counts |
 | `gd-keycloak.py create-admin` | keycloak-operations.md, Bootstrap administrator ("Keycloak prompts for the password") | generates `kc-admin-password` (0600) for each administrator; `bootstrap-admin user --password:env` |
-| `gd-keycloak.py configure-realm`, `gd-keycloak.py kcadm -- ARGS` | `configure-realm.sh --admin-user tmp-admin` (G-A1 in GD-4 step 9, G-A3) and every `kcadm.sh` call of the runbooks with the temporary administrator | `KC_CLI_PASSWORD` by name, exported for the one sign-in command and unset; arguments that carry a credential are refused |
+| `gd-keycloak.py configure-realm`, `gd-keycloak.py kcadm -- ARGS` | `configure-realm.sh --admin-user tmp-admin` (G-A1 in GD-4 step 9, G-A3) and the runbooks' `kcadm.sh` user commands with the temporary administrator | `KC_CLI_PASSWORD` by name, exported for the one sign-in command and unset; only the runbooks' forms run (`get users -r master` or `hookrelay` with `-q username=`, `email=` or `exact=`, user fields only; `update users/<id> -r hookrelay -s emailVerified=... -s requiredActions=[]`; `delete users/<id> -r master`): a read such as `get clients` would print a client secret |
 | `gd-browser.py ga2-admin-console` | G-A2's admin-console sign-in "in a browser" | `kc-admin-password`; the container uses the host's network, so the agent's tunnel `ssh -N -L 8081:172.30.0.30:8080 hr-staging` must be open |
 | `gd-browser.py ga3-check` | G-A3's observation of `gd-owner`'s open dashboard (P8) | `state-gd-owner` from before the rotation; fails on a password prompt; prints whether the next page went through Keycloak, the account console's sign-in and whether the Keycloak session is the same |
 | `gd-keycloak.py delete-admin` | the runbook's deletion of the administrator and item 3, 8's database count | deletes `kc-admin-password` only when the count prints `0` |
@@ -601,10 +603,18 @@ a path) and indexes the value's SHA-256 digests for the hygiene check.
 
 Order at a session start after a deallocation: `sign-in-owner`, `push-cookie`, `rekey`, `push-keys`,
 `rotate-endpoint-secrets`, then section 3's workstation step that copies `key-a` from the receiver to
-the host (unchanged). `gd-browser.py` runs the pinned `PLAYWRIGHT_IMAGE` with the agent's user ID,
-no capability and a read-only root file system; it mounts each input value file read-only and one
-fresh 0700 output directory under `~/hookrelay-gameday/`, and moves the outputs into the values
-directory. A step that ends on an unexpected page exits 1 with a fixed code (for example
+the host (unchanged). `gd-browser.py` runs the pinned `PLAYWRIGHT_IMAGE` as the agent's user on the
+host (its user ID with a rootful daemon; the container's root with rootless Docker, which is the
+daemon's user), with no capability, no container log and a read-only root file system. It mounts the
+step's input value files one by one, read-only (narrower than item 3's "the directory of input
+values"), `scripts/game-day/browser/` and `frontend/node_modules` read-only, and one fresh 0700 output
+directory under `~/hookrelay-gameday/`, and moves the outputs into the values directory.
+`ga2-admin-console` uses the host's network to reach the tunnel on `localhost:8081`; with rootless
+Docker the host network is RootlessKit's and does not reach the tunnel, so that step needs the run
+environment's own rootful daemon (otherwise it is a stop). `gd-keycloak.py create-admin`'s
+`docker compose run -e` keeps the variable in that short-lived container's configuration, which the
+Docker daemon holds until the container is removed (`--rm`): part of the accepted Keycloak exception,
+and the reason nothing inspects a container meanwhile. A step that ends on an unexpected page exits 1 with a fixed code (for example
 `rekey failed: find-gd-c`); that is an ambiguity under item 2 and a stop. `gd-hygiene.py` runs
 before every `gd-values.py delete --all`, which also deletes the digest index. Local verification of
 the scripts (fakes only; nothing reaches staging, Keycloak or a mailbox): `scripts/test_game_day_*.py`,

@@ -93,10 +93,25 @@ def installed_playwright(node_modules=NODE_MODULES):
         return None
 
 
-def docker_command(step, inputs, out_dir, *, image, network, settings, config=CONFIG, name=None, extra_mounts=()):
+def container_user():
+    """The container user that is the caller on the host: the caller's UID and GID with a rootful daemon;
+    root inside the container with rootless Docker, whose container root maps to the daemon's user (a
+    non-zero container user would map to a subordinate ID that cannot read the 0600 input files)."""
+    try:
+        info = subprocess.run(['docker', 'info', '--format', '{{json .SecurityOptions}}'], capture_output=True,
+                              text=True, timeout=60, check=False)
+    except subprocess.TimeoutExpired:
+        raise GdError('docker info timed out', 2) from None
+    if info.returncode != 0:
+        raise GdError('docker info failed; is the daemon running?', 2)
+    return '0:0' if 'rootless' in info.stdout else f'{os.getuid()}:{os.getgid()}'
+
+
+def docker_command(step, inputs, out_dir, *, image, network, settings, config=CONFIG, name=None, extra_mounts=(), user=None):
     """The docker run of one step: inputs are (value name, host path) pairs, mounted one by one, read-only."""
     command = ['docker', 'run', '--rm', '--name', name or f'gd-browser-{step}-{secrets.token_hex(4)}',
-               '--user', f'{os.getuid()}:{os.getgid()}', '--read-only', '--tmpfs', '/tmp:rw,exec,nosuid,size=1g',
+               '--user', user or f'{os.getuid()}:{os.getgid()}', '--log-driver', 'none',
+               '--read-only', '--tmpfs', '/tmp:rw,exec,nosuid,size=1g',
                '--shm-size', '1g', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
                '--pids-limit', '1024', '--memory', '3g', '--network', network,
                '-v', f'{BROWSER}:/gd/browser:ro', '-v', f'{NODE_MODULES}:/gd/node_modules:ro']
@@ -113,9 +128,16 @@ def collect(out_dir, allowed):
     """Moves the step's output files into the value store; returns the observation lines."""
     lines, refused = [], 0
     for entry in sorted(os.scandir(out_dir), key=lambda e: e.name):
-        info = os.lstat(entry.path)
-        usable = stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_size <= MAX_OUTPUT
-        data = Path(entry.path).read_bytes() if usable else b''
+        data, usable = b'', False
+        try:
+            descriptor = os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            descriptor = None
+        if descriptor is not None:
+            with os.fdopen(descriptor, 'rb') as handle:
+                info = os.fstat(handle.fileno())
+                usable = stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_size <= MAX_OUTPUT
+                data = handle.read(MAX_OUTPUT + 1) if usable else b''
         if os.path.isdir(entry.path) and not os.path.islink(entry.path):
             shutil.rmtree(entry.path, ignore_errors=True)
         else:
@@ -176,19 +198,22 @@ def run_step(step, *, tenants=(), organizations=(), network=None, config=CONFIG,
     out_dir = root / f'browser-out-{secrets.token_hex(6)}'
     os.mkdir(out_dir, 0o700)
     name = f'gd-browser-{step}-{secrets.token_hex(4)}'
-    values = gdlib.known_values()
     try:
         command = docker_command(step, inputs, out_dir, image=image, network=network, settings=settings,
-                                 config=config, name=name, extra_mounts=extra_mounts)
+                                 config=config, name=name, extra_mounts=extra_mounts, user=container_user())
         try:
             result = subprocess.run(command, capture_output=True, timeout=timeout, check=False)
         except subprocess.TimeoutExpired:
             result = None
         finally:
-            subprocess.run(['docker', 'rm', '-f', name], capture_output=True, check=False, timeout=120)
+            try:
+                subprocess.run(['docker', 'rm', '-f', name], capture_output=True, check=False, timeout=120)
+            except subprocess.TimeoutExpired:
+                raise GdError(f'docker rm -f {name} timed out; remove the container before going on') from None
         reporter = [line for line in (result.stdout.decode('utf-8', 'replace').splitlines() if result else [])
                     if line.startswith('gd-browser: ')]
         observations = collect(out_dir, allowed)
+        values = gdlib.known_values()  # after collect(): the step's own new values are redacted too
         show(observations, values)
         show(reporter, values)
         if result is None:
@@ -210,7 +235,8 @@ def main(argv=None):
     if args.step == 'deactivate' and not args.organization:
         return gdlib.fail('deactivate needs --organization', 2)
     try:
-        return run_step(args.step, tenants=args.tenant or gdlib.TENANTS, organizations=args.organization or ())
+        return run_step(args.step, tenants=tuple(dict.fromkeys(args.tenant or gdlib.TENANTS)),
+                        organizations=tuple(dict.fromkeys(args.organization or ())))
     except GdError as error:
         return gdlib.fail(str(error), error.code)
 

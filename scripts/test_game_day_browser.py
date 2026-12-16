@@ -24,6 +24,7 @@ import time
 import unittest
 import uuid
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures' / 'game-day'))
 import case  # noqa: E402
@@ -100,6 +101,40 @@ class GdBrowserStaticTest(case.GameDayCase):
         self.assertEqual(command[command.index(image):][:2], [image, 'node'])
         self.assertEqual(command[-2:], ['--config', '/gd/browser/playwright.gd.config.ts'])
 
+    def test_givenRootlessOrRootfulDocker_whenContainerUser_thenTheCallerOnTheHost(self):
+        for security_options, expected in (('["name=seccomp,profile=builtin","name=rootless","name=cgroupns"]', '0:0'),
+                                           ('["name=seccomp,profile=builtin","name=cgroupns"]', f'{os.getuid()}:{os.getgid()}')):
+            with self.subTest(expected=expected):
+                # Given
+                answer = subprocess.CompletedProcess(['docker'], 0, security_options, '')
+
+                # When
+                with mock.patch.object(browser.subprocess, 'run', return_value=answer):
+                    user = browser.container_user()
+
+                # Then
+                self.assertEqual(user, expected)
+
+    def test_givenStep_whenDockerCommand_thenNoContainerLog(self):
+        # When
+        command = browser.docker_command('ga3-check', [], '/out', image='i', network='bridge', settings={}, name='n', user='0:0')
+
+        # Then
+        self.assertEqual(command[command.index('--log-driver') + 1], 'none')
+        self.assertEqual(command[command.index('--user') + 1], '0:0')
+
+    def test_givenRepeatedTenants_whenParsed_thenEachOnce(self):
+        # Given
+        calls = []
+
+        # When
+        with mock.patch.object(browser, 'run_step', side_effect=lambda step, **kw: calls.append(kw) or 0):
+            code = browser.main(['rekey', '--tenant', 'a', '--tenant', 'a', '--tenant', 'b'])
+
+        # Then
+        self.assertEqual(code, 0)
+        self.assertEqual(calls[0]['tenants'], ('a', 'b'))
+
     def test_givenSteps_whenListed_thenOnlyTheAdminConsoleUsesTheHostNetwork(self):
         for step, (required, optional, outputs) in browser.STEPS.items():
             with self.subTest(step=step):
@@ -132,7 +167,7 @@ class GdBrowserStaticTest(case.GameDayCase):
         self.assertPrivateFile(self.values / 'key-a')
         self.assertFalse((self.values / 'key-b').exists())
         self.assertEqual(lines, ['key-a: 1 revoked, 1 created at 2026-12-17T10:00:00Z', '2 unexpected output file(s) deleted unread'])
-        self.assertNotIn(key, printed.getvalue())
+        self.assertFalse(key in printed.getvalue(), 'key-a was not printed')
 
     def test_givenLinesWithValuesOrOddCharacters_whenShown_thenRedactedOrDropped(self):
         # Given
@@ -149,7 +184,7 @@ class GdBrowserStaticTest(case.GameDayCase):
         self.assertIn('gd-browser: leaked [redacted:key-a]', text)
         self.assertIn('gd-browser: G-A3: same Keycloak session yes', text)
         self.assertIn('2 line(s) not shown', text)
-        self.assertNotIn(address, text)
+        self.assertFalse(address in text, 'the address was not printed')
 
 
 def _browser_prerequisites():
@@ -179,12 +214,12 @@ class BrowserCase(case.GameDayCase):
         (self.test_config / 'playwright.test.config.ts').write_text(TEST_CONFIG)
         os.chmod(self.test_config, 0o755)
 
-    def step(self, name, network, **options):
+    def step(self, name, network, config='/gd/test/playwright.test.config.ts', **options):
         """Runs a step in-process; returns (exit code, printed text) after asserting quietness."""
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
             try:
-                code = browser.run_step(name, network=network, config='/gd/test/playwright.test.config.ts',
+                code = browser.run_step(name, network=network, config=config,
                                         extra_mounts=['-v', f'{self.test_config}:/gd/test:ro'], **options)
             except gdlib.GdError as error:
                 print(f'error: {error}')
@@ -291,6 +326,15 @@ class GdBrowserFakeDashboardTest(BrowserCase):
         code, out = self.step('delete-account-member', self.network)
         self.assertEqual(code, 0, out)
         self.assertIn('gd-member: account deleted at', out)
+
+    def test_givenProductionConfigurationAndUntrustedCertificate_whenSignIn_thenRefusedWithFixedCode(self):
+        # When: the reviewed configuration itself, which does not ignore HTTPS errors
+        code, out = self.step('sign-in-owner', self.network, config=browser.CONFIG)
+
+        # Then
+        self.assertEqual(code, 1)
+        self.assertIn('sign-in-owner failed: open-sign-in', out)
+        self.assertFalse((self.values / 'state-gd-owner').exists())
 
     def test_givenWrongPassword_whenSignIn_thenFixedCodeAndNoValue(self):
         # Given

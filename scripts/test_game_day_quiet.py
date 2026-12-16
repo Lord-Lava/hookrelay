@@ -34,8 +34,9 @@ leak = ' '.join(values.values())
 print('Error: page.goto: net::ERR_FAILED at ' + os.environ.get('GD_LEAK_LINK', '') + ' ' + leak)
 print('gd-browser: ' + leak)
 print('gd-browser: sign-in-owner passed')
+print('gd-browser: new cookie ' + os.environ['GD_LEAK_COOKIE'])
 with open(os.path.join(out, 'report'), 'w') as handle:
-    handle.write('gd-owner: organizations gd-tenant-a; others: 0\n' + leak + '\n')
+    handle.write('gd-owner: organizations gd-tenant-a; others: 0\n' + leak + '\ncookie ' + os.environ['GD_LEAK_COOKIE'] + '\n')
 with open(os.path.join(out, 'state-gd-owner'), 'w') as handle:
     handle.write('{"cookies": [{"name": "__Host-hr_session", "value": "' + os.environ['GD_LEAK_COOKIE'] + '"}], "origins": []}')
 with open(os.path.join(out, 'cookie-gd-owner'), 'w') as handle:
@@ -92,7 +93,7 @@ class GdQuietTest(case.GameDayCase):
             ('gd-keycloak.py', ['kcadm', '--', 'get', 'users', '-r', 'hookrelay', '-q', 'username=gd-'],
              dict(self.fake_env, FAKE_KCADM_OUTPUT=f'[{{"email": "{self.address["gd-owner"]}"}}]')),
             ('gd-keycloak.py', ['configure-realm'], self.fake_env),
-            ('gd-keycloak.py', ['kcadm', '--', 'get', 'users'], dict(self.fake_env, FAKE_KC_PASSWORD_SHA256='x')),  # sign-in fails
+            ('gd-keycloak.py', ['kcadm', '--', 'get', 'users', '-r', 'master'], dict(self.fake_env, FAKE_KC_PASSWORD_SHA256='x')),  # sign-in fails
             ('gd-keycloak.py', ['delete-admin'], self.fake_env),
             ('gd-keycloak.py', ['create-admin'], self.fake_env),
         ]

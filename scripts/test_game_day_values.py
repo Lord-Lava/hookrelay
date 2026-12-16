@@ -284,6 +284,17 @@ class GdValuesRotateTest(case.GameDayCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn('--api must be an https:// origin', result.stderr)
 
+    def test_givenOtherHostApi_whenRotate_thenRefusedBeforeAnyRequest(self):
+        for api in ('https://api.example.invalid', 'https://user:pw@127.0.0.1:1', 'https://127.0.0.1:1/#x'):
+            with self.subTest(api=api):
+                # When
+                result = self.run_script('gd-values.py', 'rotate-endpoint-secrets', '--api', api, '--endpoint', 'a1',
+                                         env=self.trusted)
+
+                # Then
+                self.assertEqual(result.returncode, 2)
+        self.assertEqual(self.api.requests, [])
+
     def test_givenRedirectingApi_whenRotate_thenNotFollowed(self):
         # Given
         self.api.statuses['/v1/endpoints?page=0&size=100'] = (302, 'https://elsewhere.invalid/steal')

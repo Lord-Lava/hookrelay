@@ -74,12 +74,16 @@ def internal_date(meta):
 
 
 def fetched(data):
-    """[(uid, internal date, bytes)] of a UID FETCH answer."""
+    """[(uid, internal date, bytes)] of a UID FETCH answer. UID and INTERNALDATE may come before the
+    literal (in the tuple's first part) or after it (the next, plain item); RFC 3501 fixes no order."""
     out = []
-    for item in data or []:
+    items = list(data or [])
+    for index, item in enumerate(items):
         if isinstance(item, tuple) and len(item) == 2:
-            uid = RESPONSE.search(item[0])
-            when = internal_date(item[0])
+            trailing = items[index + 1] if index + 1 < len(items) and isinstance(items[index + 1], bytes) else b''
+            meta = item[0] + b' ' + trailing
+            uid = RESPONSE.search(meta)
+            when = internal_date(meta)
             if uid and when:
                 out.append((int(uid.group(1)), when, item[1]))
     return out

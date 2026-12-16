@@ -129,7 +129,12 @@ class GdKeycloakTest(case.GameDayCase):
         self.with_password()
 
         for arguments in (['set-password', '-r', 'hookrelay', '--username', 'x'], ['config', 'credentials', '--password', 'p'],
-                          ['update', 'users/x', '-s', 'credentials=[]'], ['create', 'users', '--new-password=p']):
+                          ['update', 'users/x', '-s', 'credentials=[]'], ['create', 'users', '--new-password=p'],
+                          ['get', 'clients', '-r', 'hookrelay'], ['get', 'clients/0a0a0a0a-0000-4000-8000-000000000001', '-r', 'hookrelay'],
+                          ['get', 'clients/x/installation/providers/keycloak-oidc-keycloak-json'], ['get', 'realms/hookrelay'],
+                          ['get', 'users', '-r', 'hookrelay', '--fields', 'id,credentials'], ['get', 'users', '-r', 'other'],
+                          ['update', 'users/11111111-2222-3333-4444-555555555555', '-r', 'hookrelay', '-s', 'enabled=false'],
+                          ['delete', 'users/11111111-2222-3333-4444-555555555555', '-r', 'hookrelay']):
             with self.subTest(arguments=arguments[0]):
                 # When
                 result = self.run_script('gd-keycloak.py', 'kcadm', '--', *arguments, env=self.fake_env)
@@ -138,12 +143,31 @@ class GdKeycloakTest(case.GameDayCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertEqual(fakes.calls(self.fake_env), [])
 
+    def test_givenRunbookForms_whenKcadm_thenAllowed(self):
+        # Given
+        self.with_password()
+        user = '11111111-2222-3333-4444-555555555555'
+
+        for arguments in (['get', 'users', '-r', 'master', '-q', 'username=tmp-admin', '-q', 'exact=true', '--fields', 'id',
+                           '--format', 'csv', '--noquotes'],
+                          ['get', 'users', '-r', 'hookrelay', '-q', 'username=gd-'],
+                          ['get', 'users', '-r', 'hookrelay', '-q', 'email=gd-owner@mailbox.example.invalid', '-q', 'exact=true',
+                           '--fields', 'id,username,email,emailVerified,requiredActions'],
+                          ['update', f'users/{user}', '-r', 'hookrelay', '-s', 'emailVerified=true', '-s', 'requiredActions=[]'],
+                          ['delete', f'users/{user}', '-r', 'master']):
+            with self.subTest(arguments=' '.join(arguments[:2])):
+                # When
+                result = self.run_script('gd-keycloak.py', 'kcadm', '--', *arguments, env=self.fake_env)
+
+                # Then
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_givenShellMetacharacters_whenKcadm_thenPassedAsOneArgument(self):
         # Given
         self.with_password()
 
         # When
-        result = self.run_script('gd-keycloak.py', 'kcadm', '--', 'get', 'users', '-q', 'username=a;touch /tmp/x$(id)',
+        result = self.run_script('gd-keycloak.py', 'kcadm', '--', 'get', 'users', '-r', 'hookrelay', '-q', 'username=a;touch /tmp/x$(id)',
                                  env=self.fake_env)
 
         # Then
@@ -153,7 +177,7 @@ class GdKeycloakTest(case.GameDayCase):
 
     def test_givenNoPasswordFile_whenKcadm_thenNamesTheFile(self):
         # When
-        result = self.run_script('gd-keycloak.py', 'kcadm', '--', 'get', 'users', env=self.fake_env)
+        result = self.run_script('gd-keycloak.py', 'kcadm', '--', 'get', 'users', '-r', 'master', env=self.fake_env)
 
         # Then
         self.assertEqual(result.returncode, 2)
@@ -266,8 +290,8 @@ exec "${rest[@]}"
         out = subprocess.run(['docker', 'exec', self.name, 'cat', '/gd/argv.log'], capture_output=True, check=False).stdout
         return out.decode('utf-8', 'replace')
 
-    def test_givenPinnedKeycloak_whenCreateKcadmAndDelete_thenPasswordNeverInArgvOrOutput(self):
-        # When: the administrator is created, signs in through KC_CLI_PASSWORD, lists itself and is deleted
+    def test_givenPinnedKeycloak_whenCreateAdminAndKcadm_thenPasswordNeverInArgvOrOutput(self):
+        # When: the administrator is created (bootstrap-admin --password:env) and signs in through KC_CLI_PASSWORD
         created = self.run_script('gd-keycloak.py', 'create-admin', env=self.live_env, timeout=600)
         password = self.remember('kc-admin-password', self.read(self.values / 'kc-admin-password'))
         self.assertQuiet(created)

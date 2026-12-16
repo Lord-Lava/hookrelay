@@ -29,8 +29,8 @@ class GdMailboxTest(case.GameDayCase):
         self.password = self.put('mailbox-password', case.token(24))
         self.trusted = {'SSL_CERT_FILE': self.tls['ca']}
 
-    def serve(self, messages, cert='cert', key='key'):
-        server = fakes.FakeImap(self.tls[cert], self.tls[key], self.user, self.password, messages)
+    def serve(self, messages, cert='cert', key='key', trailing_meta=False):
+        server = fakes.FakeImap(self.tls[cert], self.tls[key], self.user, self.password, messages, trailing_meta=trailing_meta)
         self.addCleanup(server.close)
         self.put('mailbox-host', f'localhost:{server.port}')
         return server
@@ -66,6 +66,18 @@ class GdMailboxTest(case.GameDayCase):
         self.assertNotIn('SELECT', commands)
         fetches = [argument for command, argument in server.commands if command == 'UID' and 'FETCH' in argument]
         self.assertTrue(fetches and all('BODY.PEEK[' in argument for argument in fetches))
+
+    def test_givenServerSendingUidAfterTheBody_whenFetch_thenLinkWritten(self):
+        # Given
+        link = self.remember('link-trailing', accept_link())
+        self.serve([(NOW, fakes.invitation_message(self.member, link))], trailing_meta=True)
+
+        # When
+        result = self.fetch()
+
+        # Then
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.read(self.values / 'link-invitation') == link, 'the link was written')
 
     def test_givenMessageBeforeSince_whenFetch_thenNotUsedAndBoundedWait(self):
         # Given
