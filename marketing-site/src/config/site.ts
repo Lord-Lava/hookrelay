@@ -47,6 +47,10 @@ export const routes = {
   designPartners: '/design-partners/',
   privacy: '/privacy/',
   terms: '/terms/',
+  // The waitlist's utility pages (MW.4): reached from the form and from links in its mail only.
+  checkEmail: '/waitlist/check-email/',
+  confirm: '/confirm/',
+  manage: '/manage/',
 } as const;
 
 /** The primary navigation, in order. */

@@ -75,14 +75,11 @@ export const earlyAccess = {
   access: programme('access-line'),
   noAccess: programme('no-access'),
   heading: programme('cta-waitlist'),
-  previewTitle: ui('This is a preview'),
-  preview: site('This preview collects no data. The form below is disabled, and nothing you type is sent anywhere.'),
   form: {
     title: ui('Waitlist form'),
     email: ui('Work email'),
     emailHint: ui('Use the address you would like us to contact.'),
     partner: ui('Design-partner interest'),
-    disabled: site('The form is disabled in this preview.'),
   },
   meanwhileTitle: ui('Explore while you wait'),
   meanwhile: [
