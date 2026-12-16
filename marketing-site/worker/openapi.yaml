@@ -1,0 +1,419 @@
+openapi: 3.1.0
+# The contract of the waitlist API, served by the marketing site's Worker on the site's own origin
+# (MARKETING_WEBSITE_PLAN 11.4; ADR-042 decision 8). worker/test/contract.test.ts keeps it equal to
+# the handlers: the same paths and methods as the route table, and exactly the documented statuses and
+# problem codes per operation, each provoked by a fixture. Every response carries Cache-Control
+# no-store and X-Robots-Tag noindex, nofollow, and none sets a cookie. Errors are RFC 9457 problems
+# with type about:blank and a stable code member (no brand-bearing identifier, MW-D09).
+info:
+  title: Waitlist API
+  version: 1.0.0
+  description: >-
+    Same-origin API of the private-beta waitlist. Mutating routes need a JSON body of at most 4096
+    bytes (enforced while reading), an Origin equal to the site's origin and, when the browser sends
+    it, Sec-Fetch-Site same-origin; the one-click unsubscribe route alone is exempt from the Origin
+    check (RFC 8058). Under maintenance mode or a schema below the code's minimum every mutating route
+    answers 503 temporarily-unavailable and nothing is stored. 429 and 503 carry Retry-After in seconds.
+    Any other path under /api/ answers 404 not-found, and another method on a known path 405
+    method-not-allowed with Allow. An invalid Worker configuration answers every route 503
+    temporarily-unavailable.
+servers:
+  - url: /
+paths:
+  /api/v1/waitlist:
+    post:
+      operationId: submit
+      summary: Join the waitlist (double opt-in)
+      description: >-
+        The answer is byte-identical for a new, pending, confirmed or unsubscribed address. A filled
+        honeypot (company) is answered 202 and nothing is stored. mailDelayed is true while the global
+        send budget was already spent by the complete hours before the current one (the same for every
+        address, and unchanged by any submission of the current hour).
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Submission'
+      responses:
+        '202':
+          description: Stored; a confirmation mail is queued when one is due.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Accepted'
+        '400':
+          $ref: '#/components/responses/Problem'
+          x-codes: [invalid-request, invalid-email, unknown-notice-version]
+        '403':
+          $ref: '#/components/responses/Problem'
+          x-codes: [challenge-failed, origin-rejected]
+        '409':
+          $ref: '#/components/responses/Problem'
+          x-codes: [idempotency-key-reused]
+        '413':
+          $ref: '#/components/responses/Problem'
+          x-codes: [body-too-large]
+        '415':
+          $ref: '#/components/responses/Problem'
+          x-codes: [unsupported-media-type]
+        '429':
+          $ref: '#/components/responses/Problem'
+          x-codes: [rate-limited]
+        '503':
+          $ref: '#/components/responses/Problem'
+          x-codes: [temporarily-unavailable]
+  /api/v1/waitlist/confirmations:
+    post:
+      operationId: confirm
+      summary: Confirm an address with the token from the confirmation link
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Confirmation'
+      responses:
+        '200':
+          description: Confirmed. The follow-up token comes only with the first use of the token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Confirmed'
+        '400':
+          $ref: '#/components/responses/Problem'
+          x-codes: [invalid-request, invalid-link]
+        '403':
+          $ref: '#/components/responses/Problem'
+          x-codes: [origin-rejected]
+        '410':
+          $ref: '#/components/responses/Problem'
+          x-codes: [link-expired]
+        '413':
+          $ref: '#/components/responses/Problem'
+          x-codes: [body-too-large]
+        '415':
+          $ref: '#/components/responses/Problem'
+          x-codes: [unsupported-media-type]
+        '429':
+          $ref: '#/components/responses/Problem'
+          x-codes: [rate-limited]
+        '503':
+          $ref: '#/components/responses/Problem'
+          x-codes: [temporarily-unavailable]
+  /api/v1/waitlist/follow-up:
+    post:
+      operationId: followUp
+      summary: Save the optional enumerated answers once, within an hour of confirming
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FollowUp'
+      responses:
+        '204':
+          description: Saved.
+        '400':
+          $ref: '#/components/responses/Problem'
+          x-codes: [invalid-request, invalid-link]
+        '403':
+          $ref: '#/components/responses/Problem'
+          x-codes: [origin-rejected]
+        '410':
+          $ref: '#/components/responses/Problem'
+          x-codes: [link-expired]
+        '413':
+          $ref: '#/components/responses/Problem'
+          x-codes: [body-too-large]
+        '415':
+          $ref: '#/components/responses/Problem'
+          x-codes: [unsupported-media-type]
+        '429':
+          $ref: '#/components/responses/Problem'
+          x-codes: [rate-limited]
+        '503':
+          $ref: '#/components/responses/Problem'
+          x-codes: [temporarily-unavailable]
+  /api/v1/waitlist/unsubscribe:
+    post:
+      operationId: unsubscribe
+      summary: Unsubscribe with the manage token of a mail's manage link
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ManageToken'
+      responses:
+        '200':
+          description: Unsubscribed (also when already unsubscribed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Unsubscribed'
+        '400':
+          $ref: '#/components/responses/Problem'
+          x-codes: [invalid-request, invalid-link]
+        '403':
+          $ref: '#/components/responses/Problem'
+          x-codes: [origin-rejected]
+        '413':
+          $ref: '#/components/responses/Problem'
+          x-codes: [body-too-large]
+        '415':
+          $ref: '#/components/responses/Problem'
+          x-codes: [unsupported-media-type]
+        '429':
+          $ref: '#/components/responses/Problem'
+          x-codes: [rate-limited]
+        '503':
+          $ref: '#/components/responses/Problem'
+          x-codes: [temporarily-unavailable]
+  /api/v1/waitlist/unsubscribe/{oneClickToken}:
+    post:
+      operationId: oneClickUnsubscribe
+      summary: RFC 8058 one-click unsubscribe from the List-Unsubscribe header
+      description: >-
+        Exempt from the Origin check (a mailbox provider's server posts it). The path token can only
+        unsubscribe (ADR-042 exception B); a GET changes nothing.
+      parameters:
+        - name: oneClickToken
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^u1\.[1-9][0-9]{0,5}\.[0-9a-f-]{36}\.[1-9][0-9]{0,8}\.[A-Za-z0-9_-]{43}$'
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/OneClick'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/OneClick'
+      responses:
+        '200':
+          description: Unsubscribed (also when already unsubscribed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Unsubscribed'
+        '400':
+          $ref: '#/components/responses/Problem'
+          x-codes: [invalid-request, invalid-link]
+        '413':
+          $ref: '#/components/responses/Problem'
+          x-codes: [body-too-large]
+        '415':
+          $ref: '#/components/responses/Problem'
+          x-codes: [unsupported-media-type]
+        '429':
+          $ref: '#/components/responses/Problem'
+          x-codes: [rate-limited]
+        '503':
+          $ref: '#/components/responses/Problem'
+          x-codes: [temporarily-unavailable]
+  /api/v1/waitlist/erasure:
+    post:
+      operationId: erase
+      summary: Delete every record of the address (a manage token only; a one-click token is refused)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ManageToken'
+      responses:
+        '200':
+          description: Erased (also for an entry already erased).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Erased'
+        '400':
+          $ref: '#/components/responses/Problem'
+          x-codes: [invalid-request, invalid-link]
+        '403':
+          $ref: '#/components/responses/Problem'
+          x-codes: [origin-rejected]
+        '413':
+          $ref: '#/components/responses/Problem'
+          x-codes: [body-too-large]
+        '415':
+          $ref: '#/components/responses/Problem'
+          x-codes: [unsupported-media-type]
+        '429':
+          $ref: '#/components/responses/Problem'
+          x-codes: [rate-limited]
+        '503':
+          $ref: '#/components/responses/Problem'
+          x-codes: [temporarily-unavailable]
+  /api/v1/health:
+    get:
+      operationId: health
+      summary: Two booleans and nothing else
+      responses:
+        '200':
+          description: Serving.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '503':
+          description: Below the schema minimum or under maintenance mode.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+components:
+  responses:
+    Problem:
+      description: An RFC 9457 problem.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    Submission:
+      type: object
+      additionalProperties: false
+      required: [email, challengeToken, noticeVersion, formVersion]
+      properties:
+        email:
+          type: string
+          maxLength: 254
+        challengeToken:
+          type: string
+          minLength: 1
+          maxLength: 2048
+        noticeVersion:
+          type: string
+        formVersion:
+          type: string
+        designPartnerContact:
+          type: boolean
+          default: false
+        company:
+          type: string
+          description: The honeypot; must be empty.
+    Accepted:
+      type: object
+      additionalProperties: false
+      required: [status, mailDelayed]
+      properties:
+        status:
+          type: string
+          const: check-your-inbox
+        mailDelayed:
+          type: boolean
+    Confirmation:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{43}$'
+    Confirmed:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          const: confirmed
+        followUpToken:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{43}$'
+        followUpExpiresAt:
+          type: string
+          format: date-time
+    FollowUp:
+      type: object
+      additionalProperties: false
+      required: [followUpToken, formVersion]
+      properties:
+        followUpToken:
+          type: string
+        formVersion:
+          type: string
+        useCase:
+          type: string
+          enum: [add_outgoing_webhooks, replace_in_house, notify_partners, exploring]
+        monthlyVolume:
+          type: string
+          enum: [not_live, lt_100k, 100k_1m, 1m_10m, gt_10m]
+        receiverRegion:
+          type: string
+          enum: [india, asia_other, europe, north_america, mixed, unknown]
+        designPartnerContact:
+          type: boolean
+    ManageToken:
+      type: object
+      additionalProperties: false
+      required: [manageToken]
+      properties:
+        manageToken:
+          type: string
+          maxLength: 200
+    OneClick:
+      type: object
+      additionalProperties: false
+      required: [List-Unsubscribe]
+      properties:
+        List-Unsubscribe:
+          type: string
+          const: One-Click
+    Unsubscribed:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          const: unsubscribed
+    Erased:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          const: erased
+    Health:
+      type: object
+      additionalProperties: false
+      required: [status, schemaCurrent, maintenance]
+      properties:
+        status:
+          type: string
+          enum: [ok, unavailable]
+        schemaCurrent:
+          type: boolean
+        maintenance:
+          type: boolean
+    Problem:
+      type: object
+      additionalProperties: false
+      required: [type, title, status, code, requestId]
+      properties:
+        type:
+          type: string
+          const: about:blank
+        title:
+          type: string
+        status:
+          type: integer
+        code:
+          type: string
+        requestId:
+          type: string

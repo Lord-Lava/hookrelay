@@ -1,0 +1,20 @@
+Subject: Confirm your email address
+--- text
+PLACEHOLDER TEMPLATE, not reviewed and not for real mail.
+
+Confirm your email address for {productName}:
+{confirmUrl}
+
+The link expires 48 hours after you joined. If you received more than one of these emails, use the newest one. Older links may have expired.
+
+If you did not ask for this, you can ignore this email.
+
+Unsubscribe or delete your data: {manageUrl}
+Please do not forward this email: its links can unsubscribe or delete this address.
+--- html
+<p>PLACEHOLDER TEMPLATE, not reviewed and not for real mail.</p>
+<p>Confirm your email address for {productName}:<br><a href="{confirmUrl}">Confirm my email</a></p>
+<p>The link expires 48 hours after you joined. If you received more than one of these emails, use the newest one. Older links may have expired.</p>
+<p>If you did not ask for this, you can ignore this email.</p>
+<p><a href="{manageUrl}">Unsubscribe or delete your data</a></p>
+<p>Please do not forward this email: its links can unsubscribe or delete this address.</p>
