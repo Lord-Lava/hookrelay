@@ -16,7 +16,8 @@
     "backend/src/main/java/com/hookrelay/common/Brand.java",
     "config/keycloak/hookrelay-realm.local.json",
     "brand/generated/tokens.css",
-    "brand/generated/tokens.json"
+    "brand/generated/tokens.json",
+    "brand/generated/contrast.md"
   ],
   "skip": [
     { "path": "docs-site/node_modules/", "reason": "installed packages" },

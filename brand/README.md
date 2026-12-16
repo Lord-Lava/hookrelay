@@ -21,10 +21,11 @@ change later in their own approved product pull requests, are listed in `frozen-
 | `tokens/primitives.tokens.json` | Colour scales, font families, the type scale, weights, leading, tracking, space, radii, focus ring, durations, easings and breakpoints. Names are hue and step names, never brand names. |
 | `tokens/theme.dark.tokens.json`, `tokens/theme.light.tokens.json` | The semantic colour roles of each theme as references to primitives. Dark is the default. |
 | `tokens/contrast-pairs.json` | Every foreground and background pair a component may produce, with its WCAG 2.2 minimum (text 4.5:1, non-text 3:1). |
+| `tokens/legacy-aliases.json` | The dashboard's custom-property names that differ from the registry's, each with the role it reads (Design tokens). |
 | `templates/` | The templates of the generated source modules. |
 | `assets/fonts/` | The shared typefaces: Atkinson Hyperlegible Next and JetBrains Mono as Latin and Latin Extended variable subsets (WOFF2), their SIL OFL 1.1 licences, `SHA256SUMS` and `coverage.txt` (the code points each subset maps). Built, never edited (below). |
 | `tools/fonts/` | How the typefaces are built: the pinned upstream sources (`SOURCES`), the code points (`unicode-ranges.txt`), the subset script and `build-fonts.sh`. |
-| `generated/tokens.css`, `generated/tokens.json` | Generated: the tokens as `--hr-*` custom properties, and resolved per theme with every contrast ratio. |
+| `generated/tokens.css`, `generated/tokens.json`, `generated/contrast.md` | Generated: the tokens as `--hr-*` custom properties, resolved per theme with every contrast ratio, and the contrast record as a table. |
 | `test-fixtures/brand-matcher.json` | Matcher cases with a fictitious brand, run by both matchers (below). |
 
 ## Generated outputs
@@ -39,7 +40,7 @@ job, so an edited output, or a registry change without its outputs, fails the pu
 | `frontend/src/lib/brand.ts` | The dashboard's only brand module: titles, the sidebar and public-shell wordmark, copy, the audit log's system actor and the third-party notices heading. |
 | `backend/src/main/java/com/hookrelay/common/Brand.java` | `PRODUCT_NAME`: the webhook `User-Agent` (`<name>-Webhooks/1`), the email provider client's `User-Agent` and the default email product and sender name. The build refuses a `productName` that is not an RFC 9110 token (a name with a space), since it is the product token of both `User-Agent`s. |
 | `config/keycloak/hookrelay-realm.local.json` | The local realm: the beta template rendered by `render()` of `deploy/keycloak/bin/render-realm.py` with the registry's name, `http://localhost:3001` and `verifyEmail` false. |
-| `brand/generated/tokens.css`, `brand/generated/tokens.json` | The design tokens (below). |
+| `brand/generated/tokens.css`, `brand/generated/tokens.json`, `brand/generated/contrast.md` | The design tokens and their contrast record (below). |
 
 Values that live outside the generated files are **asserted** equal to the registry by
 `scripts/check-brand.py`: the backend's `hookrelay.notification.email.product-name` and the
@@ -169,19 +170,34 @@ and, for `:root[data-theme='system']`, under `prefers-color-scheme: light`; dura
 `prefers-reduced-motion: reduce`. Breakpoints are in the JSON only.
 
 Gates (the build stops on any): a known type and a valid value for every token, every alias naming
-a primitive, both themes defining the same roles, every role a colour, every pair of
-`contrast-pairs.json` at or above its minimum in both themes, and no brand string in a token file.
+a primitive, both themes defining the same roles, every role a colour, every legacy alias naming a
+role of both themes and none named like a registry property, every pair of `contrast-pairs.json` at
+or above its minimum in both themes, and no brand string in a token file. `generated/contrast.md`
+records every pair with its ratio in both themes and the lowest ratio per theme and kind.
 
 The values are those of the marketing site's Datasheet direction, which the dashboard's dark-first
 palette shares: the same primitives and the dashboard's full status sets (success, warning, danger,
 info and neutral, each with `-bg`, `-border` and `-banner-bg` under `color.status`; `info` is the
-dashboard's Queued state and its banners). The dashboard's other roles (current navigation item,
-tooltip, disabled controls, error text, invalid border, danger fill, the link inside a banner,
-backdrop and shadows) have no registry counterpart yet; the dashboard token step adds them here
-first. Adoption, each in its own reviewed change: the marketing site when it lands (below); the
-dashboard in its token step (MW-Q24), which replaces `frontend/src/styles/tokens.css` and its
-byte-equality test; the documentation site's colours first, its typefaces after a measured budget
-check. This change alters no dashboard colour.
+dashboard's Queued state and its banners). The dashboard token step (MW-Q24, 2026-12-16) added the
+roles only the dashboard had, with the dashboard's values: `color.text.error` and
+`color.text.on-danger`, `color.border.invalid`, `color.danger.fill` and `fill-hover`,
+`color.disabled.*`, `color.nav.current-*`, `color.tooltip.*` and `color.status.banner-link`, and the
+dashboard's contrast pairs that the marketing record did not hold (their `use` starts with
+`dashboard:`). It also raised the dark `color.surface.overlay` from `neutral-850` to `neutral-900`,
+the dashboard's reviewed value: dialogs and popovers hold hovered items, whose fill
+(`color.surface.hover`, `neutral-850`) must differ from the overlay. The marketing site defines that
+role but uses it nowhere. The dashboard's backdrop and shadows stay in its own stylesheet, as the
+marketing site keeps its own (values a surface owns).
+
+`legacy-aliases.json` lists the dashboard's custom-property names that differ from the registry's
+(`color-page` reads `color.surface.page`, `status-success-text` reads `color.status.success`, and so
+on; MW-D19 keeps the dashboard's names); its other colour names equal a registry property already.
+One former dashboard name was not kept: `--hr-color-surface-sunken` is the registry's darker figure
+plate, so the dashboard's code, JSON, skeleton and hover fills now read `--hr-color-surface-hover`.
+
+Adoption, each in its own reviewed change: the marketing site when it lands (below); the dashboard
+in its token step (MW-Q24); the documentation site's colours first, its typefaces after a measured
+budget check.
 
 ## Typefaces
 

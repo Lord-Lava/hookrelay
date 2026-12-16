@@ -142,7 +142,7 @@
   --hr-color-surface-plate: var(--hr-neutral-1000);
   --hr-color-surface-instrument: var(--hr-neutral-975);
   --hr-color-surface-module: var(--hr-neutral-900);
-  --hr-color-surface-overlay: var(--hr-neutral-850);
+  --hr-color-surface-overlay: var(--hr-neutral-900);
 
   --hr-color-text-primary: var(--hr-neutral-50);
   --hr-color-text-secondary: var(--hr-neutral-300);
@@ -151,14 +151,31 @@
   --hr-color-text-link: var(--hr-cyan-300);
   --hr-color-text-link-hover: var(--hr-cyan-200);
   --hr-color-text-on-accent: var(--hr-neutral-1000);
+  --hr-color-text-error: var(--hr-red-300);
+  --hr-color-text-on-danger: var(--hr-neutral-1000);
 
   --hr-color-border-subtle: var(--hr-neutral-800);
   --hr-color-border-strong: var(--hr-neutral-700);
   --hr-color-border-control: var(--hr-neutral-500);
+  --hr-color-border-invalid: var(--hr-red-400);
 
   --hr-color-accent-fill: var(--hr-cyan-400);
   --hr-color-accent-fill-hover: var(--hr-cyan-300);
   --hr-color-accent-line: var(--hr-cyan-300);
+
+  --hr-color-danger-fill: var(--hr-red-400);
+  --hr-color-danger-fill-hover: var(--hr-red-300);
+
+  --hr-color-disabled-bg: var(--hr-neutral-850);
+  --hr-color-disabled-text: var(--hr-neutral-300);
+  --hr-color-disabled-border: var(--hr-neutral-700);
+
+  --hr-color-nav-current-bg: var(--hr-cyan-950);
+  --hr-color-nav-current-text: var(--hr-cyan-100);
+  --hr-color-nav-current-bar: var(--hr-cyan-300);
+
+  --hr-color-tooltip-bg: var(--hr-neutral-50);
+  --hr-color-tooltip-text: var(--hr-neutral-950);
 
   --hr-color-focus-ring: var(--hr-cyan-300);
 
@@ -182,6 +199,7 @@
   --hr-color-status-neutral-bg: var(--hr-neutral-850);
   --hr-color-status-neutral-border: var(--hr-neutral-500);
   --hr-color-status-neutral-banner-bg: var(--hr-neutral-850);
+  --hr-color-status-banner-link: var(--hr-cyan-200);
 
   --hr-color-route: var(--hr-neutral-400);
 
@@ -219,14 +237,31 @@
   --hr-color-text-link: var(--hr-cyan-700);
   --hr-color-text-link-hover: var(--hr-cyan-800);
   --hr-color-text-on-accent: var(--hr-neutral-25);
+  --hr-color-text-error: var(--hr-red-700);
+  --hr-color-text-on-danger: var(--hr-neutral-25);
 
   --hr-color-border-subtle: var(--hr-neutral-200);
   --hr-color-border-strong: var(--hr-neutral-300);
   --hr-color-border-control: var(--hr-neutral-500);
+  --hr-color-border-invalid: var(--hr-red-700);
 
   --hr-color-accent-fill: var(--hr-cyan-700);
   --hr-color-accent-fill-hover: var(--hr-cyan-800);
   --hr-color-accent-line: var(--hr-cyan-600);
+
+  --hr-color-danger-fill: var(--hr-red-700);
+  --hr-color-danger-fill-hover: var(--hr-red-800);
+
+  --hr-color-disabled-bg: var(--hr-neutral-100);
+  --hr-color-disabled-text: var(--hr-neutral-600);
+  --hr-color-disabled-border: var(--hr-neutral-300);
+
+  --hr-color-nav-current-bg: var(--hr-cyan-50);
+  --hr-color-nav-current-text: var(--hr-cyan-800);
+  --hr-color-nav-current-bar: var(--hr-cyan-700);
+
+  --hr-color-tooltip-bg: var(--hr-neutral-950);
+  --hr-color-tooltip-text: var(--hr-neutral-25);
 
   --hr-color-focus-ring: var(--hr-cyan-700);
 
@@ -250,6 +285,7 @@
   --hr-color-status-neutral-bg: var(--hr-neutral-100);
   --hr-color-status-neutral-border: var(--hr-neutral-500);
   --hr-color-status-neutral-banner-bg: var(--hr-neutral-100);
+  --hr-color-status-banner-link: var(--hr-cyan-800);
 
   --hr-color-route: var(--hr-neutral-500);
 
@@ -288,14 +324,31 @@
     --hr-color-text-link: var(--hr-cyan-700);
     --hr-color-text-link-hover: var(--hr-cyan-800);
     --hr-color-text-on-accent: var(--hr-neutral-25);
+    --hr-color-text-error: var(--hr-red-700);
+    --hr-color-text-on-danger: var(--hr-neutral-25);
 
     --hr-color-border-subtle: var(--hr-neutral-200);
     --hr-color-border-strong: var(--hr-neutral-300);
     --hr-color-border-control: var(--hr-neutral-500);
+    --hr-color-border-invalid: var(--hr-red-700);
 
     --hr-color-accent-fill: var(--hr-cyan-700);
     --hr-color-accent-fill-hover: var(--hr-cyan-800);
     --hr-color-accent-line: var(--hr-cyan-600);
+
+    --hr-color-danger-fill: var(--hr-red-700);
+    --hr-color-danger-fill-hover: var(--hr-red-800);
+
+    --hr-color-disabled-bg: var(--hr-neutral-100);
+    --hr-color-disabled-text: var(--hr-neutral-600);
+    --hr-color-disabled-border: var(--hr-neutral-300);
+
+    --hr-color-nav-current-bg: var(--hr-cyan-50);
+    --hr-color-nav-current-text: var(--hr-cyan-800);
+    --hr-color-nav-current-bar: var(--hr-cyan-700);
+
+    --hr-color-tooltip-bg: var(--hr-neutral-950);
+    --hr-color-tooltip-text: var(--hr-neutral-25);
 
     --hr-color-focus-ring: var(--hr-cyan-700);
 
@@ -319,6 +372,7 @@
     --hr-color-status-neutral-bg: var(--hr-neutral-100);
     --hr-color-status-neutral-border: var(--hr-neutral-500);
     --hr-color-status-neutral-banner-bg: var(--hr-neutral-100);
+    --hr-color-status-banner-link: var(--hr-cyan-800);
 
     --hr-color-route: var(--hr-neutral-500);
 

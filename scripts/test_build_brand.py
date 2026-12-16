@@ -302,6 +302,76 @@ class BuildBrandTest(unittest.TestCase):
         # Then
         self.assertEqual([], missing)
 
+    def test_givenRepositoryThemes_whenLoaded_thenEveryDashboardOnlyRoleDefinedInBoth(self):
+        # Given: the dashboard roles that had no registry counterpart before its token step (MW-Q24)
+        expected = {('color', 'text', 'error'), ('color', 'text', 'on-danger'), ('color', 'border', 'invalid'),
+                    ('color', 'danger', 'fill'), ('color', 'danger', 'fill-hover'),
+                    ('color', 'disabled', 'bg'), ('color', 'disabled', 'text'), ('color', 'disabled', 'border'),
+                    ('color', 'nav', 'current-bg'), ('color', 'nav', 'current-text'), ('color', 'nav', 'current-bar'),
+                    ('color', 'tooltip', 'bg'), ('color', 'tooltip', 'text'), ('color', 'status', 'banner-link')}
+
+        for theme in ('dark', 'light'):
+            # Then
+            self.assertEqual(set(), expected - set(TOKENS[theme]), theme)
+
+    def test_givenDarkOverlay_whenResolved_thenRaisedAboveThePageAndDistinctFromTheHoverFill(self):
+        # Given: dialogs and popovers hold hovered items (the dashboard's switcher and menus)
+        def hex_of(*path):
+            return brand_registry.resolve(path, TOKENS['primitives'], TOKENS['dark'])
+
+        # When
+        overlay = hex_of('color', 'surface', 'overlay')
+
+        # Then
+        self.assertGreater(brand_registry.luminance(overlay), brand_registry.luminance(hex_of('color', 'surface', 'page')))
+        self.assertNotEqual(hex_of('color', 'surface', 'hover'), overlay)
+
+    def test_givenRepositoryLegacyAliases_whenGated_thenEveryAliasNamesARoleOfBothThemes(self):
+        # Given
+        aliases = TOKENS['aliases']
+
+        # Then: the dashboard's names that differ from the registry's (MW-D19 keeps them)
+        self.assertEqual('color.surface.page', aliases['color-page'])
+        self.assertEqual('color.status.success', aliases['status-success-text'])
+        self.assertGreaterEqual(len(aliases), 30)
+        for target in aliases.values():
+            self.assertIn(tuple(target.split('.')), TOKENS['dark'], target)
+
+    def test_givenLegacyAliasToAnUnknownRole_whenTokensBuilt_thenFails(self):
+        # Given
+        tokens = copy.deepcopy(TOKENS)
+        tokens['aliases']['color-page'] = 'color.surface.paper'
+
+        # When
+        problems = build_brand.token_problems(tokens)
+
+        # Then
+        self.assertEqual(1, len(problems))
+        self.assertIn('color.surface.paper', problems[0])
+
+    def test_givenLegacyAliasThatShadowsARegistryProperty_whenTokensBuilt_thenFails(self):
+        # Given: an alias named like a registry custom property would point the property at itself
+        tokens = copy.deepcopy(TOKENS)
+        tokens['aliases']['color-surface-page'] = 'color.surface.page'
+
+        # When
+        problems = build_brand.token_problems(tokens)
+
+        # Then
+        self.assertEqual(1, len(problems))
+        self.assertIn('--hr-color-surface-page', problems[0])
+
+    def test_givenContrastRecord_whenGenerated_thenEveryPairWithBothThemesAndItsMinimum(self):
+        # When
+        record = build_brand.outputs(BRAND, FROZEN, TOKENS)['brand/generated/contrast.md']
+
+        # Then: one table row per pair, each ratio at or above its minimum
+        rows = re.findall(r'^\| (\d+) \| `([a-z0-9.-]+)` \| `([a-z0-9.-]+)` \| ([\d.]+):1 \| ([\d.]+):1 \| ([\d.]+):1 \| ', record, re.M)
+        self.assertEqual(len(TOKENS['pairs']), len(rows))
+        for number, foreground, background, dark, light, minimum in rows:
+            self.assertGreaterEqual(min(float(dark), float(light)), float(minimum), number)
+        self.assertIn('Lowest ratio', record)
+
     def test_givenBrandStringInTokenFile_whenChecked_thenFails(self):
         # Given
         texts = {'primitives.tokens.json': json.dumps({'font': {'sans': {'$description': f'{BRAND["productName"]} face'}}})}

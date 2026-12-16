@@ -1,5 +1,5 @@
 {
-  "$description": "Every foreground/background pair a component may produce, with its WCAG 2.2 requirement (text 4.5:1, non-text 3:1), checked in both themes by scripts/build-brand.py. Taken from the marketing site's contrast record; the dashboard keeps its own record (docs/design/dashboard.md C.3) until it adopts these tokens.",
+  "$description": "Every foreground/background pair a component may produce, with its WCAG 2.2 requirement (text 4.5:1, non-text 3:1), checked in both themes by scripts/build-brand.py and recorded in brand/generated/contrast.md. The first pairs are the marketing site's contrast record; the pairs whose use starts with 'dashboard:' are the dashboard's that the marketing record did not already hold (its former docs/design/dashboard.md C.3, MW-Q24).",
   "pairs": [
     {
       "foreground": "color.text.primary",
@@ -426,6 +426,366 @@
       "background": "color.surface.page",
       "minimum": 3,
       "use": "dashboard: neutral badge edge"
+    },
+    {
+      "foreground": "color.text.primary",
+      "background": "color.surface.raised",
+      "minimum": 4.5,
+      "use": "dashboard: body text on subtle surface (sidebar, table header, hovered row)"
+    },
+    {
+      "foreground": "color.text.primary",
+      "background": "color.surface.hover",
+      "minimum": 4.5,
+      "use": "dashboard: body text on the hover surface (code, JSON, ghost, secondary and menu-item hover)"
+    },
+    {
+      "foreground": "color.text.secondary",
+      "background": "color.surface.raised",
+      "minimum": 4.5,
+      "use": "dashboard: secondary text on subtle surface"
+    },
+    {
+      "foreground": "color.text.secondary",
+      "background": "color.surface.hover",
+      "minimum": 4.5,
+      "use": "dashboard: secondary text on the hover surface (switcher hover)"
+    },
+    {
+      "foreground": "color.text.secondary",
+      "background": "color.surface.overlay",
+      "minimum": 4.5,
+      "use": "dashboard: secondary text on the overlay (dialog effect text, switcher roles)"
+    },
+    {
+      "foreground": "color.text.link",
+      "background": "color.surface.raised",
+      "minimum": 4.5,
+      "use": "dashboard: link on subtle surface (hovered table row)"
+    },
+    {
+      "foreground": "color.text.link",
+      "background": "color.surface.hover",
+      "minimum": 4.5,
+      "use": "dashboard: link on the hover surface"
+    },
+    {
+      "foreground": "color.text.link-hover",
+      "background": "color.surface.raised",
+      "minimum": 4.5,
+      "use": "dashboard: link hover on subtle surface"
+    },
+    {
+      "foreground": "color.text.link-hover",
+      "background": "color.surface.hover",
+      "minimum": 4.5,
+      "use": "dashboard: link hover on the hover surface"
+    },
+    {
+      "foreground": "color.text.link",
+      "background": "color.surface.overlay",
+      "minimum": 4.5,
+      "use": "dashboard: link on the overlay"
+    },
+    {
+      "foreground": "color.text.nav",
+      "background": "color.surface.hover",
+      "minimum": 4.5,
+      "use": "dashboard: sidebar item text, hover"
+    },
+    {
+      "foreground": "color.nav.current-text",
+      "background": "color.nav.current-bg",
+      "minimum": 4.5,
+      "use": "dashboard: current nav item text on its highlight"
+    },
+    {
+      "foreground": "color.text.on-danger",
+      "background": "color.danger.fill",
+      "minimum": 4.5,
+      "use": "dashboard: danger button label"
+    },
+    {
+      "foreground": "color.text.on-danger",
+      "background": "color.danger.fill-hover",
+      "minimum": 4.5,
+      "use": "dashboard: danger button label, hover"
+    },
+    {
+      "foreground": "color.text.error",
+      "background": "color.surface.page",
+      "minimum": 4.5,
+      "use": "dashboard: field error and ghost danger label on page"
+    },
+    {
+      "foreground": "color.text.error",
+      "background": "color.surface.raised",
+      "minimum": 4.5,
+      "use": "dashboard: ghost danger label (Remove, Leave) in a hovered table row"
+    },
+    {
+      "foreground": "color.danger.fill-hover",
+      "background": "color.surface.hover",
+      "minimum": 4.5,
+      "use": "dashboard: ghost danger label, hover"
+    },
+    {
+      "foreground": "color.text.error",
+      "background": "color.surface.overlay",
+      "minimum": 4.5,
+      "use": "dashboard: error text in a dialog"
+    },
+    {
+      "foreground": "color.tooltip.text",
+      "background": "color.tooltip.bg",
+      "minimum": 4.5,
+      "use": "dashboard: tooltip text (RelativeTime, TruncatedText)"
+    },
+    {
+      "foreground": "color.disabled.text",
+      "background": "color.disabled.bg",
+      "minimum": 4.5,
+      "use": "dashboard: disabled control label (exempt, informative)"
+    },
+    {
+      "foreground": "color.status.banner-link",
+      "background": "color.status.success-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: link inside success banner"
+    },
+    {
+      "foreground": "color.status.banner-link",
+      "background": "color.status.warning-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: link inside warning banner"
+    },
+    {
+      "foreground": "color.status.banner-link",
+      "background": "color.status.danger-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: link inside danger banner"
+    },
+    {
+      "foreground": "color.status.banner-link",
+      "background": "color.status.info-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: link inside info banner"
+    },
+    {
+      "foreground": "color.status.banner-link",
+      "background": "color.status.neutral-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: link inside neutral banner (no banner uses it today)"
+    },
+    {
+      "foreground": "color.status.warning",
+      "background": "color.surface.hover",
+      "minimum": 4.5,
+      "use": "dashboard: one-time secret value: warning text on its box on the hover surface inside the warning banner"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.surface.raised",
+      "minimum": 3,
+      "use": "dashboard: focus ring against subtle surface"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.surface.hover",
+      "minimum": 3,
+      "use": "dashboard: focus ring against the hover surface"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.surface.overlay",
+      "minimum": 3,
+      "use": "dashboard: focus ring against the overlay"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.nav.current-bg",
+      "minimum": 3,
+      "use": "dashboard: focus ring against current nav highlight"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.status.success-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: focus ring against success banner"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.status.warning-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: focus ring against warning banner"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.status.danger-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: focus ring against danger banner"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.status.info-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: focus ring against info banner"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.status.neutral-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: focus ring against neutral banner (no banner uses it today)"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.surface.raised",
+      "minimum": 3,
+      "use": "dashboard: control border on subtle surface (hovered row, sidebar switcher)"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.surface.hover",
+      "minimum": 3,
+      "use": "dashboard: control border on its hover fill"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.surface.overlay",
+      "minimum": 3,
+      "use": "dashboard: control and secondary button border on the overlay (dialog Cancel)"
+    },
+    {
+      "foreground": "color.accent.fill",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "dashboard: primary button fill against page"
+    },
+    {
+      "foreground": "color.accent.fill",
+      "background": "color.surface.raised",
+      "minimum": 3,
+      "use": "dashboard: primary button fill against subtle surface"
+    },
+    {
+      "foreground": "color.accent.fill",
+      "background": "color.surface.overlay",
+      "minimum": 3,
+      "use": "dashboard: primary button fill against the overlay (idle warning)"
+    },
+    {
+      "foreground": "color.accent.fill-hover",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "dashboard: primary button hover fill against page"
+    },
+    {
+      "foreground": "color.danger.fill",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "dashboard: danger button fill against page"
+    },
+    {
+      "foreground": "color.danger.fill",
+      "background": "color.surface.overlay",
+      "minimum": 3,
+      "use": "dashboard: danger button fill and dialog icon against the overlay"
+    },
+    {
+      "foreground": "color.danger.fill-hover",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "dashboard: danger button hover fill against page"
+    },
+    {
+      "foreground": "color.border.invalid",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "dashboard: invalid field border on page"
+    },
+    {
+      "foreground": "color.nav.current-bar",
+      "background": "color.surface.raised",
+      "minimum": 3,
+      "use": "dashboard: current nav item bar against sidebar"
+    },
+    {
+      "foreground": "color.nav.current-bar",
+      "background": "color.nav.current-bg",
+      "minimum": 3,
+      "use": "dashboard: current nav item bar against its highlight"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.status.success-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: secondary button border inside a success banner"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.status.warning-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: secondary button border inside a warning banner"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.status.danger-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: secondary button border inside a danger banner"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.status.info-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: secondary button border inside a info banner"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.status.neutral-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: secondary button border inside a neutral banner (no banner uses it today)"
+    },
+    {
+      "foreground": "color.status.success-border",
+      "background": "color.status.success-bg",
+      "minimum": 3,
+      "use": "dashboard: status badge border, success, against its fill"
+    },
+    {
+      "foreground": "color.status.warning-border",
+      "background": "color.status.warning-bg",
+      "minimum": 3,
+      "use": "dashboard: status badge border, warning, against its fill"
+    },
+    {
+      "foreground": "color.status.danger-border",
+      "background": "color.status.danger-bg",
+      "minimum": 3,
+      "use": "dashboard: status badge border, danger, against its fill"
+    },
+    {
+      "foreground": "color.status.info-border",
+      "background": "color.status.info-bg",
+      "minimum": 3,
+      "use": "dashboard: status badge border, info, against its fill"
+    },
+    {
+      "foreground": "color.status.neutral-border",
+      "background": "color.status.neutral-bg",
+      "minimum": 3,
+      "use": "dashboard: status badge border, neutral, against its fill"
+    },
+    {
+      "foreground": "color.status.success-border",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "dashboard: banner left rule, success, against page"
+    },
+    {
+      "foreground": "color.status.danger-border",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "dashboard: banner left rule, danger, and the danger-zone border, against page"
     }
   ]
 }

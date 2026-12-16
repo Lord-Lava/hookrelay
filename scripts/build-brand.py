@@ -12,9 +12,11 @@ Outputs (brand/check-scope.json lists the same set under "generated"):
                                                   verifyEmail false
   brand/generated/tokens.css                      the design tokens as --hr-* custom properties
   brand/generated/tokens.json                     the same tokens resolved, with every contrast ratio
+  brand/generated/contrast.md                     the contrast record: every pair in both themes
 
 Token gates (any failure stops the build): every token has a known type and a valid value, every
-alias resolves to a primitive, both themes define the same roles, every role is a colour, every pair
+alias resolves to a primitive, both themes define the same roles, every role is a colour, every
+legacy alias of brand/tokens/legacy-aliases.json names a role of both themes, every pair
 of brand/tokens/contrast-pairs.json meets its minimum in both themes, no token file names the
 brand, and every file of the shared typefaces (brand/assets/fonts/) has the SHA-256 that its
 SHA256SUMS records, with no unrecorded file beside them.
@@ -232,6 +234,7 @@ def token_problems(tokens):
             reference = brand_registry.ALIAS.match(token['$value'])
             if reference and tuple(reference[1].split('.')) not in primitives:
                 problems.append(f'theme {theme}: role {dotted(path)} must name a primitive')
+    problems += alias_problems(tokens)
     if problems:
         return problems
     for pair in tokens['pairs']:
@@ -246,6 +249,29 @@ def token_problems(tokens):
             if ratio < pair['minimum']:
                 problems.append(f'contrast {theme}: {pair["use"]}: {pair["foreground"]} on {pair["background"]} is'
                                 f' {ratio:.2f}:1, below {pair["minimum"]}:1')
+    return problems
+
+
+def registry_css_names(tokens):
+    """Every custom property the registry itself defines (primitives and theme roles)."""
+    return ({css_name(path, True) for path in tokens['primitives'] if path[0] != 'breakpoint'}
+            | {css_name(path, False) for theme in ('dark', 'light') for path in tokens[theme]})
+
+
+def alias_problems(tokens):
+    """The legacy aliases' violations: each names a role of both themes, and none is named like a
+    registry custom property (it would shadow that property or point it at itself)."""
+    problems = []
+    defined = registry_css_names(tokens)
+    for name, target in tokens['aliases'].items():
+        if not isinstance(name, str) or not brand_registry.SEGMENT.match(name):
+            problems.append(f'legacy alias {name!r}: not a lower-case hyphenated name')
+            continue
+        if CSS_PREFIX + name in defined:
+            problems.append(f'legacy alias {name}: {CSS_PREFIX}{name} is already a registry custom property')
+        path = tuple(target.split('.')) if isinstance(target, str) else ()
+        if any(path not in tokens[theme] for theme in ('dark', 'light')):
+            problems.append(f'legacy alias {name}: {target!r} is not a role of both themes')
     return problems
 
 
@@ -324,6 +350,37 @@ def tokens_json(tokens):
     return json.dumps(resolved, indent=2) + '\n'
 
 
+def contrast_record(tokens):
+    """brand/generated/contrast.md: every pair of contrast-pairs.json with its ratio in both themes."""
+    primitives = tokens['primitives']
+    rows, lowest = [], {}
+    for number, pair in enumerate(tokens['pairs'], start=1):
+        ratios = {}
+        for theme in ('dark', 'light'):
+            ratios[theme] = brand_registry.contrast(
+                brand_registry.resolve(tuple(pair['foreground'].split('.')), primitives, tokens[theme]),
+                brand_registry.resolve(tuple(pair['background'].split('.')), primitives, tokens[theme]))
+            kind = 'text' if pair['minimum'] >= 4.5 else 'non-text'
+            if (theme, kind) not in lowest or ratios[theme] < lowest[(theme, kind)][0]:
+                lowest[(theme, kind)] = (ratios[theme], number, pair['use'])
+        rows.append(f'| {number} | `{pair["foreground"]}` | `{pair["background"]}` | {ratios["dark"]:.2f}:1 |'
+                    f' {ratios["light"]:.2f}:1 | {number_text(pair["minimum"])}:1 | {pair["use"]} |')
+    summary = [f'- **{theme.capitalize()}, {kind}:** {ratio:.2f}:1 (row {number}, {use})'
+               for theme in ('dark', 'light') for kind in ('text', 'non-text')
+               for ratio, number, use in [lowest[(theme, kind)]]]
+    return '\n'.join([
+        '# Contrast of the design tokens', '',
+        f'<!-- {GENERATED_NOTE} -->', '',
+        'Every foreground and background pair of `brand/tokens/contrast-pairs.json`, resolved in both themes',
+        'and measured with the WCAG 2.x relative-luminance formula (`contrast()` in `scripts/brand_registry.py`).',
+        'Requirements (WCAG 2.2 AA): text 4.5:1, non-text 3:1 (WCAG 1.4.3 and 1.4.11). The build stops when a',
+        'pair is below its minimum in either theme, so every row below meets it. System follows the dark',
+        'column, or the light column on a device that prefers light.', '',
+        '| # | Foreground | Background | Dark | Light | Minimum | Use |',
+        '|---|---|---|---|---|---|---|', *rows, '',
+        'Lowest ratio per theme and kind:', '', *summary, ''])
+
+
 # ---------------------------------------------------------------------------------------------------
 # Build, check and rehearsal.
 
@@ -339,6 +396,7 @@ def outputs(brand, frozen, tokens):
         'config/keycloak/hookrelay-realm.local.json': local_realm(brand),
         'brand/generated/tokens.css': tokens_css(tokens),
         'brand/generated/tokens.json': tokens_json(tokens),
+        'brand/generated/contrast.md': contrast_record(tokens),
     }
 
 
@@ -400,7 +458,7 @@ def rehearse(brand, frozen, tokens):
         problems += [f'rehearsal: {relative}:{line}: "{match}" is still the current brand'
                      for line, match in brand_registry.findings(scanned, names, spellings, allowed)]
     current = outputs(brand, frozen, tokens)
-    for relative in ('brand/generated/tokens.css', 'brand/generated/tokens.json'):
+    for relative in ('brand/generated/tokens.css', 'brand/generated/tokens.json', 'brand/generated/contrast.md'):
         if built[relative] != current[relative]:
             problems.append(f'rehearsal: {relative} changes with the brand; tokens must not carry it')
     return problems
