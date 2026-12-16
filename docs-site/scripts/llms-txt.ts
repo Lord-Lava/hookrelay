@@ -338,7 +338,6 @@ function releaseOf(dist: string): { indexable: boolean; archive: boolean } {
 export function emit(dist: string, options: Options): string[] {
   const { indexable, archive } = releaseOf(dist);
   const file = path.join(dist, LLMS_FILE);
-  const present = existsSync(file);
   if (!options.check) {
     if (!indexable) {
       rmSync(file, { force: true });
@@ -348,14 +347,16 @@ export function emit(dist: string, options: Options): string[] {
     if (problems.length === 0) writeFileSync(file, text);
     return problems;
   }
+  // Read once through one descriptor (no check-then-read on the path, CodeQL js/file-system-race).
+  const published = readRegularFile(file);
   if (!indexable) {
-    const problems = present ? [`llms: ${LLMS_FILE} is published by a build that is not indexable`] : [];
+    const problems = published !== null || existsSync(file) ? [`llms: ${LLMS_FILE} is published by a build that is not indexable`] : [];
     // An archived copy's canonical links name the latest documentation; it never has an index.
     return archive ? problems : [...problems, ...generate(dist, options).problems];
   }
   const { text, problems } = generate(dist, options);
-  if (!present) problems.push(`llms: the indexable build has no ${LLMS_FILE}`);
-  else if (readFileSync(file, 'utf8') !== text) problems.push(`llms: ${LLMS_FILE} differs from the index generated from this build`);
+  if (published === null) problems.push(`llms: the indexable build has no ${LLMS_FILE}`);
+  else if (published.toString('utf8') !== text) problems.push(`llms: ${LLMS_FILE} differs from the index generated from this build`);
   return problems;
 }
 

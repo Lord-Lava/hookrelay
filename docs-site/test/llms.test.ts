@@ -2,7 +2,7 @@
 // generated at build time from the public page manifest, written only into an indexable build, and
 // refused by the gate when it lists anything but a built, published page of the site.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { wireContract } from '../src/brand.ts';
@@ -359,6 +359,22 @@ describe('llms.txt index', () => {
     // Then
     assert.match(emit(missing, { ...options(missing), check: true }).join('\n'), /the indexable build has no llms\.txt/);
     assert.match(emit(stale, { ...options(stale), check: true }).join('\n'), /llms\.txt differs from the index generated from this build/);
+  });
+
+  test('givenDirectoryNamedLlmsTxt_whenChecked_thenRefusedInEitherBuild', () => {
+    // Given: a non-regular file of that name, which the gate reads nothing from
+    const noindex = dist(false);
+    const indexable = dist(true);
+    mkdirSync(path.join(noindex, LLMS_FILE));
+    mkdirSync(path.join(indexable, LLMS_FILE));
+
+    // When
+    const refusedNoindex = emit(noindex, { ...options(noindex), check: true }).join('\n');
+    const refusedIndexable = emit(indexable, { ...options(indexable), check: true }).join('\n');
+
+    // Then
+    assert.match(refusedNoindex, /llms\.txt is published by a build that is not indexable/);
+    assert.match(refusedIndexable, /the indexable build has no llms\.txt/);
   });
 
   test('givenNoindexBuild_whenChecked_thenTheWouldBeIndexIsStillValidated', () => {
