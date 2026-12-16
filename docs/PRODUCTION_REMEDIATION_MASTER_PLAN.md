@@ -5682,7 +5682,7 @@ GD-1 Broker outage (15 min). Injection: `docker compose -f deploy/compose.prod.y
 
 GD-2 Database outage (5 min). Injection: `stop postgres` under load. Expected: ingest returns `503` `application/problem+json` with `Retry-After` (R3.4), never `500`, never an exception class name (≥100 sampled responses from the generator's histogram); readiness DOWN within one probe interval; liveness UP; `docker inspect --format '{{.RestartCount}}' <backend container>` stays 0 (no process exit); the consumer pauses and rejects nothing (broker DLQ depth unchanged via `rabbitmqctl list_queues name messages`); dispatcher/housekeeping log bounded warnings. Recovery: `start postgres`; readiness UP ≤ 60 s; consumer resumes; deliveries that were `IN_PROGRESS` are recovered (`delivery_attempts.error_code = 'LEASE_EXPIRED'`, outcome `UNKNOWN`) and re-sent — duplicates recorded; 2 min after recovery `SELECT count(*) FROM deliveries WHERE status = 'IN_PROGRESS' AND lease_expires_at < clock_timestamp() - interval '10 seconds'` → 0; `flyway_schema_history` unchanged. Alert: `HookRelayDbPoolTimeouts` (critical) and `HookRelayDbPoolPending` fire — R6.3 defines no readiness-based rule; a database outage surfaces as Hikari acquisition timeouts. Runbook: `database-outage.md`.
 
-GD-3 Backlog recovery and tenant isolation (25 min). Phase a: receiver `http503` for tenant A's endpoint, `ok` for B, load to both for 10 min. Expected: A's deliveries cycle `IN_PROGRESS → RETRY_SCHEDULED` with attempt gaps matching the first three D-04 steps (`10s, 1m, 5m` ± 50 % jitter, measured from `delivery_attempts.started_at`); B's p99 ≤ 2× baseline throughout; per-endpoint concurrency 1 (no overlapping requests for one endpoint in the ledger, D-02); `HookRelayDispatchLagWarning` fires if its threshold is crossed (record) — R6.3 has no retry-rate rule. Phase b: receiver `slowdrip` for A for 5 min: attempts end as `RETRYABLE_FAILURE`/`TIMEOUT` at `totalTimeout` (default 10 s, R3.1), `M_LEASE_EXPIRED` does not increase, B unaffected. Phase c: receiver `ok`: A's backlog drains; record drain time and B's p99 during the drain (H-09). Runbooks: outbox backlog (if triggered), retry storm/DLQ growth.
+GD-3 Backlog recovery and tenant isolation (25 min). Phase a: receiver `http503` for tenant A's endpoint, `ok` for B, load to both for 10 min (amended 2026-12-16, section O: tenant A at 4 events per second in phase a). Expected: A's deliveries cycle `IN_PROGRESS → RETRY_SCHEDULED` with attempt gaps matching the first three D-04 steps (`10s, 1m, 5m` ± 50 % jitter, measured from `delivery_attempts.started_at`); B's p99 ≤ 2× baseline throughout; per-endpoint concurrency 1 (no overlapping requests for one endpoint in the ledger, D-02); `HookRelayDispatchLagWarning` fires if its threshold is crossed (record) — R6.3 has no retry-rate rule. Phase b: receiver `slowdrip` for A for 5 min: attempts end as `RETRYABLE_FAILURE`/`TIMEOUT` at `totalTimeout` (default 10 s, R3.1), `M_LEASE_EXPIRED` does not increase, B unaffected. Phase c: receiver `ok`: A's backlog drains; record drain time and B's p99 during the drain (H-09). Runbooks: outbox backlog (if triggered), retry storm/DLQ growth.
 
 GD-4 Restore drill (destructive; staging only). (1) Under load, run the R8.5 backup script (`scripts/backup/<backup script>` — verify name), record the backup's `sha256sum` and UTC time T_b; (2) snapshot table counts (`events`, `event_fanouts`, `deliveries`, `delivery_attempts`, `delivery_cycles`, `outbox_messages`, `endpoints`, `api_keys`); (3) keep ingesting for 5 min, stop the stack, remove the PostgreSQL volume after an explicit operator confirmation; (4) restore with the R8.5 restore script into a fresh volume; (5) start the stack; RTO = stop → readiness UP; (6) verify: Flyway validates and the app starts, table counts equal the T_b snapshot, API keys authenticate, a dead-lettered delivery can be replayed (G9/G10), `IN_PROGRESS` rows from T_b are recovered by lease expiry (duplicates recorded); (7) RPO = events ingested after T_b are gone — count them from the generator's log and record the number. Runbook: `restore-from-backup.md` (R8.6 #10).
 
@@ -5720,7 +5720,7 @@ The game day is scripted-manual, not JUnit. Automated remnants: (a) `promtool te
 | 2 | GD-1 detection | backlog/age alert `firing` with TTA ≤ rule `for` + 2 scrape intervals; inactive again after drain | `/api/v1/alerts` samples | FAIL if not firing or no reset | JSON samples |
 | 3 | GD-2 contract | 100 % of ≥100 sampled ingest responses are 503 problem+json with `Retry-After`; 0 status 500; backend `RestartCount` 0 (amended 2026-12-15, section O: the COMMIT case) | histogram, `docker inspect` | FAIL on any 500 or restart | outputs |
 | 4 | GD-2 recovery | readiness UP ≤ 60 s after start; 0 stale IN_PROGRESS rows after 2 min; DLQ depth unchanged | curl loop, psql, rabbitmqctl | FAIL otherwise | outputs |
-| 5 | GD-3 isolation | tenant B p99 ≤ 2× baseline in phases a, b, c; 0 LEASE_EXPIRED attempts in phase b; A's attempt gaps within D-04 ± 50 % | ledger latency, psql | FAIL on any violation | tables |
+| 5 | GD-3 isolation | tenant B p99 ≤ 2× baseline in phases a, b, c; 0 LEASE_EXPIRED attempts in phase b; A's attempt gaps within D-04 ± 50 % (amended 2026-12-16, section O: phase a's load and how its gaps are judged, C5a) | ledger latency, psql | FAIL on any violation | tables |
 | 6 | GD-3 ordering | 0 overlapping requests per endpoint in the ledger | ledger analysis | FAIL on any overlap | script output |
 | 7 | GD-4 restore | restore exit 0; checksum verified; counts equal T_b snapshot; app starts with Flyway validation; keys authenticate; replay works; RTO ≤ runbook target; RPO recorded as a number | step outputs | FAIL on any mismatch or RTO > target | drill log |
 | 8 | GD-5 alerts | all R6.3 alert rules in `deploy/alerts/hookrelay.rules.yml` fired (live or promtool) and every `runbook_url` resolves | rule inventory table | FAIL if any rule unexercised or dangling | table |
@@ -5831,6 +5831,41 @@ synthetic-data rules change.
   on two things: the agent having written and edited none of the runbooks, and the maintainer's
   post-run signature of the deviation log, which stays required, unchanged. Without the signature,
   criterion 9 is not met.
+
+**Amendment of 2026-12-16: criterion 5, phase a.** Decided by the maintainer on 2026-12-16 ("Amend
+the criterion"), before game day 3, for game day 3 and every later run. The executable form is the
+procedure's decision C5a (`docs/operations/staging-game-day.md`, sections 2 and 7, GD-3) with
+`gd-attempts.py` (section 3). The records of 2026-12-13 and 2026-12-14 keep their verdicts.
+
+- **Why.** `rate-per-project-per-second` (20 starts per second per project on each instance) caps a
+  project whose only endpoint fails. At 10 events per second, phase a asks that endpoint for up to
+  about 40 attempts per second, so on one instance its retries queue behind the limit and leave
+  D-04's tolerance whatever the lane's speed. Game day 2's attempts export shows exactly that:
+  never more than 20 starts in one second.
+- **Production unchanged.** No default changes. The public contract states, from the next release,
+  that an attempt can start later than its scheduled time while a project's due deliveries exceed
+  the dispatcher's per-project start rate. Whether to raise the limit is left to a separate
+  capacity ADR.
+- **Load.** In phase a tenant A sends 4 events per second. The failing endpoint's nominal demand
+  then rises to 16 attempts per second, within the limit on one instance. Tenant B and tenant A's
+  phases b and c load are unchanged.
+- **Judging.** Every phase-a gap is judged with D-04's unchanged bound. Each retry's due time comes
+  from the backend's `Delivery attempt finished` line, and each gap outside the bound gets exactly
+  one pre-registered class. Only the class `start_rate` is excused: the due time lay within the
+  band, and the start came so late that the gap left it while the limit held the project (at least
+  the limit minus 2 starts in the second before, and at least 0.8 times the limit per second while
+  it waited). The excused gaps, together with the existing slow-attempt exclusions, may be at most
+  1 % of the gaps.
+- **Verdict, in this order.** Phase a's part fails on any other gap outside the bound, on an early
+  start, on a lease expiry of the project in phase a, or on a missing attempt number. It is not met
+  when more gaps are excused, or when a check fails: the load, no other endpoint of the project,
+  one instance on default settings, a minimum of judged gaps per step, a complete backend log.
+  Otherwise it passes.
+- **Unchanged.** Criterion 5's B p99 bound in all phases and its `LEASE_EXPIRED` part, every other
+  criterion, bound and gate rule, C3, P7 and P11. The procedure states what is measured on a
+  different load: in phase a, B's p99 is measured beside about 26 attempt starts per second instead
+  of 30; tenant A's phases b and c come from a second generator at the old rate; and phase c's drain
+  starts with fewer of phase a's deliveries.
 
 
 #### Step R9.3 — Independent re-audit and release decision memo
@@ -9719,7 +9754,7 @@ TESTS TO WRITE
 None in Java. If deploy/alerts has rules without promtool unit tests, add deploy/alerts/tests/*.yml cases: Given a series above the threshold for the for-duration, When evaluated, Then the alert fires with the expected labels and runbook_url (owned by R6.3; add here only if missing and say so).
 
 ACCEPTANCE CRITERIA
-1. GD-1: 0 non-202 ingest responses, readiness UP throughout, backlog to 0 within 1.5x the R5.4 prediction, every event in the ledger. 2. GD-1 alert firing with TTA <= for + 2 scrape intervals and reset after drain. 3. GD-2: 100 % of >= 100 sampled responses are 503 problem+json with Retry-After, zero 500s, RestartCount 0 (amended 2026-12-15, Step R9.2 section O: the COMMIT case). 4. GD-2 readiness UP <= 60 s after start, no stale IN_PROGRESS rows after 2 min, DLQ unchanged. 5. GD-3: B p99 <= 2x baseline in all phases, 0 LEASE_EXPIRED in phase b, A's gaps within D-04 +/- 50 %. 6. GD-3: 0 overlapping requests per endpoint. 7. GD-4: restore exit 0, checksum verified, counts equal snapshot, Flyway validates, keys authenticate, replay works, RTO <= runbook target, RPO recorded. 8. GD-5: all R6.3 alert rules in deploy/alerts/hookrelay.rules.yml fired (live or promtool) with resolving runbook_url. 9. GD-6: the nine runbooks exercised by GD-1..GD-6 (listed in step 9 plus restore-from-backup) completed by a non-author with 0 blocking deviations after fixes (amended 2026-12-15, Step R9.2 section O: the delegated operator, the log signed by the maintainer). 10. GD-7: private/metadata egress refused, public 443 allowed, 9090 unreachable externally. 11. GD-7: restart-attributed LEASE_EXPIRED = 0 or explained. 12. Evidence contains no secrets (grep for whsec_, hr_live_, SIGNING_ENCRYPTION_KEY= returns nothing). 13. All defects filed with owner step IDs; blocking ones fixed and re-run.
+1. GD-1: 0 non-202 ingest responses, readiness UP throughout, backlog to 0 within 1.5x the R5.4 prediction, every event in the ledger. 2. GD-1 alert firing with TTA <= for + 2 scrape intervals and reset after drain. 3. GD-2: 100 % of >= 100 sampled responses are 503 problem+json with Retry-After, zero 500s, RestartCount 0 (amended 2026-12-15, Step R9.2 section O: the COMMIT case). 4. GD-2 readiness UP <= 60 s after start, no stale IN_PROGRESS rows after 2 min, DLQ unchanged. 5. GD-3: B p99 <= 2x baseline in all phases, 0 LEASE_EXPIRED in phase b, A's gaps within D-04 +/- 50 % (amended 2026-12-16, Step R9.2 section O: phase a's load and judging, C5a). 6. GD-3: 0 overlapping requests per endpoint. 7. GD-4: restore exit 0, checksum verified, counts equal snapshot, Flyway validates, keys authenticate, replay works, RTO <= runbook target, RPO recorded. 8. GD-5: all R6.3 alert rules in deploy/alerts/hookrelay.rules.yml fired (live or promtool) with resolving runbook_url. 9. GD-6: the nine runbooks exercised by GD-1..GD-6 (listed in step 9 plus restore-from-backup) completed by a non-author with 0 blocking deviations after fixes (amended 2026-12-15, Step R9.2 section O: the delegated operator, the log signed by the maintainer). 10. GD-7: private/metadata egress refused, public 443 allowed, 9090 unreachable externally. 11. GD-7: restart-attributed LEASE_EXPIRED = 0 or explained. 12. Evidence contains no secrets (grep for whsec_, hr_live_, SIGNING_ENCRYPTION_KEY= returns nothing). 13. All defects filed with owner step IDs; blocking ones fixed and re-run.
 
 OUT OF SCOPE
 Fixing defects, publishing capacity targets (R5.4), penetration testing, Kubernetes, customer data, the beta host.
@@ -9746,7 +9781,7 @@ FINAL REPORT FORMAT
 
 PASS/FAIL RULE
 PASS when all 13 criteria hold. CONDITIONAL PASS when criteria 1-7 and 10-12 hold and at most two non-blocking deviations under 8, 9, 13 are fixed in open, linked PRs with a dated re-run. FAIL on any 500 under DB outage, any missing event after broker recovery, any successful egress probe, a failed restore, or a runbook a non-author could not complete. Do not proceed to R9.3 before PASS or CONDITIONAL PASS.
-Maintainer amendments of 2026-12-15 (Step R9.2, section O) apply to criteria 3 and 9 and to this rule's "any 500 under DB outage"; the amendment of 2026-12-16 (section O: the delegated conductor) applies to criterion 9 and changes no bound.
+Maintainer amendments of 2026-12-15 (Step R9.2, section O) apply to criteria 3 and 9 and to this rule's "any 500 under DB outage"; the amendment of 2026-12-16 (section O: the delegated conductor) applies to criterion 9 and changes no bound; the amendment of 2026-12-16 (section O: criterion 5's phase a) applies to criterion 5's gap part only.
 
 COMMON RULES: Inspect before modifying. Reconcile this prompt against the current repository state and stop with a report if a prerequisite is missing. Reuse correct existing code; fix root causes, not symptoms; preserve unrelated functionality and all existing uncommitted changes. Follow AGENTS.md (Java 25, Spring Boot 4.1 APIs, Jackson 3 tools.jackson.*, jakarta.*, constructor injection, parameterized SQL with explicit project_id predicates, forward-only Flyway migrations using the next free version number, no new dependencies without justification, no dynamic versions). Never weaken authentication, tenant predicates, fencing predicates, constraints, or tests to make a build pass. Write tests named givenX_whenY_thenZ; use real PostgreSQL/RabbitMQ/TLS where the requirement is about runtime behaviour; never mock the component under test. Run the real verification commands and report exact outcomes; never fabricate or infer green results; if a check cannot run (no Docker, no NVD key), say so explicitly. Do not push, merge, create PRs, or modify repository settings without explicit authorization; commit on a branch named remediation/R<p>.<n>-<slug> with Conventional Commit messages and no AI attribution footers. Do not start the next step until this step's completion gate is PASS.
 ```

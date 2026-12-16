@@ -49,7 +49,7 @@ here. A rotation counts only when someone other than the agent did it.
 | Store edits (GD-6, G-A3) and no-view values (age identity, with the store's contents never read beyond unlock's render on the host; the run SSH key and Azure credential; the Grafana password; the Resend keys) | `<the method used; that no value of either class reached an output or the transcript; maintainer's in-run actions: none (any step done on written instruction, with its link)>` | | | |
 
 **Pre-registered decisions (maintainer, 2026-12-12, amended 2026-12-15: P4, P7, C3 and G4-5, and
-2026-12-16: P11; staging-game-day.md section 2), before any measurement:**
+2026-12-16: P11 and C5a; staging-game-day.md section 2), before any measurement:**
 
 - P1 monitoring in the standard stack (pull request #95, ADR-040), private alert receiver on
   staging; P2 criterion 3 judged at
@@ -99,6 +99,18 @@ here. A rotation counts only when someone other than the agent did it.
   handling a request` (`TransactionSystemException`), matched by `X-Request-Id` (probe) first, then
   by time (generators, edge sampler). An unmatched `500` or an `OTHER-500` of the helper fails
   criterion 3.
+- C5a (added by the maintainer on 2026-12-16) GD-3's phase a sends tenant A 4 events per second
+  (`gen a 4 600 gd3a`; phases b and c 10, `gen a 10 900 gd3bc`), so `a1`'s nominal retry demand
+  stays at 16 attempts per second, within the start limit of 20 per second per project on one
+  instance (production defaults unchanged). Every phase-a gap is judged against D-04 with the
+  unchanged bound; each outside gap is classed from its due time (`nextAttemptAt` of the backend's
+  `Delivery attempt finished` line) as `due_unknown`, `early`, `schedule`, `start_rate` or `other`,
+  and only `start_rate` is excused. In this order: FAIL on any other outside gap, an early start, a
+  `LEASE_EXPIRED` attempt of A's project in phase a or a missing attempt number (V5); NOT MET when
+  a check fails (V1 the generator, V2 no other endpoint of A's project, V3 one instance on the
+  default dispatcher and retry settings, V4 at least 2,000, 1,800 and 600 judged gaps of steps 1 to
+  3, V6 a complete backend log) or when the excused and excluded gaps exceed 1 % of the gaps;
+  otherwise PASS.
 
 | Decision record | Value |
 |---|---|
@@ -146,6 +158,21 @@ Repeat this block per exercise and per re-run (a re-run is a new block; nothing 
   of lines (a), (b) and (c): `<none, or one row per 500>`; `OTHER-500` lines `<none>`; unmatched
   `500`s `<none>`; COMMIT cases no sample matched `<none, or the list>`; ERROR lines by logger,
   message and `error.type` `<the helper's counts>`.
+- GD-3 only, C5a (phase a, `gd-attempts.py` with the phase-a arguments): generators `<gd3a: rate
+  4, durationSeconds 600, records n, statuses; gd3bc: rate 10, durationSeconds 900, records n,
+  statuses; B gd3: ...>`; backend instances `<1>`; environment key names
+  `<DELIVERY_DISPATCHER_ENABLED, HOOKRELAY_DELIVERY_DISPATCHER_INSTANCEID only>`; entrypoint and
+  command `<...>`; backend log captured at `<UTC>`, first line `<log_first_timestamp>`;
+  `d04_gaps_by_step` `<within and outside per step>` against the floors 2,000, 1,800 and 600;
+  `other_endpoint_starts_of_project` `<0>`; `lease_expired_attempts_of_project` `<0>`;
+  `d04_cycles_skipped_numbering_gap` `<0>`; `a1` and project starts `<endpoint_starts,
+  project_starts>`, most in one UTC second `<endpoint, project>`, most in any one-second window
+  `<n>`, UTC seconds at or above the limit `<n>`; lateness min, p50, p99 and max `<s>`, over 1 s
+  `<n>`, early starts `<n>`, gaps without a due time `<n>`; `outside_attribution` `<due_unknown,
+  early, schedule, start_rate, other>`; `counted_outside` `<0>`; `excused_and_excluded` `<n>` of
+  `excused_ceiling` `<n>`; each outside gap `<delivery, step, gap, lateness, project starts in the
+  last second and per second while due, class; or none>`; `verdict_from_export` `<...>`; phase a's
+  part `<PASS / FAIL / NOT MET, with the rule that decided it>`.
 - Runbooks executed by the operator: `<list>`; deviations: `<IDs>`.
 - Result for the criteria of this exercise: `<PASS/FAIL with the evidence line>`.
 
@@ -242,7 +269,7 @@ and know of no ambiguity, missing step or changed step of the runbooks executed 
 | 2 | GD-1 detection (TTA as C2 within `for` + 2 scrapes, reset after drain) | | |
 | 3 | GD-2 contract (100 % of at least 100 samples 503 problem+json with Retry-After, 0 status 500 other than a C3 COMMIT case, RestartCount 0; at the backend listener, P2) | | `<the C3 COMMIT cases and their matches>` |
 | 4 | GD-2 recovery (readiness within 60 s, 0 stale IN_PROGRESS after 2 min, DLQ unchanged) | | |
-| 5 | GD-3 isolation (B p99 at most 2x baseline in a, b, c; 0 LEASE_EXPIRED in b; A's gaps within D-04 plus or minus 50 %) | | |
+| 5 | GD-3 isolation (B p99 at most 2x baseline in a, b, c; 0 LEASE_EXPIRED in b; A's gaps within D-04 plus or minus 50 %, phase a as amended on 2026-12-16, C5a) | | |
 | 6 | GD-3 ordering (0 overlapping requests per endpoint) | | |
 | 7 | GD-4 restore (exit 0, checksum as C7: `repository_verified` and `backup_manifest_sha256`; counts equal the restore point's: `comparison` `exact`; Flyway, keys, replay, RTO including `deploy.sh`, RPO) | | |
 | 8 | GD-5 alerts (every rule fired live or in promtool; every runbook_url resolves) | | |

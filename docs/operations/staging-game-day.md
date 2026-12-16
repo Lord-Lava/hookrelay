@@ -25,6 +25,14 @@ its conductor as well as its operator. A delegated conductor's decisions are rul
 access is limited to the run's window and revoked or rotated after the run, and the maintainer's
 post-run signature of the deviation log stays required, unchanged (P4). The amendment changes no
 criterion's bound, C3 or P7, and the earlier records keep their verdicts.
+**Amended by the maintainer on 2026-12-16 (C5a in section 2, criterion 5's phase a):** from game
+day 3 on, GD-3's phase a sends tenant A 4 events per second instead of 10, so that its failing
+endpoint's retries stay within the documented per-project start rate (20 per second on one instance,
+unchanged), and every retry gap of the phase is judged against D-04 with the unchanged bound. A gap
+that the pre-registered rule attributes to the start limit is excused, up to 1 % of the judged gaps.
+Production defaults do not change. Phases b and c keep their injections and tenant A's 10 events per
+second, from a second generator; phase c's drain starts smaller. Every other criterion, bound, C3,
+P7 and P11 are unchanged, and the earlier records keep their verdicts.
 
 **Game day 3 (maintainer, 2026-12-15).** The candidate is **v0.4.1**, the release planned to carry
 the game-day-2 fixes: the database `503` for a stopping database (pull request #136, merged on
@@ -562,6 +570,8 @@ authorisation in section 7), before game day 3 and before any of its measurement
 apply from game day 3 on, the evidence file repeats them with that date, and the records of
 2026-12-13 and 2026-12-14 keep their verdicts. **Amended by the maintainer on 2026-12-16** (P11, the
 delegated conductor), before game day 3 and before any of its measurements, on the same terms.
+**Amended by the maintainer on 2026-12-16** (C5a, criterion 5's phase a), before game day 3 and before
+any of its measurements, on the same terms.
 
 | ID | Decision | What the procedure does |
 |---|---|---|
@@ -579,6 +589,7 @@ delegated conductor), before game day 3 and before any of its measurements, on t
 | C1 | Criterion 1, "drained": the outbox backlog (`sum(hookrelay_outbox_backlog)`) returns to the baseline's steady-state level, its **p95 over the 30-minute baseline**, within the bound `1.5 * P` after the broker's start, and stays at or below it for 2 minutes. The ledger check still requires every event to be delivered | `gd-prom.py steady` and `drain` (section 3) |
 | C2 | Criterion 2, TTA: from the first Prometheus evaluation at which the rule's **condition** is true to the first at which the alert is `firing`, compared with the rule's `for` plus two scrape intervals (30 s). Injection to condition-true is recorded separately as TTD | Prometheus's `activeAt` (the first evaluation with the condition true) and Alertmanager's `startsAt` (the evaluation at which the alert fired), `updatedAt` and receiver, from `alerts.log` (section 3); `gd-prom.py tta` cross-checks them |
 | C3 | **Added by the maintainer on 2026-12-15, from game day 3 on.** Criterion 3: a `500` answered during GD-2 meets the contract, and counts as a conforming sample of the 100 % and not as a "status 500" of the criterion, only when it is a `500 application/problem+json` without `BODY-LEAK` (where the sample records them: the probe and the edge sampler) and the backend's own log shows that the request's session had ended before its `COMMIT` reply arrived (the `COMMIT` was in flight when the database stopped). That is the one case that `components.responses.ServiceUnavailable` of `docs/openapi.yaml` answers with `500`, because the outcome is unknown (pull request #136, `common/DatabaseUnavailability.java`: a session ended before `COMMIT` is the database `503`; `DatabaseShutdownIntegrationTest` pins the `COMMIT` case at `500`). The evidence is a **COMMIT case**: one `requestId` (set by `RequestIdFilter` on every line a request logs, and returned as `X-Request-Id`) whose backend lines in the GD-2 window (T0 to T1 plus 60 s) contain, in this order, (a) the WARN of logger `com.zaxxer.hikari.pool.ProxyConnection` `... marked as broken because of SQLSTATE(<state>), ...` with `<state>` one of `57P01`, `57P02`, `57P03` (`SERVER_SHUTDOWN_STATES`) or `08000`, `08001`, `08003`, `08004`, `08006` (`CONNECTION_LOST_STATES`); (b) the ERROR of logger `org.springframework.jdbc.support.JdbcTransactionManager` `Commit exception overridden by rollback exception` with `error.type` `org.springframework.dao.DataAccessResourceFailureException` and an `error.message` that begins with `JDBC commit;`; and (c) the ERROR of logger `com.hookrelay.api.ApiExceptionHandler` `Unexpected exception while handling a request` with `error.type` `org.springframework.transaction.TransactionSystemException`. **Matching**, by `requestId` first: a probe `500` by its `X-Request-Id` (the backend probe records it for every response that is not `503`). Then every other `500` of the window, the generators' (their request records) and the edge sampler's, by time: the COMMIT case's line (c) falls within the request's span (generator: `startedAt` to `startedAt + durationMs`; edge sample: `at` to `at` plus 5 s), widened by the two hosts' recorded clock offsets and 1 ms of rounding. Each COMMIT case matches at most one `500`. **Criterion 3 fails** on any `500` left unmatched, and on any `OTHER-500` of the helper, whether or not a sample recorded its response: an `Unexpected exception while handling a request` line that is not line (c) of a COMMIT case, or an ERROR line of a logger under `org.apache.catalina` (Tomcat's own `500` for an exception that left the filters, which carries no `requestId`; any such line in the window counts, even one that no request explains, so the rule fails closed). A COMMIT case that no sample matched is recorded and fails nothing. Every other ERROR line of the window is recorded and explained; one that no known cause explains is a defect (section 10). A COMMIT-case `500` is not counted as accepted: its event may or may not exist | GD-2: the probe prints `X-Request-Id` for every response that is not `503`; after T1 plus 60 s, `gd2_commit_cases` classifies the backend log of the window (counts, logger names, `error.type` and `requestId`s; a message only for the known loggers); the evidence file lists every `500` with its matched COMMIT case, the three lines' times and the SQLSTATE (template, section 3) |
+| C5a | **Added by the maintainer on 2026-12-16, from game day 3 on.** Criterion 5's part "A's attempt gaps within D-04 plus or minus 50 %" is judged in GD-3's phase a on a load whose retry demand stays within the documented per-project start rate, and every retry gap of the phase is judged. **Why.** `rate-per-project-per-second` (20 attempt starts per second per project on each instance; the production default, unchanged) caps a project whose only endpoint fails. At 10 events per second, phase a asks `a1` for up to about 40 attempts per second (the first attempts plus those of D-04's first three steps), so retries queue behind the start limit and leave D-04's tolerance whatever the lane's speed: game day 2 had 4,771 gaps outside, and its attempts export shows `a1` at never more than 20 starts in one second, and at 20 in 242 of 600 seconds (benchmark B4c, [capacity/README.md](../capacity/README.md) section 4.3, the ADR-017 amendment of 2026-12-15). That run measured the start limit, not D-04. The limit is documented behaviour of the candidate v0.4.1 in ADR-017 and `application.yml`; the public contract states it from 0.4.2. **Load.** Phase a sends tenant A **4 events per second** (`gen a 4 600 gd3a`). `a1`'s nominal demand then rises in steps to 16 attempts per second (4, then 8, 12 and 16 as each retry step joins), 80 % of the limit on one instance; jitter still lets single seconds reach the limit. Tenant B sends 10 per second throughout, and tenant A's load in phases b and c is again 10 per second (`gen a 10 900 gd3bc`, started with phase b). The maintainer's "about 18 per second" would be 4.5 events per second. 4 is chosen so that the verdict rests on the exclusion below as little as possible: a queue model of the lane (the limit as a sliding one-second window, the 250 ms poll, a lane cycle of 29 to 45 ms, the production jitter), which gives about 5,040 gaps outside at 10 events per second (game day 2: 4,771; B4c: 4,809 to 4,816), leaves no gap outside in 100 of 100 runs at 4 and some in 6 to 8 of 100 at 4.5. **Why an exclusion as well.** Even at 4 events per second a burst of due retries can meet the limit in a single second, and a retry whose jitter drew the top second leaves its band when it starts about 1 s late (ADR-018 leaves out the top second as the margin for the attempt's duration and the claim): a one-off laptop run of B4c's phase a with `a1` at 4 per second and `b1` at 10 on the production settings (a local change of the benchmark's arrival rate, not committed; its report's description still says 10 events/s for both) gave 5,419 gaps within and 1 outside, 3 ms beyond its band, with at most 21 starts in one second. A rule that fails a correct system for its documented limit would not test D-04. **Classes.** Each retry's due time is the `nextAttemptAt` of the backend's `Delivery attempt finished` line for the attempt before it (that line carries `deliveryId`, `cycle` and `attempt`); its lateness is its start minus that due time. Every gap outside D-04 gets exactly one class, in this order: `due_unknown` (no line gives its due time); `early` (it started more than 1 ms before its due time); `schedule` (the logged due time minus the earlier attempt's start lies outside the step's band: the scheduler placed it there); `start_rate` (the due time was within the band and the start came so late that the gap left it, while the limit held A's project: at least the start limit minus 2 project starts in the second before the start, and on average at least 0.8 times the limit per second from the due time to the start); `other` (the rest: the lane, the claim, a stall). The start limit is 20 times the number of backend instances. Minus 2 allows for a freed slot that is used a claim late and for the gap between a claim and its `started_at` (capacity README section 4.3); 0.8 (16 per second) lies below every rate measured on a saturated lane (B4c 19.1 to 19.2; game day 1's staging lane about 16.8; game day 2's whole phase, ramp included, 17.7) and well above a stalled dispatcher. An early start is counted even when its gap is within D-04. Only `start_rate` gaps are excused: they are the retries that the documented limit delayed. **Verdict of phase a's part, in this order.** (1) **FAIL** when a gap of the classes `due_unknown`, `early`, `schedule` or `other` is counted (`counted_outside` above 0), or (V5) an attempt of A's project in phase a ended `LEASE_EXPIRED`, or a cycle misses an attempt number (`d04_cycles_skipped_numbering_gap`). (2) Otherwise **NOT MET** when a check fails: (V1) A's phase-a generator was `gen a 4 600 gd3a` (its report's `rate` 4 and `durationSeconds` 600) with at most 2,400 records; (V2) no attempt of A's project on another endpoint started in phase a (`other_endpoint_starts_of_project` 0); (V3) one running `backend`, whose container environment names no key that sets the dispatcher or the retry policy besides `DELIVERY_DISPATCHER_ENABLED` and `HOOKRELAY_DELIVERY_DISPATCHER_INSTANCEID`, and no `SPRING_APPLICATION_JSON`, `SPRING_CONFIG_`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `JAVA_OPTS` key, with the image's entrypoint and command recorded (so the defaults hold: 20 starts per second per project, 4 in flight per project, claims at least 25 ms apart, the D-04 schedule); (V4) at least 2,000, 1,800 and 600 judged gaps of steps 1, 2 and 3 (`d04_gaps_by_step`, within plus outside; expected about 2,360, 2,120 and 930); (V6) the backend log is complete: its first line is at most 5 s after T0 and every judged gap has a due time; or the excused and excluded gaps together (`start_rate` and the slow-attempt exclusions, `excused_and_excluded`) are more than 1 % of the gaps (`excused_ceiling`): then the run's demand was not within the documented rate (1 % is about 54 gaps; the model expects none at 4 events per second). (3) Otherwise **PASS**. `gd-attempts.py` prints the part it can derive from the export as `verdict_from_export`; V1 and V3 are read from the generator's report and the container. Game day 2's shape (10 events per second) cannot pass: in the model nearly every outside gap is `start_rate`, far above the ceiling, so it is not met, and on staging any `other` among them would fail it. GD-3 is not repeated to obtain a verdict for this part; RS-2 (a generator killed by the slice's cap) still applies. The classes, starts per second and lateness are recorded with the verdict (template, section 3). **Unchanged and changed.** Unchanged: B's p99 bound in phases a, b and c, 0 `LEASE_EXPIRED` in phase b, criterion 6, C3, P7, P11 and every other criterion, bound and gate rule. Changed, and stated with the result: tenant A runs two generators; in phase a, A's failing endpoint adds at most about 16 attempts per second to the dispatcher instead of 20 (B's p99 there is measured beside about 26 attempt starts per second instead of 30); and phase c's drain starts with fewer of phase a's deliveries (about 4,500 due instead of 6,700, estimated from the schedule). That is still a drain at the start limit for several minutes, far more than the 1 % of the window that a p99 reads, so B's p99 in phase c still measures B's tail beside a capped drain. The records of 2026-12-13 and 2026-12-14 keep their verdicts | GD-3: the generators, phase b's start, the backend log of phase a captured 60 s after phase b's start, the measurements (`gd-attempts.py` with the phase-a arguments, the instance and settings check, the generator reports); `gd-attempts.py`'s `c5a` output (section 3); template, section 3 |
 | C7 | Criterion 7: at `T_b`, a named PostgreSQL restore point (`pg_create_restore_point`) and the table counts are taken in one transaction; the restore goes to exactly that restore point, so the counts must be **equal** (no range). "Checksum verified" means `pgbackrest verify` succeeds and the SHA-256 of the backup's manifest is recorded | GD-4: `restore-point.sh` takes the point and the count snapshot in one transaction; `restore-host.sh --target-name --expected` restores to exactly it, and its report gives `comparison` `exact` with no problem (counts equal), `repository_verified` `true` (`pgbackrest verify`) and `backup_manifest_sha256` with `backup_label` |
 
 **Named restore point: support check.** PostgreSQL recovers to a named restore point with
@@ -906,13 +917,21 @@ PY
 # host: attempt analysis (per-endpoint overlap, D-04 gaps, outcomes)
 cat > "$GD_DIR/gd-attempts.py" <<'PY'
 """Attempt analysis of the staging game day (docs/operations/staging-game-day.md, section 3).
-usage: python3 gd-attempts.py <attempts.csv> [<endpoint id> <phase b start UTC>]
+usage: python3 gd-attempts.py <attempts.csv> [<endpoint id> <phase b start UTC> [<phase a start UTC> <backend log> <start limit>]]
 The optional pair runs the D-04 gap check for one endpoint over phase a only: a gap counts when both
-attempts started before <phase b start>."""
-import csv, json, sys
-from collections import defaultdict
-from datetime import datetime
+attempts started before <phase b start>. The optional triple adds decision C5a's phase-a records
+(section 2), from <phase a start> to <phase b start>: the starts per second of the endpoint and of
+its project, each retry's due time (the nextAttemptAt of the backend's "Delivery attempt finished"
+line of the attempt before it) and lateness, and the class of every gap outside D-04. <start limit>
+is rate-per-project-per-second times the backend instances. The classes never change the count."""
+import csv, json, math, sys
+from bisect import bisect_left
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta
 def instant(text): return datetime.fromisoformat(text.replace('Z', '+00:00')) if text else None
+def rank(values, p):
+    ordered = sorted(values)
+    return ordered[max(1, math.ceil(p * len(ordered) / 100)) - 1] if ordered else None
 rows = list(csv.DictReader(open(sys.argv[1], newline='')))
 by_endpoint, by_cycle, outcomes = defaultdict(list), defaultdict(list), defaultdict(int)
 for row in rows:
@@ -932,25 +951,112 @@ result = {'attempts': len(rows), 'overlapping_pairs_per_endpoint': overlaps,
 if len(sys.argv) > 3:
     endpoint, phase_b = sys.argv[2], instant(sys.argv[3])
     steps = [(5, 15), (30, 90), (150, 450)]  # D-04: 10 s, 1 min, 5 min, each +/- 50 %
-    within, outside, slow, partial = 0, [], [], 0
+    within, outside, slow, partial, gapped, judged = 0, [], [], 0, 0, []
+    by_step = {str(n): {'within': 0, 'outside': 0} for n in (1, 2, 3)}
     for (endpoint_id, delivery, cycle), attempts in by_cycle.items():
         if endpoint_id != endpoint:
             continue
         attempts.sort(key=lambda a: a[2])
         numbers = [a[2] for a in attempts]
-        if numbers != list(range(numbers[0], numbers[0] + len(numbers))) or (cycle == '0' and numbers[0] != 1):
-            partial += 1; continue  # the cycle's first attempt (or one in between) lies outside the export
-        for index, ((s1, e1, _), (s2, _, _)) in enumerate(zip(attempts, attempts[1:])):
+        if numbers != list(range(numbers[0], numbers[0] + len(numbers))):
+            gapped += 1; continue  # an attempt number is missing between two exported attempts
+        if cycle == '0' and numbers[0] != 1:
+            partial += 1; continue  # the cycle's first attempts lie before the export window
+        for index, ((s1, e1, n1), (s2, _, _)) in enumerate(zip(attempts, attempts[1:])):
             if index >= len(steps) or s2 >= phase_b:
                 break
             gap = (s2 - s1).total_seconds(); low, high = steps[index]
             if e1 is None or (e1 - s1).total_seconds() > 1:
                 slow.append((delivery, index + 1, round(gap, 1))); continue  # the step counts from the failure, not the start
-            if low <= gap <= high: within += 1
+            inside = low <= gap <= high
+            by_step[str(index + 1)]['within' if inside else 'outside'] += 1
+            judged.append((delivery, cycle, n1, index + 1, s1, s2, inside, gap))
+            if inside: within += 1
             else: outside.append((delivery, index + 1, round(gap, 1)))
     result.update(d04_phase_b_start=sys.argv[3], d04_gaps_within=within, d04_gaps_outside=outside[:20],
-                  d04_gaps_outside_count=len(outside), d04_gaps_excluded_slow_attempt=slow[:20],
-                  d04_gaps_excluded_slow_attempt_count=len(slow), d04_cycles_skipped_partial=partial)
+                  d04_gaps_outside_count=len(outside), d04_gaps_by_step=by_step, d04_gaps_excluded_slow_attempt=slow[:20],
+                  d04_gaps_excluded_slow_attempt_count=len(slow), d04_cycles_skipped_partial=partial,
+                  d04_cycles_skipped_numbering_gap=gapped)
+    if len(sys.argv) > 6:
+        phase_a, log_path, limit = instant(sys.argv[4]), sys.argv[5], int(sys.argv[6])
+        if rows and 'project_id' not in rows[0]:
+            print('gd-attempts.py: the C5a records need the project_id column of export_window (section 3)', file=sys.stderr); sys.exit(2)
+        projects = {row['project_id'] for row in rows if row['endpoint_id'] == endpoint}
+        if len(projects) != 1:
+            print(f'gd-attempts.py: endpoint {endpoint} has {len(projects)} projects in the export, not 1', file=sys.stderr); sys.exit(2)
+        project = projects.pop()
+        def phase(row): return phase_a <= instant(row['started_at']) < phase_b
+        endpoint_starts = sorted(instant(r['started_at']).timestamp() for r in rows if r['endpoint_id'] == endpoint and phase(r))
+        project_starts = sorted(instant(r['started_at']).timestamp() for r in rows if r['project_id'] == project and phase(r))
+        lease_expired = sum(1 for r in rows if r['project_id'] == project and phase(r) and r['error_code'] == 'LEASE_EXPIRED')
+        def per_second(starts): return Counter(math.floor(t) for t in starts)
+        def between(lo, hi): return bisect_left(project_starts, hi) - bisect_left(project_starts, lo)  # project starts in [lo, hi)
+        window, j = 0, 0  # the most starts of the project in any interval [t, t + 1 s)
+        for i, t in enumerate(project_starts):
+            while project_starts[j] <= t - 1: j += 1
+            window = max(window, i - j + 1)
+        due, first_line = {}, None  # due: (delivery, cycle, attempt) -> nextAttemptAt of that attempt's finish line
+        for line in open(log_path, encoding='utf-8', errors='replace'):
+            try: r = json.loads(line)
+            except ValueError: continue
+            if not isinstance(r, dict): continue
+            if first_line is None and r.get('@timestamp'): first_line = str(r['@timestamp'])
+            if r.get('message') == 'Delivery attempt finished' and r.get('nextAttemptAt'):
+                due[(str(r.get('deliveryId')), str(r.get('cycle')), str(r.get('attempt')))] = instant(str(r['nextAttemptAt']))
+        lateness, unknown, early, attributed, classes = [], 0, 0, [], Counter()
+        for delivery, cycle, n1, step, s1, s2, inside, gap in judged:
+            at = due.get((delivery, cycle, str(n1)))
+            late = (s2 - at).total_seconds() if at else None
+            if late is None: unknown += 1
+            else: lateness.append(late)
+            if late is not None and late < -0.001: early += 1  # started before its due time: counted even inside the band
+            if inside and not (late is not None and late < -0.001): continue
+            low, high = steps[step - 1]; trailing = average = None
+            if late is None:
+                kind = 'due_unknown'
+            elif late < -0.001:
+                kind = 'early'
+            elif not low <= (at - s1).total_seconds() <= high:
+                kind = 'schedule'  # the logged due time itself lies outside the step's band
+            else:  # due within the band, the start so late that the gap left it
+                trailing = between(s2.timestamp() - 1, s2.timestamp())
+                average = between(at.timestamp(), s2.timestamp()) / late if late > 0 else 0.0
+                kind = 'start_rate' if trailing >= limit - 2 and average >= 0.8 * limit else 'other'
+            classes[kind] += 1
+            attributed.append({'delivery': delivery, 'step': step, 'gap_seconds': round(gap, 3),
+                               'lateness_seconds': None if late is None else round(late, 3),
+                               'project_starts_last_second': trailing,
+                               'project_starts_per_second_while_due': None if average is None else round(average, 2), 'class': kind})
+        endpoint_seconds, project_seconds = per_second(endpoint_starts), per_second(project_starts)
+        counted = len(attributed) - classes['start_rate']
+        excused = classes['start_rate'] + len(slow)
+        ceiling = (len(judged) + len(slow)) // 100
+        floors = {'1': 2000, '2': 1800, '3': 600}
+        thin = [n for n, floor in floors.items() if by_step[n]['within'] + by_step[n]['outside'] < floor]
+        log_late = first_line is None or instant(first_line) > phase_a + timedelta(seconds=5)
+        if counted or lease_expired or gapped:
+            verdict = 'FAIL'
+        elif len(project_starts) != len(endpoint_starts) or thin or unknown or log_late or excused > ceiling:
+            verdict = 'NOT MET'
+        else:
+            verdict = 'PASS if V1 and V3 hold'
+        result['c5a'] = {
+            'phase_a_start': sys.argv[4], 'phase_b_start': sys.argv[3], 'start_limit': limit, 'project_id': project,
+            'endpoint_starts': len(endpoint_starts), 'project_starts': len(project_starts),
+            'other_endpoint_starts_of_project': len(project_starts) - len(endpoint_starts),
+            'lease_expired_attempts_of_project': lease_expired,
+            'endpoint_max_starts_in_one_utc_second': max(endpoint_seconds.values(), default=0),
+            'project_max_starts_in_one_utc_second': max(project_seconds.values(), default=0),
+            'project_utc_seconds_at_or_above_limit': sum(1 for n in project_seconds.values() if n >= limit),
+            'project_max_starts_in_any_one_second_window': window,
+            'log_first_timestamp': first_line, 'd04_gaps_with_due_time': len(lateness), 'd04_gaps_without_due_time': unknown,
+            'lateness_seconds_min': min(lateness, default=None), 'lateness_seconds_p50': rank(lateness, 50),
+            'lateness_seconds_p99': rank(lateness, 99), 'lateness_seconds_max': max(lateness, default=None),
+            'lateness_over_1s': sum(1 for x in lateness if x > 1), 'early_starts': early,
+            'outside_attribution': {k: classes[k] for k in ('schedule', 'early', 'start_rate', 'other', 'due_unknown')},
+            'counted_outside': counted, 'excused_start_rate': classes['start_rate'], 'excluded_slow_attempt': len(slow),
+            'excused_and_excluded': excused, 'excused_ceiling': ceiling, 'steps_below_floor': thin,
+            'verdict_from_export': verdict, 'outside': attributed[:50], 'outside_listed': min(len(attributed), 50)}
 print(json.dumps(result, indent=2))
 PY
 ```
@@ -963,10 +1069,13 @@ export_window() {  # export_window <label> <since UTC> [<until UTC>]: events cre
   local until_events="" until_attempts=""
   if [ -n "${3:-}" ]; then until_events=" AND e.created_at < '$3'"; until_attempts=" AND a.started_at < '$3'"; fi
   psql_app -c "\copy (SELECT d.id AS delivery_id, d.project_id, d.endpoint_id, d.status, d.last_error_code, to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS event_created_at FROM deliveries d JOIN events e ON e.project_id = d.project_id AND e.id = d.event_id WHERE e.created_at >= '$2'$until_events) TO STDOUT WITH CSV HEADER" > "$GD_DIR/deliveries-$1.csv"
-  psql_app -c "\copy (SELECT a.delivery_id, d.endpoint_id, a.attempt_number, a.cycle_number, to_char(a.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS started_at, to_char(a.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS completed_at, a.outcome, a.error_code, a.http_status FROM delivery_attempts a JOIN deliveries d ON d.project_id = a.project_id AND d.id = a.delivery_id WHERE a.started_at >= '$2'$until_attempts) TO STDOUT WITH CSV HEADER" > "$GD_DIR/attempts-$1.csv"
+  psql_app -c "\copy (SELECT a.delivery_id, d.endpoint_id, a.attempt_number, a.cycle_number, to_char(a.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS started_at, to_char(a.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS completed_at, a.outcome, a.error_code, a.http_status, a.project_id FROM delivery_attempts a JOIN deliveries d ON d.project_id = a.project_id AND d.id = a.delivery_id WHERE a.started_at >= '$2'$until_attempts) TO STDOUT WITH CSV HEADER" > "$GD_DIR/attempts-$1.csv"
   wc -l "$GD_DIR/deliveries-$1.csv" "$GD_DIR/attempts-$1.csv"
 }
 ```
+
+The attempts export's last column, `project_id` (added for game day 3), lets `gd-attempts.py` count
+a project's attempt starts (C5a); the columns before it are game day 2's.
 
 Before any ledger check, wait until no delivery of the window is still on its way, bounded (host,
 root; `<timeout>` in seconds, per exercise):
@@ -1501,16 +1610,26 @@ mode_a() {  # mode_a ok|http503|slowdrip|hold
     --data "{\"url\":\"https://receiver.staging.hook-relay.dev/hook/$1?ep=a1\"}" \
     "https://api.staging.hook-relay.dev/v1/endpoints/$(cat endpoint-a1)"
 }
-gen a 10 1500 gd3 & gen b 10 1500 gd3 &
+gen a 4 600 gd3a & gen b 10 1500 gd3 &
 ```
+
+Tenant A's phase-a load is 4 events per second (C5a, section 2): its failing endpoint's retries then
+stay within the per-project start rate, so phase a judges D-04 and not the start limit. Its phase b
+and c load stays 10 per second, from a second generator.
 
 - **Phase a (10 min):** T0, `mode_a http503`. Expected: A's deliveries cycle `IN_PROGRESS` to
   `RETRY_SCHEDULED`; the receiver answers `503` with `Retry-After: 5`, which never raises a delay
   above the jittered step (ADR-018), so the gaps between A's attempts stay within D-04's first
-  three steps (10 s, 1 min, 5 min, each within 50 %); B's p99 at most 2x baseline.
-- **Phase b (5 min):** `mode_a slowdrip`. Expected: A's attempts end `RETRYABLE_FAILURE` with
-  `TIMEOUT` at the total deadline (10 s by default); `hookrelay_delivery_leases_recovered_total`
-  unchanged; B unaffected.
+  three steps (10 s, 1 min, 5 min, each within 50 %); B's p99 at most 2x baseline. Pre-registered
+  expectation (C5a; it decides nothing): no gap outside, a lateness p99 well under 1 s, and single
+  seconds at the start limit.
+- **Phase b (5 min):** at T0 plus 600 s, `mode_a slowdrip`, then at once, in the same receiver shell,
+  `gen a 10 900 gd3bc &` (A's phase-a generator has just ended). On the host, at phase b's start
+  plus 60 s (the last attempt of phase a has ended by then), capture phase a's backend log before
+  the day's later lines can rotate it away (C5a, V6):
+  `compose logs --no-log-prefix --since "<T0>" --until "<phase b start plus 60 s, UTC>" backend > "$GD_DIR/gd3-backend.log"`.
+  Expected: A's attempts end `RETRYABLE_FAILURE` with `TIMEOUT` at the total deadline (10 s by
+  default); `hookrelay_delivery_leases_recovered_total` unchanged; B unaffected.
 - **Phase c:** `mode_a ok`. Expected: A drains. A's retries are scheduled by D-04, so the drain is
   bounded by the schedule (up to the 30-minute step within 50 % for the oldest deliveries), not by
   capacity: record the time until A's last delivery of the window is `DELIVERED`, and B's p99 during
@@ -1522,22 +1641,49 @@ Measurements (host; `<T0>` of phase a), after `wait_terminal` returned:
 
 ```bash
 export_window gd3 <T0>
-python3 "$GD_DIR/gd-attempts.py" "$GD_DIR/attempts-gd3.csv" "<endpoint id of a1>" "<phase b start>"
+python3 "$GD_DIR/gd-attempts.py" "$GD_DIR/attempts-gd3.csv" "<endpoint id of a1>" "<phase b start>" "<T0>" "$GD_DIR/gd3-backend.log" 20
+compose ps --status running -q backend | wc -l
+docker inspect --format '{{range .Config.Env}}{{index (split . "=") 0}}{{println}}{{end}}' "$(compose ps -q backend)" | grep -iE 'DISPATCHER|DELIVERY_RETRY|DELIVERY\.|^SPRING_APPLICATION_JSON$|^SPRING_CONFIG_|^JAVA_TOOL_OPTIONS$|^JDK_JAVA_OPTIONS$|^JAVA_OPTS$' | sort
+docker inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}}' "$(compose ps -q backend)"
 psql_app -c "SELECT count(*) FROM delivery_attempts WHERE error_code = 'LEASE_EXPIRED' AND started_at BETWEEN '<phase b start>' AND '<phase b end>'"
 psql_app -c "SELECT status, count(*) FROM deliveries d WHERE d.endpoint_id = '<endpoint id of a1>' AND d.created_at >= '<T0>' GROUP BY 1"
 ```
 
-Criterion 5, as the plan states it (FAIL on any violation): B's p99 (`gd-ledger.py` per phase
-window, `b1`) at most twice the baseline's in phases a, b and c; 0 `LEASE_EXPIRED` in phase b; every
-gap of A's attempts within D-04 plus or minus 50 % (`d04_gaps_outside_count` 0). The gap check
+The `20` is C5a's start limit, `rate-per-project-per-second` (20) times the backend instances (C5a's
+V3): the `wc -l` must print `1`; the first `docker inspect` prints key names only, never a value, and
+must print exactly `DELIVERY_DISPATCHER_ENABLED` and `HOOKRELAY_DELIVERY_DISPATCHER_INSTANCEID`; the
+second prints the image's entrypoint and command (expected, from the backend Dockerfile:
+`["java","-XX:MaxRAMPercentage=75.0","-XX:+ExitOnOutOfMemoryError","-jar","/app/app.jar"] null`). The
+backend log of phase a, captured in phase b, gives each retry's due time; it stays on the host with
+the other raw outputs (section 10). From A's generators, on the receiver (V1):
+
+```bash
+for label in gd3a gd3bc; do
+  python3 -c 'import json, sys; c = json.load(open(sys.argv[1]))["configuration"]; print(sys.argv[1].rsplit("/", 1)[-1], "rate %g durationSeconds %g" % (c["rate"], c["durationSeconds"]))' "$GDR/gen-$label-a.json"
+  histogram "$GDR/gen-$label-a.json"; dispositions "$GDR/gen-$label-a.requests.jsonl"
+done
+```
+
+Expected for `gd3a`: `rate 4 durationSeconds 600` and at most 2,400 records; for `gd3bc`: `rate 10
+durationSeconds 900`.
+
+Criterion 5, as the plan states it (FAIL on any violation), with phase a's part as amended (C5a):
+B's p99 (`gd-ledger.py` per phase window, `b1`) at most twice the baseline's in phases a, b and c;
+0 `LEASE_EXPIRED` in phase b; every gap of A's attempts within D-04 plus or minus 50 %, judged as C5a
+states, in its order: FAIL, then NOT MET, then PASS. `c5a.verdict_from_export` gives the part that
+the export decides (`FAIL`, `NOT MET`, or `PASS if V1 and V3 hold`); V1 and V3 come from the
+commands above. Record the whole `c5a` object, including `outside_attribution`, the lateness and the
+starts per second. The gap check
 covers phase a only, the one phase whose receiver answers at once: a gap counts when both attempts
 started before phase b, so the slowdrip timeouts of phase b and the drain of phase c (which reaches
 the 30-minute step) never enter it. `RetryScheduler` counts a step from the moment it sees the
 failure, not from the attempt's start, so a gap whose earlier attempt lasted more than 1 s is left
 out of the check and listed in `d04_gaps_excluded_slow_attempt` (record the count and the list; a
 `503` from the receiver takes milliseconds, so a long list in phase a is itself a finding to
-explain). A cycle whose first attempt started before the export window is counted in
-`d04_cycles_skipped_partial`. Criterion 6:
+explain; in C5a these exclusions count against the 1 % ceiling). A cycle whose first attempt
+started before the export window is counted in `d04_cycles_skipped_partial`, and a cycle with a
+missing attempt number in `d04_cycles_skipped_numbering_gap` (a FAIL of phase a's part, C5a's V5).
+Criterion 6:
 `overlapping_pairs_per_endpoint` 0 for every endpoint. Alerts: `HookRelayDispatchLagWarning` if its
 threshold is crossed (record); `HookRelayLeaseExpiryStorm` and `HookRelayDeliveryResultFenced` must
 **not** fire.
