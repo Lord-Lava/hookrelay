@@ -6487,8 +6487,9 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
    invalid-link. `manage_epoch` changes in exactly three places in normal operation, each
    authenticated, and is only ever raised, never lowered, by the restore procedure of decision 10:
    - *The confirmation of a pending re-join* sets it to `manage_epoch + 1`, and the same atomic
-     batch deletes the address's `unsubscribed` ledger row (decision 10); until then the row stays,
-     and the pre-send re-check lets only the re-join's own `confirm` mail past it (decision 9).
+     batch deletes the address's `unsubscribed` ledger row if its retention has not already ended
+     (decision 10); while the row is held, the pre-send re-check lets only the re-join's own
+     `confirm` mail past it (decision 9).
      After the confirmation, links sent before the unsubscribe, which may have leaked, can no
      longer unsubscribe or erase the re-joined entry, while the links in the re-join's own
      confirmation mail keep working.
@@ -6533,7 +6534,7 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
    mail whose entry is no longer PENDING or whose confirmation token is no longer the entry's live
    one, and a `beta_update` whose entry is not CONFIRMED. An `erased` or `suppressed` ledger row for
    the address cancels every mail. An `unsubscribed` row cancels every mail except the `confirm`
-   mail of a pending re-join, which the re-join needs while the row stays (decision 6); the entry
+   mail of a pending re-join, which the re-join needs while the row is held (decision 6); the entry
    check still cancels that mail once the re-join is cancelled, because the entry is then
    UNSUBSCRIBED and its token superseded. The maintainer's revocation leaves the re-join pending and
    its token valid, so its mail is sent with links at the new epoch. The per-address budget bounds
@@ -6571,7 +6572,7 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
     6. cancel every outbox row created before the restore point that is still pending or sending,
        then re-open.
 
-    Every entry that steps 4 and 5 leave UNSUBSCRIBED moves to one past its raised epoch when the
+    Every entry that is UNSUBSCRIBED after steps 4 and 5 moves to one past its raised epoch when the
     export lists it as a pending re-join (the epoch of the links in its latest mail), and otherwise
     keeps its raised epoch; this replaces decision 6's increment, which would count from the
     restored epoch. Outside step 5's exception, a re-join pending at the restore point is ended
@@ -6739,9 +6740,10 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
   cancel the re-join, once, because the cancellation retires that path's epoch. An observer who
   keeps reading new mail headers or logs can keep unsubscribing the recipient, and the maintainer's
   revocation does not stop that. After a Time Travel restore, a re-join that was pending at, or
-  submitted after, the restore point is lost, except that one confirmed after the restore point
-  waits for its confirmation again; the links of a lost re-join's mail may then answer
-  invalid-link while its address stays unsubscribed, and no retired link comes back (decision 10).
+  submitted after, the restore point is lost, except that one pending at the restore point and
+  confirmed after it waits for its confirmation again; the links of a lost re-join's mail may then
+  answer invalid-link while its address stays unsubscribed, and no retired link comes back
+  (decision 10).
   Logs outside the Worker's control (the provider's and Cloudflare's) may keep the path for their
   own retention, disclosed in the privacy notice. Access to Cloudflare's logs already implies
   access to the account, which grants more than an unsubscribe.
@@ -6765,7 +6767,7 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
   `givenSubmissionForAnyState_whenProcessed_thenEpochUnchanged`,
   `givenMaintainerRevocation_whenOldOneClickTokenPosted_thenInvalidLink`,
   `givenPendingRejoinRevoked_whenEitherEarlierEpochTokenPosted_thenInvalidLink` (parameterised over
-  both epochs; the confirmation token still confirms) and
+  both epochs; the confirmation token still confirms),
   `givenRestoreBeforeRejoinConfirmation_whenRestoreCompletes_thenOldEpochLinksStayInvalid` and
   `givenRejoinConfirmedAfterRestorePoint_whenRestoreCompletes_thenOrdinaryPendingAtExportedEpoch`
   (decision 10); in MW.6,
@@ -6788,7 +6790,7 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
 | 5 | Token leakage through request logs, mail headers or forwarded mail | Exception B; the epoch rules of decision 6 (a confirmed or cancelled re-join and the maintainer's revocation retire older links, and a re-join's confirmation mail is minted at the epoch its confirmation sets) | Exception B; a forwarded mail's manage link lets its holder unsubscribe or erase that entry (decision 6) | SEC-5, SEC-8, SEC-10, SEC-16 |
 | 6 | Personal data on the public preview | Test-domain addresses only, daily purge, capture transport only, no real mail binding, own D1 and key rings | None known while the checks pass | SEC-18 |
 | 7 | Same-site exposure after the rebrand | Separate registrable domains for the marketing site and the product (MW-Q21); no marketing record under the product's domain | A future decision to share a domain needs a new same-site analysis (ADR-039) | SEC-15, SEC-19 |
-| 8 | A restore undoing withdrawals, resending mail or reviving retired links | The withdrawal ledger, the maintenance-mode restore procedure and its max-epoch re-application (decision 10), rehearsed on the preview by someone other than its author | Mail already in flight at an erasure can still be delivered once (disclosed); a re-join pending at the restore point or submitted after it is lost and submitted again | PRIV-9, SEC-10 |
+| 8 | A restore undoing withdrawals, resending mail or reviving retired links | The withdrawal ledger, the maintenance-mode restore procedure and its max-epoch re-application (decision 10), rehearsed on the preview by someone other than its author | Mail already in flight at an erasure can still be delivered once (disclosed); a re-join pending at the restore point or submitted after it is lost, or waits for a second confirmation if it was pending at the restore point and confirmed after it (decision 10) | PRIV-9, SEC-10 |
 
 *Acceptance criteria.* The identifiers are those of the marketing programme's security, privacy,
 accessibility and performance requirements; the security and privacy ones this ADR relies on are:
@@ -6810,7 +6812,9 @@ PRIV-3 unsubscribe by link and one-click, erasure of every store; PRIV-4 complet
 PRIV-5 no answers before confirmation; PRIV-6 no remote image, pixel or click tracking in mail;
 PRIV-7 exports refuse the work tree and never print addresses; PRIV-8 the notice discloses
 processors, locations, provider retention, the Time Travel window, the in-flight-mail caveat and the
-ledger's retention; PRIV-9 a restore never undoes a withdrawal or resends mail.
+ledger's retention; PRIV-9 a restore never undoes a withdrawal or resends mail. This ADR extends
+SEC-10 with the epoch revocation of decision 6, and PRIV-9 with keeping retired links retired
+(decision 10).
 
 | Design element or exception | Criteria | Verified in |
 |---|---|---|
