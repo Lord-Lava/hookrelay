@@ -149,6 +149,20 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
     so there is no allowance to absorb noise. If a CI runner's rasteriser ever differs, give the
     affected capture its own allowance, with the measured value and the reason written beside it;
     never raise the global one. The token snapshots allow no difference at all.
+  - **Self-tests** (on the committed set, decision rows 315 and 316): square controls
+    (`--hr-radius-control` from 4 px to 0 px) failed 71 of the 82 screenshots, with differences from
+    4 pixels (the header captures); the 11 that passed show no control (the footers, Figure 3,
+    Figure 4, the scenario list, the first `/how-it-works/` chapter and the no-JavaScript figure,
+    samples and lab). A radius of 3 px failed only 11 screenshots (Figure 1's steps, the open dark
+    menu, the lab with JavaScript and the light simulator capture). Both token snapshots failed on
+    both. A secondary-text colour 4 lower in each channel in the dark theme (`#bdb8ac` to `#b9b4a8`)
+    passed all 82 screenshots and failed the dark token snapshot. A layout change outside the
+    tokens, the hero category's margin from `--hr-space-4` to `--hr-space-3`, failed 12 screenshots
+    (every homepage capture that shows the hero's text, the open menus and, by 1 pixel, Figure 1 at
+    390 px) and no token check. A light value changed only in the "system" block failed only the
+    system-theme check, and `--hr-duration-base` at 210 ms instead of 200 ms only the motion-token
+    snapshot. On the first, larger capture set (decision 297), Playwright's default threshold of 0.2
+    let a shift of 12 in one channel of the dark accent pass; at 0.02 it failed.
   - **Blind spots:** review these by eye.
     - Below the first screen, the pages other than the homepage are pixel-checked only in the
       sections listed above: the later chapters of `/how-it-works/`, the sections of `/security/`,
