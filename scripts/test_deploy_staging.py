@@ -20,6 +20,7 @@ V030 = '262fa2f66f80b7d87f049a013078b8dd7308f18c'
 V031 = '63afdb1ba963ad67515fa973b972dc39a9316501'
 V032 = '071beb8c7df6e7165181af8d6c3092c452a06655'
 V040 = 'f890e6faef2fa1ca288ef735437facb7d923c0c1'
+V041 = '3a9a89e4cfa2caef36c472343b0e2232d67812ef'
 
 # The setting names of deploy/.env.prod.example at every candidate of the runner's table (v0.3.0,
 # v0.3.1 and v0.3.2: the same 38, in the same order). The runner reads the example at the candidate's
@@ -48,7 +49,7 @@ EMAIL_CANDIDATE_EXAMPLE_KEYS = (
 )
 # The example each pinned commit serves in the tests (the fake git), and that the real commit has.
 EXAMPLE_KEYS_AT = {V030: CANDIDATE_EXAMPLE_KEYS, V031: CANDIDATE_EXAMPLE_KEYS, V032: CANDIDATE_EXAMPLE_KEYS,
-                   V040: EMAIL_CANDIDATE_EXAMPLE_KEYS}
+                   V040: EMAIL_CANDIDATE_EXAMPLE_KEYS, V041: EMAIL_CANDIDATE_EXAMPLE_KEYS}
 # A synthetic reply-to mailbox: shape only, never a real mailbox. No test asserts on a real value.
 REPLY_FIXTURE = 'reply-fixture@hook-relay.dev'
 
@@ -1275,10 +1276,10 @@ az() {
         assert block, 'RELEASE_TABLE not found in the runner'
         return dict(re.findall(r'(?m)^\s+(v\d+\.\d+\.\d+)=([0-9a-f]{40})(?:\s+#.*)?$', block[1]))
 
-    def test_givenRunnerSource_whenReleaseTableRead_thenItPinsTheFourReleasesInOrderWithFullCommits(self):
+    def test_givenRunnerSource_whenReleaseTableRead_thenItPinsTheFiveReleasesInOrderWithFullCommits(self):
         r = self.bash('printf "%s\\n" "${RELEASE_TABLE[@]}"')
         entries = [line.split('=', 1) for line in r.stdout.splitlines()]
-        self.assertEqual(entries, [['v0.3.0', V030], ['v0.3.1', V031], ['v0.3.2', V032], ['v0.4.0', V040]])
+        self.assertEqual(entries, [['v0.3.0', V030], ['v0.3.1', V031], ['v0.3.2', V032], ['v0.4.0', V040], ['v0.4.1', V041]])
         self.assertEqual(self.pinned_table(), dict(entries))
         self.assertNotIn('EXPECTED_RC_SHA', SOURCE)
 
@@ -1309,7 +1310,7 @@ az() {
         # Then
         table = list(self.pinned_table())
         self.assertEqual(r.stdout.split(), [table[-1], table[-2]])
-        self.assertEqual(r.stdout.strip(), 'v0.4.0 v0.3.2')
+        self.assertEqual(r.stdout.strip(), 'v0.4.1 v0.4.0')
 
     def test_givenPinnedRelease_whenItsCommitIsLookedUp_thenTheFullCommitIsReturnedAndOthersRefused(self):
         r = self.bash('pinned_commit v0.3.0; pinned_commit v0.3.1; pinned_commit v0.3.2')
@@ -1989,7 +1990,7 @@ release_hashes() { :; }
 
     @staticmethod
     def release_runs(*tags):
-        commits = {'v0.3.0': V030, 'v0.3.1': V031, 'v0.3.2': V032, 'v0.4.0': V040}
+        commits = {'v0.3.0': V030, 'v0.3.1': V031, 'v0.3.2': V032, 'v0.4.0': V040, 'v0.4.1': V041}
         return json.dumps([dict(status='completed', conclusion='success', headSha=commits[t], event='push', headBranch=t)
                            for t in tags])
 

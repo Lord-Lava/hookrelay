@@ -40,9 +40,10 @@ readonly REPO="Lord-Lava/hookrelay"
 # points to. RC and N1 must be entries, N1 the one right before RC, and each tag must still resolve to
 # its pinned commit on GitHub (a moved tag is refused). v0.3.2 was pinned from main's merge of #120
 # before or as its tag was pushed; v0.4.0 is f890e6faef2fa1ca288ef735437facb7d923c0c1, the merge of
-# #133 that its annotated tag points to. Before a run, the maintainer confirms the candidate's and
-# N-1's entries against the pushed tags,
-#   git fetch --tags origin && git rev-parse 'v0.4.0^{commit}'
+# #133 that its annotated tag points to; v0.4.1 is 3a9a89e4cfa2caef36c472343b0e2232d67812ef, the commit its annotated tag points to
+# (game day 3's candidate). Before a run, the maintainer confirms the candidate's and N-1's entries
+# against the pushed tags,
+#   git fetch --tags origin && git rev-parse 'v0.4.0^{commit}' 'v0.4.1^{commit}'
 # and, if they differ, corrects the entry in a reviewed change instead of running
 # (staging-deployment.md, "The release table"; test_deploy_staging.py compares every entry with its
 # local tag).
@@ -51,6 +52,7 @@ readonly RELEASE_TABLE=(
   v0.3.1=63afdb1ba963ad67515fa973b972dc39a9316501
   v0.3.2=071beb8c7df6e7165181af8d6c3092c452a06655
   v0.4.0=f890e6faef2fa1ca288ef735437facb7d923c0c1
+  v0.4.1=3a9a89e4cfa2caef36c472343b0e2232d67812ef
 )
 # The checkpoints that belong to one candidate (its assets, checkout, environment file and
 # deployment); every other section's result carries over to a later candidate.

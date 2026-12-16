@@ -27,8 +27,8 @@ a broker outage, endpoint changes and fan-out, and retry timing (in review on 20
 [release notes](../release-notes/v0.4.1.md) list what the tag contains. Its N-1, the rollback
 release of GD-6, is **v0.4.0** (`f890e6fa`, the merge of pull request #133, published on 2026-12-15 at 09:11:41
 UTC). No v0.3.x release follows the email merge, so the staging host leaves v0.3.2 for v0.4.x, and
-v0.4.x refuses a console without email (CFG-21; staging's console is enabled). v0.4.1 is not yet
-tagged (2026-12-15). Its preconditions, each recorded in its evidence file before slot 1:
+v0.4.x refuses a console without email (CFG-21; staging's console is enabled). v0.4.1 is tagged at `3a9a89e4cfa2caef36c472343b0e2232d67812ef`
+(the commit its annotated tag points to). Its preconditions, each recorded in its evidence file before slot 1:
 
 1. **The release table.** The runner deploys only the releases of its pinned table
    ([staging-deployment.md, The release table](staging-deployment.md#the-release-table)), which

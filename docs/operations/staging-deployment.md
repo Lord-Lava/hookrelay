@@ -220,6 +220,7 @@ full commit its annotated tag points to:
 | v0.3.1 | `63afdb1ba963ad67515fa973b972dc39a9316501` | N-1 of game day 2 |
 | v0.3.2 | `071beb8c7df6e7165181af8d6c3092c452a06655` | game day 2's candidate (2026-12-14): the merge commit of pull request #120 on `main` |
 | v0.4.0 | `f890e6faef2fa1ca288ef735437facb7d923c0c1` | the first release with transactional email (rule CFG-21: a console needs email); N-1 of game day 3: the merge commit of pull request #133 on `main`. Not a game-day candidate itself: its N-1, v0.3.2, has no email, and v0.4.0's notes forbid that image rollback on a console host ("Going back to v0.3.x"); the runner warns for such a pair |
+| v0.4.1 | `3a9a89e4cfa2caef36c472343b0e2232d67812ef` | game day 3's candidate: the commit its annotated tag points to |
 
 It refuses an `RC` or `N1` outside the table, an `N1` other than the entry right before `RC`, and a
 tag that GitHub resolves to another commit than its entry (the tag-move protection: sections 3 and
@@ -234,11 +235,11 @@ time (v0.3.2's still pins only v0.3.0).
 confirmation):
 
 ```bash
-git fetch --tags origin && git rev-parse 'v0.4.0^{commit}'
+git fetch --tags origin && git rev-parse 'v0.4.0^{commit}' 'v0.4.1^{commit}'
 ```
 
-Expected: `f890e6faef2fa1ca288ef735437facb7d923c0c1`, and for each other entry the run uses, its
-commit in the table above. If one differs, do not run: correct the entry
+Expected: `f890e6faef2fa1ca288ef735437facb7d923c0c1` and `3a9a89e4cfa2caef36c472343b0e2232d67812ef`, and for each other entry the run
+uses, its commit in the table above. If one differs, do not run: correct the entry
 in a reviewed change (the runner's comment above the table, and this table). With the tag fetched,
 `scripts/test_deploy_staging.py` compares every entry with its local tag and fails on a difference;
 without the tag it skips that comparison and says so. A later release is added to the table the
