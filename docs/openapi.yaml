@@ -33,6 +33,9 @@ info:
     the event, after which the same key is accepted as a new event.
     Replays have their own quota (default 10 per 60 seconds per project) on top of the
     request quota. Limits can be changed by deployment configuration.
+    The dispatcher limits how many attempts each project starts per second and has in flight;
+    while a project's due deliveries exceed those limits, the others wait, so an attempt, a retry
+    included, can start later than its scheduled time.
     Admission is default-deny: every path of this API requires X-Api-Key,
     and a request path that is not canonical (empty or dot segments, encoded separators or
     control characters, malformed escapes) is rejected with 400 before authentication.
