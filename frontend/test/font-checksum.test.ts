@@ -138,6 +138,31 @@ describe('the @font-face rules', () => {
     }
   });
 
+  test('givenFallbackFaces_whenRead_thenLimitedToTheirSubsetsCoverage', () => {
+    // Given: the code points each built subset maps (brand/assets/fonts/coverage.txt)
+    const coverage = readFileSync(new URL('../../brand/assets/fonts/coverage.txt', import.meta.url), 'utf8');
+    const ranges = (file: string): string | undefined =>
+      coverage
+        .split('\n')
+        .find((line) => line.startsWith(`${file} `))
+        ?.slice(file.length + 1)
+        .split(',')
+        .join(', ');
+
+    // When
+    const fallbackRanges = new Map(fontFaces().filter((face) => (face.get('font-family') ?? '').includes('Fallback')).map((face) => [face.get('font-family'), face.get('unicode-range')]));
+
+    // Then: a character the web face cannot draw skips its local stand-in (one regular face, whose
+    // bold would be synthesised) and reaches the system faces at the end of the stack
+    assert.deepEqual(
+      [...fallbackRanges],
+      [
+        ['"Atkinson Fallback"', ranges(SANS)],
+        ['"JetBrains Mono Fallback"', ranges(MONO)],
+      ],
+    );
+  });
+
   test('givenDashboardWeights_whenComparedWithTheSans_thenWithinItsAxis', () => {
     // Given: the regular, medium and semibold weights of tokens.css
     const weights = [...ownCss.matchAll(/--hr-font-weight-[a-z]+:\s*(\d+);/g)].map((match) => Number(match[1]));

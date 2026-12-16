@@ -6,7 +6,8 @@ import { test } from 'node:test';
 // dashboard's own interface copy must stay inside the sans subset, so no label falls back to a
 // system face glyph by glyph; brand/assets/fonts/coverage.txt lists the code points each built file
 // maps. Text the dashboard only displays (organization and project names, event types, payloads) is
-// the customer's and may use any script: the font stacks end in the system faces, which draw it.
+// the customer's and may use any script: the font stacks end in the system faces, which draw it
+// (the local fallback faces are limited to the subsets' ranges, so they skip it; font-checksum.test.ts).
 
 const SOURCE = new URL('../src/', import.meta.url);
 const coverage = readFileSync(new URL('../../brand/assets/fonts/coverage.txt', import.meta.url), 'utf8');
