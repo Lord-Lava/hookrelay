@@ -5519,6 +5519,15 @@ a runtime lock entry is missing from it ([dependency-review.md](dependency-revie
 Open for the maintainer's licence review: `client-only` and `server-only` ship no licence file and
 take the MIT text of facebook/react.
 
+**Amendment (shared brand tokens, 2026-12-16).** Maintainer decision MW-Q24 replaces the dashboard's
+Inter 4.1 with the brand registry's typefaces, Atkinson Hyperlegible Next 2.001 and JetBrains Mono
+2.304 (SIL OFL 1.1), self-hosted variable Latin and Latin Extended subsets that
+`scripts/build-brand.py` copies from `brand/assets/fonts/` into the image's build context, with
+their checksums tested on every run and both licences in `THIRD-PARTY-NOTICES.txt`
+([dependency-review.md](dependency-review.md#shared-typefaces---2026-12-16-maintainer-decision-mw-q24)).
+No runtime dependency changes; the faces are loaded by `@font-face` rules in the bundled CSS instead
+of `next/font/local`.
+
 **Evidence (step F.4).** The Playwright suite (28 tests per browser in the main phase and one in
 the backend-401 phase, Chromium and Firefox) against the real Keycloak and backend, with axe scans
 (no serious or critical violation) of these states in both browsers: onboarding, the overview, the

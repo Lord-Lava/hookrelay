@@ -402,6 +402,71 @@ class BuildBrandTest(unittest.TestCase):
         self.assertIn('--hr-easing-standard: cubic-bezier(0.2, 0, 0, 1);', css)
         self.assertNotIn('breakpoint', css)
 
+    # ==================== DASHBOARD OUTPUT TESTS ====================
+
+    def test_givenDashboardStylesheet_whenGenerated_thenColoursTypefacesThemesAndAliasesOnly(self):
+        # When
+        css = build_brand.outputs(BRAND, FROZEN, TOKENS)['frontend/src/styles/tokens.generated.css']
+
+        # Then: the registry's colours and font stacks in the theme blocks of brand/generated/tokens.css
+        self.assertRegex(css, r"(?m)^:root \{\n  --hr-neutral-0: #ffffff;")
+        self.assertRegex(css, r"(?m)^:root,\n:root\[data-theme='dark'\] \{\n  color-scheme: dark;")
+        self.assertRegex(css, r"(?m)^:root\[data-theme='light'\] \{\n  color-scheme: light;")
+        self.assertRegex(css, r"(?m)^@media \(prefers-color-scheme: light\) \{\n  :root\[data-theme='system'\] \{")
+        self.assertIn('--hr-font-sans: "Atkinson Hyperlegible Next", "Atkinson Fallback",', css)
+        self.assertIn('--hr-font-mono: "JetBrains Mono", "JetBrains Mono Fallback",', css)
+        self.assertIn('--hr-color-nav-current-bg: var(--hr-cyan-950);', css)
+        # the dashboard's names, after the themes, read the roles
+        self.assertRegex(css, r"(?ms)^:root \{\n  --hr-color-page: var\(--hr-color-surface-page\);.*\n\}\n\Z")
+        self.assertIn('--hr-status-success-text: var(--hr-color-status-success);', css)
+        # the dashboard's density stays its own: no space, type scale, radius, weight or motion token
+        for absent in ('--hr-space-', '--hr-text-', '--hr-radius-', '--hr-weight-', '--hr-duration-', '--hr-measure'):
+            self.assertNotIn(absent, css)
+
+    def test_givenDashboardStylesheet_whenGenerated_thenEveryAliasDeclaredOnce(self):
+        # When
+        css = build_brand.outputs(BRAND, FROZEN, TOKENS)['frontend/src/styles/tokens.generated.css']
+
+        # Then
+        for name, role in TOKENS['aliases'].items():
+            expected = f'  --hr-{name}: var(--hr-{role.replace(".", "-")});'
+            self.assertEqual(1, css.count(f'--hr-{name}:'), name)
+            self.assertIn(expected, css)
+
+    def test_givenDashboardTypefaces_whenGenerated_thenByteCopiesOfTheRegistryFiles(self):
+        # When
+        built = build_brand.outputs(BRAND, FROZEN, TOKENS)
+
+        # Then: the fonts, their licences and SHA256SUMS, unchanged
+        copies = {relative for relative in built if relative.startswith('frontend/src/styles/fonts/')}
+        expected = {f'frontend/src/styles/fonts/{name}' for name in [*brand_registry.font_sums(), 'SHA256SUMS']}
+        self.assertEqual(expected, copies)
+        for relative in copies:
+            name = relative.rsplit('/', 1)[1]
+            self.assertEqual((brand_registry.FONTS_DIR / name).read_bytes(), built[relative], name)
+            self.assertIsInstance(built[relative], bytes)
+
+    def test_givenEditedFontCopy_whenChecked_thenReportedStale(self):
+        # Given
+        built = build_brand.outputs(BRAND, FROZEN, TOKENS)
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            for relative, content in built.items():
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if isinstance(content, bytes):
+                    path.write_bytes(content)
+                else:
+                    path.write_text(content, encoding='utf-8')
+            font = root / 'frontend/src/styles/fonts/atkinson-hyperlegible-next-latin-wght.woff2'
+            font.write_bytes(font.read_bytes()[:-1])
+
+            # When
+            stale = build_brand.stale_outputs(root, built)
+
+        # Then
+        self.assertEqual(['frontend/src/styles/fonts/atkinson-hyperlegible-next-latin-wght.woff2'], stale)
+
     # ==================== TYPEFACE TESTS ====================
 
     def test_givenRegistryTypefaces_whenHashed_thenEveryFileMatchesSha256Sums(self):
@@ -495,8 +560,8 @@ class BuildBrandTest(unittest.TestCase):
         rebranded = build_brand.outputs(build_brand.sentinel_brand(BRAND), FROZEN, TOKENS)
 
         # Then
-        self.assertEqual(current['brand/generated/tokens.css'], rebranded['brand/generated/tokens.css'])
-        self.assertEqual(current['brand/generated/tokens.json'], rebranded['brand/generated/tokens.json'])
+        for relative in [*build_brand.TOKEN_OUTPUTS, *(path for path in current if path.startswith(build_brand.DASHBOARD_FONTS))]:
+            self.assertEqual(current[relative], rebranded[relative], relative)
 
     def test_givenSentinelBrand_whenSwapped_thenMarketingOriginReplacedAndIndexingKept(self):
         # When

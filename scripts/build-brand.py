@@ -13,6 +13,9 @@ Outputs (brand/check-scope.json lists the same set under "generated"):
   brand/generated/tokens.css                      the design tokens as --hr-* custom properties
   brand/generated/tokens.json                     the same tokens resolved, with every contrast ratio
   brand/generated/contrast.md                     the contrast record: every pair in both themes
+  frontend/src/styles/tokens.generated.css        the dashboard's colours, font stacks and legacy names
+  frontend/src/styles/fonts/                      byte copies of brand/assets/fonts/ (the dashboard's
+                                                  Docker build context is frontend/)
 
 Token gates (any failure stops the build): every token has a known type and a valid value, every
 alias resolves to a primitive, both themes define the same roles, every role is a colour, every
@@ -295,19 +298,29 @@ def css_block(declarations, indent):
     return lines
 
 
+def role_lines(tokens, theme):
+    """(path, declaration) of every role of a theme, each naming its primitive's custom property."""
+    lines = []
+    for path, token in tokens[theme].items():
+        reference = brand_registry.ALIAS.match(token['$value'])
+        value = f'var({css_name(tuple(reference[1].split(".")), True)})' if reference else token['$value']
+        lines.append((path, f'{css_name(path, False)}: {value};'))
+    return lines
+
+
+def theme_blocks(tokens):
+    """The dark (default), light and system-on-a-light-device rule sets of the theme roles."""
+    return [':root,', ":root[data-theme='dark'] {", '  color-scheme: dark;', '', *css_block(role_lines(tokens, 'dark'), '  '),
+            '}', '', ":root[data-theme='light'] {", '  color-scheme: light;', '', *css_block(role_lines(tokens, 'light'), '  '),
+            '}', '', '@media (prefers-color-scheme: light) {', "  :root[data-theme='system'] {", '    color-scheme: light;', '',
+            *css_block(role_lines(tokens, 'light'), '    '), '  }', '}']
+
+
 def tokens_css(tokens):
     primitives = tokens['primitives']
     primitive_lines = [(path, f'{css_name(path, True)}: {literal_text(token)};') for path, token in primitives.items()
                        if path[0] != 'breakpoint']
     durations = [(path, f'{css_name(path, True)}: 0ms;') for path in primitives if path[0] == 'duration']
-
-    def role_lines(theme):
-        lines = []
-        for path, token in tokens[theme].items():
-            reference = brand_registry.ALIAS.match(token['$value'])
-            value = f'var({css_name(tuple(reference[1].split(".")), True)})' if reference else token['$value']
-            lines.append((path, f'{css_name(path, False)}: {value};'))
-        return lines
 
     note = ' * ' + '\n * '.join(wrap(GENERATED_NOTE, 97))
     out = ['/* ' + note[3:], ' *',
@@ -317,11 +330,41 @@ def tokens_css(tokens):
            ' * surface owns (layout widths, shadows, a motion pause control) stay in that surface\'s own CSS.',
            ' */', ':root {', *css_block(primitive_lines, '  '), '}', '',
            '@media (prefers-reduced-motion: reduce) {', '  :root {', *css_block(durations, '    '), '  }', '}', '',
-           ':root,', ":root[data-theme='dark'] {", '  color-scheme: dark;', '', *css_block(role_lines('dark'), '  '), '}', '',
-           ":root[data-theme='light'] {", '  color-scheme: light;', '', *css_block(role_lines('light'), '  '), '}', '',
-           '@media (prefers-color-scheme: light) {', "  :root[data-theme='system'] {", '    color-scheme: light;', '',
-           *css_block(role_lines('light'), '    '), '  }', '}']
+           *theme_blocks(tokens)]
     return '\n'.join(out) + '\n'
+
+
+DASHBOARD_NOTE = (
+    "The dashboard's colours and typefaces from the brand registry (maintainer decision MW-Q24): the"
+    " colour primitives and the two font stacks on :root; the dark theme (the default, also for a document"
+    " without data-theme) on :root and [data-theme='dark']; the light theme under [data-theme='light'] and,"
+    " for [data-theme='system'], under prefers-color-scheme: light; last, on :root, the dashboard's own names"
+    " that differ from the registry's (brand/tokens/legacy-aliases.json), each reading its role. Everything"
+    " else the dashboard uses (space, sizes, type scale, weights, radii, motion, the backdrop and the"
+    " shadows) is its own, in tokens.css beside this file. @font-face rules: fonts.css.")
+
+
+def dashboard_tokens_css(tokens):
+    """frontend/src/styles/tokens.generated.css: what the dashboard takes from the registry."""
+    primitives = tokens['primitives']
+    primitive_lines = [(path, f'{css_name(path, True)}: {literal_text(token)};') for path, token in primitives.items()
+                       if path[0] == 'color' or path[:2] in (('font', 'sans'), ('font', 'mono'))]
+    alias_lines = [((name,), f'{CSS_PREFIX}{name}: var({css_name(tuple(role.split(".")), False)});')
+                   for name, role in tokens['aliases'].items()]
+    note = ' * ' + '\n * '.join(wrap(GENERATED_NOTE, 97) + [''] + wrap(DASHBOARD_NOTE, 97))
+    out = ['/* ' + note[3:].replace('\n * \n', '\n *\n'), ' */', ':root {', *css_block(primitive_lines, '  '), '}', '',
+           *theme_blocks(tokens), '', ':root {', *(f'  {text}' for _, text in alias_lines), '}']
+    return '\n'.join(out) + '\n'
+
+
+DASHBOARD_FONTS = 'frontend/src/styles/fonts/'
+
+
+def dashboard_fonts():
+    """{repository path: bytes} of the typefaces the dashboard serves: byte copies of brand/assets/fonts/
+    (its Docker build context is frontend/, so it cannot read the registry's files)."""
+    names = [*brand_registry.font_sums(), 'SHA256SUMS']
+    return {DASHBOARD_FONTS + name: (brand_registry.FONTS_DIR / name).read_bytes() for name in names}
 
 
 def wrap(text, width):
@@ -397,15 +440,22 @@ def outputs(brand, frozen, tokens):
         'brand/generated/tokens.css': tokens_css(tokens),
         'brand/generated/tokens.json': tokens_json(tokens),
         'brand/generated/contrast.md': contrast_record(tokens),
+        'frontend/src/styles/tokens.generated.css': dashboard_tokens_css(tokens),
+        **dashboard_fonts(),
     }
 
 
 def stale_outputs(root, built):
-    """The outputs whose committed file is missing or differs from the build."""
+    """The outputs whose committed file is missing or differs from the build (bytes for a binary one)."""
     stale = []
-    for relative, text in built.items():
+    for relative, content in built.items():
         path = root / relative
-        if not path.is_file() or path.read_text(encoding='utf-8') != text:
+        if not path.is_file():
+            stale.append(relative)
+        elif isinstance(content, bytes):
+            if path.read_bytes() != content:
+                stale.append(relative)
+        elif path.read_text(encoding='utf-8') != content:
             stale.append(relative)
     return stale
 
@@ -454,14 +504,21 @@ def rehearse(brand, frozen, tokens):
     except (BrandError, render_realm.RenderError) as error:
         return problems + [f'sentinel build: {error}']
     for relative, text in built.items():
+        if isinstance(text, bytes):
+            continue  # the typeface copies, compared with the current build below
         scanned = contract_block_removed(text) if relative == 'docs-site/src/brand.ts' else text
         problems += [f'rehearsal: {relative}:{line}: "{match}" is still the current brand'
                      for line, match in brand_registry.findings(scanned, names, spellings, allowed)]
     current = outputs(brand, frozen, tokens)
-    for relative in ('brand/generated/tokens.css', 'brand/generated/tokens.json', 'brand/generated/contrast.md'):
+    for relative in TOKEN_OUTPUTS + [path for path in current if path.startswith(DASHBOARD_FONTS)]:
         if built[relative] != current[relative]:
             problems.append(f'rehearsal: {relative} changes with the brand; tokens must not carry it')
     return problems
+
+
+# The outputs built from the token files and typefaces alone: a rebrand must not change them.
+TOKEN_OUTPUTS = ['brand/generated/tokens.css', 'brand/generated/tokens.json', 'brand/generated/contrast.md',
+                 'frontend/src/styles/tokens.generated.css']
 
 
 def main(argv=None):
@@ -502,7 +559,10 @@ def main(argv=None):
     for relative in stale:
         path = ROOT / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(built[relative], encoding='utf-8')
+        if isinstance(built[relative], bytes):
+            path.write_bytes(built[relative])
+        else:
+            path.write_text(built[relative], encoding='utf-8')
         print(f'build-brand: wrote {relative}')
     print(f'build-brand: {len(built)} outputs, {len(stale)} changed')
     return 0

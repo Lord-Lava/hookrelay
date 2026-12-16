@@ -70,7 +70,7 @@
 }
 
 .item:hover {
-  background: var(--hr-color-surface-sunken);
+  background: var(--hr-color-surface-hover);
   color: var(--hr-color-text-nav);
 }
 
@@ -140,7 +140,7 @@
 }
 
 .iconButton:hover {
-  background: var(--hr-color-surface-sunken);
+  background: var(--hr-color-surface-hover);
 }
 
 @media (width < 48em) {

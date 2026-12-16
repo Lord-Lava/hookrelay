@@ -122,7 +122,7 @@ test('givenSignedOutPage_whenThirdPartyNoticesFollowed_thenEveryRuntimePackageAn
   ]);
 
   // Then: plain text from the image's notices file, with each runtime package of the lock file (its
-  // licence text, or why the image does not contain it), lucide-react's Feather licence and Inter's OFL
+  // licence text, or why the image does not contain it), lucide-react's Feather licence and both typefaces' OFL
   expect(response.status()).toBe(200);
   expect(response.headers()['content-type']).toBe('text/plain; charset=utf-8');
   const notices = await response.text();
@@ -131,6 +131,7 @@ test('givenSignedOutPage_whenThirdPartyNoticesFollowed_thenEveryRuntimePackageAn
   expect(notices).toContain('\nlucide-react 1.89.0\nLicense: ISC\n');
   expect(notices).toContain('The following Lucide icons are derived from the Feather project:');
   expect(notices).toContain('Copyright (c) 2013-present Cole Bemis');
-  expect(notices).toContain('\nInter 4.1 (font, InterVariable.woff2)\nLicense: OFL-1.1\n');
+  expect(notices).toContain('\nAtkinson Hyperlegible Next 2.001 (font, atkinson-hyperlegible-next-latin-wght.woff2)\nLicense: OFL-1.1\n');
+  expect(notices).toContain('\nJetBrains Mono 2.304 (font, jetbrains-mono-latin-wght.woff2)\nLicense: OFL-1.1\n');
   expect(notices).toContain('SIL OPEN FONT LICENSE Version 1.1');
 });

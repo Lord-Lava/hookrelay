@@ -1,7 +1,7 @@
 /**
  * Whether a one-line value is cut, measured again whenever it can change (F.9 PR reviews 2 and 6):
  * when the element's box changes (`ResizeObserver`), and when web fonts finish loading
- * (`document.fonts.ready` and each `loadingdone`), because the Inter swap changes the text's width
+ * (`document.fonts.ready` and each `loadingdone`), because the web font's swap changes the text's width
  * without changing a box that is already at its maximum width. The environment is a parameter so
  * the unit tests can drive it.
  */

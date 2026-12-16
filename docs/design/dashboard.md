@@ -1,6 +1,6 @@
 # HookRelay dashboard — interface design (steps F.4 to F.7)
 
-**Status:** APPROVED by the maintainer on 2026-12-09 (open to later changes); amended on 2026-12-14 for the dark-first themes (maintainer decisions #70 and #71: section C, D-UI8, D.7 glyphs, E.20 Appearance); the open questions Q-D1 to Q-D8 were decided on 2026-12-08 (section I); F.4–F.7 implement it (F.9 verifies it) · **Date:** 2026-12-08 · **Baseline:** `feature/dashboard-foundation` @ `19cbf07` (F.1–F.3 scaffold) · **Nature:** design document; it changes no code, no route and no API.
+**Status:** APPROVED by the maintainer on 2026-12-09 (open to later changes); amended on 2026-12-14 for the dark-first themes (maintainer decisions #70 and #71: section C, D-UI8, D.7 glyphs, E.20 Appearance); amended on 2026-12-16 for the shared brand tokens and typefaces (MW-Q24: section C, D-UI9, H.1, H.3); the open questions Q-D1 to Q-D8 were decided on 2026-12-08 (section I); F.4–F.7 implement it (F.9 verifies it) · **Date:** 2026-12-08 · **Baseline:** `feature/dashboard-foundation` @ `19cbf07` (F.1–F.3 scaffold) · **Nature:** design document; it changes no code, no route and no API.
 
 Companion documents: [FRONTEND_PLAN.md](../FRONTEND_PLAN.md) (routes §6, BFF §7, steps F.4–F.9), [AUTH_PLAN.md](../AUTH_PLAN.md) Section 6 (roles, rank rule), [openapi.yaml](../openapi.yaml) (field names, enums, paging), [AGENTS.md](../../AGENTS.md) §15. Where this document and the plan disagree, the plan wins until the maintainer decides the open question of section I.
 
@@ -28,12 +28,13 @@ Companion documents: [FRONTEND_PLAN.md](../FRONTEND_PLAN.md) (routes §6, BFF §
 |---|---|---|
 | D-UI1 | 2026-12-08 | **Layout:** left sidebar: wordmark, organization switcher, sections (Overview; Projects with the current project's Endpoints, Deliveries, API keys, Settings nested; Members; Invitations; Audit log; Usage and Billing (F.8, later); Settings), account menu at the bottom (email, Account, Sign out). Below 768 px the sidebar collapses behind a menu button into a modal drawer with a focus trap. The selected organization lives in the URL path, never in a cookie or local storage (plan F.4 H.1). |
 | D-UI2 | 2026-12-08, superseded 2026-12-14 | ~~**Accent:** indigo (`#4338CA` family) for primary buttons, links and focus rings; everything else neutral greys; status colours red, amber, green and grey, always paired with text.~~ Superseded by D-UI8: indigo fails on dark (2.33:1 on the dark page, C.4). |
-| D-UI3 | 2026-12-08 | **Font:** self-hosted Inter variable `woff2` (SIL OFL 1.1, the official `rsms/inter` release file unmodified per Q-D2, checksum recorded, `next/font/local`) for all text; `ui-monospace, SFMono-Regular, Menlo, Consolas, monospace` for IDs, secrets, URLs and JSON. |
+| D-UI3 | 2026-12-08, superseded 2026-12-16 | ~~**Font:** self-hosted Inter variable `woff2` (SIL OFL 1.1, the official `rsms/inter` release file unmodified per Q-D2, checksum recorded, `next/font/local`) for all text; `ui-monospace, SFMono-Regular, Menlo, Consolas, monospace` for IDs, secrets, URLs and JSON.~~ Superseded by D-UI9. |
 | D-UI4 | 2026-12-08 | **Icons:** `lucide-react` (ISC), the exact icons listed in section D, after the AGENTS.md §4.1 admission review in F.4. Decorative icons next to text are `aria-hidden`; an icon alone has an accessible name. |
 | D-UI5 | 2026-12-08 | **Timestamps:** relative in lists, with exact local time and UTC on hover and keyboard focus (`<time dateTime>`); detail pages show exact local time with the UTC offset; no hydration mismatch. |
 | D-UI6 | 2026-12-08 | **Destructive actions:** a modal dialog naming the resource and the exact effect, a red button labelled with the action, Cancel focused by default, focus trapped and restored. Type-to-confirm only for account deletion (`delete my account`) and organization deactivation (the organization name). |
 | D-UI7 | 2026-12-08 | **Tables:** comfortable density (about 44 px rows), `<caption>` and `<th scope>`, horizontal scroll inside the table container at narrow widths, reflow at 320 CSS px without loss. |
 | D-UI8 | 2026-12-14 | **Dark-first themes** (maintainer decisions #70 and #71): dark by default for every visitor; a Dark / Light / System choice on the account page (E.20), kept in the server-read `__Host-hr_theme` cookie and rendered as `<html data-theme>` on first paint, without a script; System follows `prefers-color-scheme` in CSS. Palette: direction B's colour tokens (cyan accent, warm neutrals, status colours; PROPOSED pending MW-Q06, decision #102), both themes WCAG 2.2 AA (C.3). Status is never colour alone: every state badge has a glyph shape and a text label (D.7). Typefaces unchanged. The cookie, the Appearance section and the glyph set are the lead's recommendations, PROPOSED (decisions #103 and #104). |
+| D-UI9 | 2026-12-16 | **Shared brand tokens and typefaces** (maintainer decision MW-Q24): the MW.1 brand registry is the authoritative source of the dashboard's colours and typefaces. The colour primitives, theme roles and font stacks come from `brand/tokens/` through the generated `tokens.generated.css` (C.1); the dashboard keeps its own density, type scale, radii, motion, backdrop and shadows. Typefaces: Atkinson Hyperlegible Next for all text and JetBrains Mono for IDs, secrets, URLs and JSON, the registry's self-hosted variable Latin and Latin Extended subsets (SIL OFL 1.1, H.3), replacing Inter 4.1 and the system monospace stack. Dark, Light and System, the status colours with their glyphs, navigation, workflows and density are unchanged; no colour changed. Supersedes D-UI3. |
 
 **What this document does not change.** No new route, BFF endpoint, Server Action contract, console API call shape or configuration variable; no change to any decision of FRONTEND_PLAN §3 or to `docs/openapi.yaml`. Components keep the names the plan gives them (`OrganizationSwitcher`, `MemberTable`, `RoleSelect`, `InvitationForm`, `KeysetPager`, `OffsetPager`, `OneTimeSecret`, `RevokeButton`, `DeliveryFilters`, `AttemptTimeline`, `CycleList`, `ReplayForm`, `JsonText`, `DangerZone`, `TypedConfirmation`, `AuditTable`, `IdleWarning`). Create forms that the plan places on list pages (invitations, API keys, endpoints) stay on those pages; only project creation has its own route.
 
@@ -98,565 +99,110 @@ Shared states, not routes: `not-found.tsx` (404 and unknown routes), the 403 err
 
 ## C. Design tokens and contrast
 
-### C.1 `tokens.css`
+### C.1 Token stylesheets
 
-Exactly as it is in `frontend/src/styles/tokens.css` (`frontend/test/tokens.test.ts` compares the two byte for byte). **Dark-first since 2026-12-14** (maintainer decisions #70 and #71, recorded as D-F16 in FRONTEND_PLAN §1.3; this supersedes "light theme only"). Custom properties cannot be used inside `@media` conditions, so the breakpoints are reference values and media queries repeat the literal `em` values (section H).
+**Since 2026-12-16 the colours and typefaces come from the brand registry** (maintainer decision MW-Q24, D-UI9; `brand/README.md`). Three stylesheets, imported in this order by `app/layout.tsx` and `app/global-error.tsx`, before `globals.css`:
 
-**Themes.** Three values of `<html data-theme>`, rendered by the root layout from the `__Host-hr_theme` cookie (ADR-037, amendment of 2026-12-14):
+1. `frontend/src/styles/tokens.generated.css`, written by `scripts/build-brand.py` from `brand/tokens/` (CI's `--check` fails when it is not current; never edited): the colour primitives and the two font stacks on `:root`, the theme roles of `brand/tokens/theme.dark.tokens.json` and `theme.light.tokens.json`, then on `:root` the dashboard's own names of `brand/tokens/legacy-aliases.json`, each reading its registry role.
+2. `frontend/src/styles/tokens.css`, the dashboard's own tokens: its density (space, control and row heights, the type scale of C.2 and its weights), radii, layers, breakpoints and motion, and per theme the backdrop and the shadows of floating layers. It defines no other colour.
+3. `frontend/src/styles/fonts.css`, the `@font-face` rules of the typefaces (H.3).
+
+**Dark-first since 2026-12-14** (maintainer decisions #70 and #71, recorded as D-F16 in FRONTEND_PLAN §1.3; this supersedes "light theme only"). Custom properties cannot be used inside `@media` conditions, so the breakpoints are reference values and media queries repeat the literal `em` values (section H).
+
+**Themes.** Three values of `<html data-theme>`, rendered by the root layout from the `__Host-hr_theme` cookie (ADR-037, amendment of 2026-12-14), with the same selectors in both token stylesheets:
 - `dark`: the default for every visitor, and for a missing or invalid cookie. The dark roles are on `:root` itself, so a document without `data-theme` (Next.js's `global-error.tsx`, which replaces the root layout) is dark too.
 - `light`: the light roles under `:root[data-theme='light']`.
-- `system`: dark, or the light roles under `@media (prefers-color-scheme: light)`; the device's preference is followed in CSS only, with no script. The light block is repeated there verbatim, and a test proves the two blocks are identical.
+- `system`: dark, or the light roles under `@media (prefers-color-scheme: light)`; the device's preference is followed in CSS only, with no script. The light block is repeated there verbatim, and a test proves the two blocks are identical in each stylesheet.
 
 Each theme sets `color-scheme`, so the browser draws native controls, scrollbars, the date picker and select lists in the same theme. The pages that route handlers render themselves (the sign-in errors, the loop breaker) carry no stylesheet and keep the browser's default light rendering in every theme: with a `color-scheme` meta element, Chromium's dark defaults failed axe's link contrast check there (e2e run of 2026-12-14), and these pages are rare error states.
 
-**Palette.** The colour primitives and the semantic roles come from direction B, "Datasheet", of the marketing design system (`docs/marketing/creative-directions.md` §3.2, §3.3 and §3.6 on the marketing branch; approval of direction B, MW-Q06, is still open). The dashboard adopts B's colour tokens now (PROPOSED, pending decision #102); every ratio below was recomputed here rather than copied. Colour values exist only in this file: components use the roles, never a primitive or a literal (a test scans every stylesheet and component), so re-tuning the palette changes this file and the numbers of C.3, nothing else. The indigo accent is retired: `indigo-700` is 2.33:1 on the dark page (C.4). Two choices differ from B's tables, because the dashboard keeps its existing role names (no component stylesheet changed):
-- `color-surface-sunken` is `neutral-850` on dark, B's `surface.hover`, not B's `neutral-1000`. In the dashboard this role is also the hover fill of ghost and secondary buttons, sidebar items and the switcher, and the fill of loading skeletons; at `neutral-1000` those are 1.05:1 against the page, so hover and loading would be invisible. Code, JSON and secret values therefore sit on a slightly lighter plate on dark.
-- Dialogs and popovers (ConfirmDialog, IdleWarning, the organization switcher and account menu lists) use the one new role, `color-surface-overlay`: `neutral-900` on dark, raised above the page as B's elevation rule asks (B's own overlay step, `neutral-850`, equals the dashboard's hover fill, so a hovered item in a popover would vanish), and the page colour on light. Over the page the overlay is raised (1.07:1); over the sidebar, which is also `neutral-900`, a wide screen's switcher and account menu are set apart only by their `color-border-subtle` border, the ring and the shadow (C.4). Their edge on dark is the 1 px `neutral-700` ring of `shadow-popover` and `shadow-dialog` (B: `neutral-800`, 1.44:1 against the dimmed page; `neutral-700`, 2.06:1). The other component stylesheets are unchanged.
+**Palette.** Direction B, "Datasheet", of the marketing design system: the warm carbon-and-paper neutrals, the cyanotype accent and the status scales, which the dashboard took on in its dark-first step (2026-12-14) and now reads from the registry. The token step changed no colour of the dashboard: every role resolves to the same primitive as before in both themes. To keep that, the registry gained the roles only the dashboard had (error text, the label on a danger fill, the invalid border, the danger fill, the disabled set, the current navigation item, the tooltip and the banner link) and its dark overlay moved to the dashboard's `neutral-900` (below). Colour values exist only in the two token stylesheets: components use the roles, never a primitive or a literal (a test scans every stylesheet and component), so a palette change is a registry change. The indigo accent is retired: `indigo-700` is 2.33:1 on the dark page (C.4). Two choices differ from the marketing site's figures:
+- The fill of code, JSON and secret values, loading skeletons and the hover of ghost and secondary buttons, sidebar items and the switcher is `color-surface-hover` (`neutral-850` on dark), not the registry's `color-surface-sunken` (`neutral-1000`, the marketing figures' plate): at `neutral-1000` those are 1.05:1 against the page, so hover and loading would be invisible. This property was `--hr-color-surface-sunken` until the token step; the registry's property of that name is the darker plate, so the dashboard's ten references now read `--hr-color-surface-hover`, which has the dashboard's values in both themes, and a test fails if a component reads the figure plate.
+- Dialogs and popovers (ConfirmDialog, IdleWarning, the organization switcher and account menu lists) use `color-surface-overlay`: `neutral-900` on dark, raised above the page as B's elevation rule asks, and the page colour on light. The registry's dark overlay was `neutral-850`, which equals the hover fill, so a hovered item in a popover would vanish; the registry now holds `neutral-900` (the marketing site defines the role but does not use it). Over the page the overlay is raised (1.07:1); over the sidebar, which is also `neutral-900`, a wide screen's switcher and account menu are set apart only by their `color-border-subtle` border, the ring and the shadow (C.4). Their edge on dark is the 1 px `neutral-700` ring of `shadow-popover` and `shadow-dialog` (B: `neutral-800`, 1.44:1 against the dimmed page; `neutral-700`, 2.06:1).
 
-B's typefaces (Atkinson Hyperlegible Next, JetBrains Mono) and its chart colours are not adopted: Inter and the system monospace stay (a font change needs its own admission with `OFL.txt` and upstream checksums), and the dashboard has no charts.
+The dashboard has no charts, so B's chart colours are not used.
 
-**Roles.** Token names without `--hr-`; the values are primitives of the first block.
+**Roles.** Each property the components read, and the registry role whose value it has; the values per theme are in `brand/generated/tokens.json` (resolved) and `brand/generated/contrast.md`. A property whose name equals the registry role's (`--hr-color-text-nav` is `color.text.nav`) is the registry's own; the others are the aliases of `legacy-aliases.json` (marketing plan MW-D19 keeps the dashboard's names).
 
-| Role | Use | Dark | Light |
-|---|---|---|---|
-| `color-page` | — | `neutral-950` | `neutral-25` |
-| `color-surface-subtle` | sidebar, table header, hovered row | `neutral-900` | `neutral-50` |
-| `color-surface-sunken` | code, JSON, skeleton, button and item hover | `neutral-850` | `neutral-100` |
-| `color-surface-overlay` | dialogs and popovers; raised above the page on dark, the page colour on light | `neutral-900` | `neutral-25` |
-| `color-text` | — | `neutral-50` | `neutral-950` |
-| `color-text-secondary` | hints, captions, metadata | `neutral-300` | `neutral-600` |
-| `color-text-nav` | — | `neutral-200` | `neutral-700` |
-| `color-link` | — | `cyan-300` | `cyan-700` |
-| `color-link-hover` | — | `cyan-200` | `cyan-800` |
-| `color-error-text` | — | `red-300` | `red-700` |
-| `color-border-subtle` | decorative dividers only | `neutral-800` | `neutral-200` |
-| `color-border-control` | inputs, selects, secondary buttons | `neutral-500` | `neutral-500` |
-| `color-border-invalid` | — | `red-400` | `red-700` |
-| `color-accent` | primary fill, skip link, accent icons | `cyan-400` | `cyan-700` |
-| `color-accent-hover` | — | `cyan-300` | `cyan-800` |
-| `color-on-accent` | — | `neutral-1000` | `neutral-25` |
-| `color-danger` | — | `red-400` | `red-700` |
-| `color-danger-hover` | — | `red-300` | `red-800` |
-| `color-on-danger` | — | `neutral-1000` | `neutral-25` |
-| `color-disabled-bg` | — | `neutral-850` | `neutral-100` |
-| `color-disabled-text` | — | `neutral-300` | `neutral-600` |
-| `color-disabled-border` | — | `neutral-700` | `neutral-300` |
-| `color-nav-current-bg` | — | `cyan-950` | `cyan-50` |
-| `color-nav-current-text` | — | `cyan-100` | `cyan-800` |
-| `color-nav-current-bar` | — | `cyan-300` | `cyan-700` |
-| `color-tooltip-bg` | inverted in both themes | `neutral-50` | `neutral-950` |
-| `color-tooltip-text` | — | `neutral-950` | `neutral-25` |
-| `color-backdrop` | — | `rgb(0 0 0 / 0.6)` | `rgb(21 20 18 / 0.45)` |
-| `status-success-bg` | — | `green-950` | `green-50` |
-| `status-success-text` | — | `green-300` | `green-800` |
-| `status-success-border` | — | `green-400` | `green-700` |
-| `status-success-banner-bg` | — | `green-950` | `green-50` |
-| `status-warning-bg` | — | `amber-950` | `amber-100` |
-| `status-warning-text` | — | `amber-300` | `amber-800` |
-| `status-warning-border` | — | `amber-400` | `amber-700` |
-| `status-warning-banner-bg` | — | `amber-950` | `amber-50` |
-| `status-danger-bg` | — | `red-950` | `red-100` |
-| `status-danger-text` | — | `red-300` | `red-800` |
-| `status-danger-border` | — | `red-400` | `red-700` |
-| `status-danger-banner-bg` | — | `red-950` | `red-50` |
-| `status-info-bg` | — | `cyan-950` | `cyan-50` |
-| `status-info-text` | — | `cyan-200` | `cyan-800` |
-| `status-info-border` | — | `cyan-400` | `cyan-700` |
-| `status-info-banner-bg` | — | `cyan-950` | `cyan-50` |
-| `status-neutral-bg` | — | `neutral-850` | `neutral-100` |
-| `status-neutral-text` | — | `neutral-200` | `neutral-700` |
-| `status-neutral-border` | — | `neutral-500` | `neutral-500` |
-| `status-neutral-banner-bg` | — | `neutral-850` | `neutral-100` |
-| `banner-link` | links inside any banner | `cyan-200` | `cyan-800` |
-| `focus-ring-color` | — | `cyan-300` | `cyan-700` |
-| `shadow-popover` | — | `0 4px 16px rgb(0 0 0 / 0.5), 0 0 0 1px var(--hr-neutral-700)` | `0 4px 12px rgb(21 20 18 / 0.12)` |
-| `shadow-dialog` | — | `0 12px 32px rgb(0 0 0 / 0.6), 0 0 0 1px var(--hr-neutral-700)` | `0 8px 24px rgb(21 20 18 / 0.18)` |
-
-```css
-/* HookRelay dashboard design tokens. Source: docs/design/dashboard.md, section C.
-   Dark-first (maintainer decisions #70 and #71, 2026-12-14): dark is the default for every visitor
-   and for a document without a valid data-theme; the root layout renders <html data-theme> from
-   the theme cookie, so the first paint has the chosen theme without any script. System follows
-   prefers-color-scheme here, in CSS only. Colour values live in this file only: components use the
-   semantic roles, never a primitive. The contrast of every pair is in section C.3, computed from this
-   file by frontend/test/tokens.test.ts; do not add a pair without measuring it. */
-:root {
-  /* Colour primitives: direction B "Datasheet" (marketing creative directions, 3.2), theme-independent */
-  /* Neutral scale (warm carbon to paper) */
-  --hr-neutral-25: #fbfaf6;
-  --hr-neutral-50: #f4f2ec;
-  --hr-neutral-100: #eae7df;
-  --hr-neutral-200: #d9d5cb;
-  --hr-neutral-300: #bdb8ac;
-  --hr-neutral-400: #a19b8f;
-  --hr-neutral-500: #7f7a6f;
-  --hr-neutral-600: #625e55;
-  --hr-neutral-700: #47443d;
-  --hr-neutral-800: #2e2c28;
-  --hr-neutral-850: #24231f;
-  --hr-neutral-900: #1c1b18;
-  --hr-neutral-950: #151412;
-  --hr-neutral-1000: #0e0d0c;
-
-  /* Accent scale (cyan, hue about 205 degrees) */
-  --hr-cyan-50: #eaf6fe;
-  --hr-cyan-100: #cfebfd;
-  --hr-cyan-200: #a6d9fa;
-  --hr-cyan-300: #78c3f2;
-  --hr-cyan-400: #4aa8e6;
-  --hr-cyan-500: #258bcb;
-  --hr-cyan-600: #136fa8;
-  --hr-cyan-700: #0c5a8a;
-  --hr-cyan-800: #0a466c;
-  --hr-cyan-900: #08334f;
-  --hr-cyan-950: #061f31;
-
-  /* Status scales: green (success) */
-  --hr-green-50: #e7f6ee;
-  --hr-green-300: #6fd4a6;
-  --hr-green-400: #3bb984;
-  --hr-green-700: #0e7049;
-  --hr-green-800: #0a573a;
-  --hr-green-950: #0a2219;
-
-  /* amber (warning) */
-  --hr-amber-50: #fff5e5;
-  --hr-amber-100: #ffe9c2;
-  --hr-amber-300: #ffc46b;
-  --hr-amber-400: #f2a43a;
-  --hr-amber-700: #a35c00;
-  --hr-amber-800: #7f4700;
-  --hr-amber-950: #2a1b07;
-
-  /* red (danger) */
-  --hr-red-50: #fdeeeb;
-  --hr-red-100: #fbdad4;
-  --hr-red-300: #ff9f8e;
-  --hr-red-400: #f2725c;
-  --hr-red-700: #a62f1f;
-  --hr-red-800: #84241a;
-  --hr-red-950: #2c110d;
-
-  /* Borders and focus ring widths (the colours are per theme, below) */
-  --hr-border-width: 1px;
-  --hr-border-width-strong: 2px;                  /* invalid fields, current nav bar */
-  --hr-focus-ring-width: 2px;
-  --hr-focus-ring-offset: 2px;
-
-  /* Type */
-  --hr-font-sans: var(--hr-font-inter, system-ui), system-ui, -apple-system, "Segoe UI", Roboto,
-    "Helvetica Neue", Arial, sans-serif;
-  --hr-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --hr-font-size-xs: 0.8125rem;   /* 13 px: badges, table captions' secondary line */
-  --hr-line-height-xs: 1.125rem;
-  --hr-font-size-sm: 0.875rem;    /* 14 px: tables, hints, secondary text */
-  --hr-line-height-sm: 1.25rem;
-  --hr-font-size-md: 1rem;        /* 16 px: body, inputs, buttons */
-  --hr-line-height-md: 1.5rem;
-  --hr-font-size-lg: 1.125rem;    /* 18 px: h3 */
-  --hr-line-height-lg: 1.75rem;
-  --hr-font-size-xl: 1.25rem;     /* 20 px: h2 */
-  --hr-line-height-xl: 1.75rem;
-  --hr-font-size-2xl: 1.5rem;     /* 24 px: h1 */
-  --hr-line-height-2xl: 2rem;
-  --hr-font-weight-regular: 400;
-  --hr-font-weight-medium: 500;   /* buttons, nav items, table headers */
-  --hr-font-weight-semibold: 600; /* headings, wordmark, current nav item */
-
-  /* Spacing (4 px base) */
-  --hr-space-0: 0;
-  --hr-space-1: 0.25rem;  /* 4 */
-  --hr-space-2: 0.5rem;   /* 8 */
-  --hr-space-3: 0.75rem;  /* 12 */
-  --hr-space-4: 1rem;     /* 16 */
-  --hr-space-5: 1.25rem;  /* 20 */
-  --hr-space-6: 1.5rem;   /* 24 */
-  --hr-space-8: 2rem;     /* 32 */
-  --hr-space-10: 2.5rem;  /* 40 */
-  --hr-space-12: 3rem;    /* 48 */
-  --hr-space-16: 4rem;    /* 64 */
-
-  /* Radii */
-  --hr-radius-sm: 0.25rem;   /* inputs, buttons, code */
-  --hr-radius-md: 0.375rem;  /* panels, banners, table container */
-  --hr-radius-lg: 0.5rem;    /* dialogs, drawer edge */
-  --hr-radius-full: 9999px;  /* badges */
-
-  /* Z-index layers (dialogs and the drawer use the native top layer and need none) */
-  --hr-z-base: 0;
-  --hr-z-sticky: 10;     /* sticky table header inside its scroll container */
-  --hr-z-sidebar: 20;
-  --hr-z-popover: 30;    /* organization switcher and account menu lists, tooltips */
-  --hr-z-skip-link: 40;
-
-  /* Sizes */
-  --hr-sidebar-width: 15rem;        /* 240 px */
-  --hr-content-max-width: 72rem;    /* 1152 px */
-  --hr-control-height: 2.5rem;      /* 40 px: inputs, buttons */
-  --hr-control-height-compact: 2.25rem; /* 36 px: row buttons, icon-only buttons */
-  --hr-table-row-min-height: 2.75rem;   /* 44 px */
-  --hr-measure: 40rem;              /* longest line of running text */
-
-  /* Breakpoints: reference values; media queries use the literals (section H) */
-  --hr-breakpoint-md: 48em;   /* 768 px: below it the sidebar becomes a drawer */
-  --hr-breakpoint-lg: 64em;   /* 1024 px: two-column detail layouts */
-  --hr-breakpoint-xl: 80em;   /* 1280 px */
-
-  /* Motion: none unless the user allows it; colour and opacity only, never movement */
-  --hr-duration-fast: 0ms;
-  --hr-easing: ease-out;
-}
-
-/* Dark: the default, also for data-theme="system" while the device does not prefer light */
-:root,
-:root[data-theme='dark'] {
-  color-scheme: dark;
-
-  /* Surfaces and text */
-  --hr-color-page: var(--hr-neutral-950);
-  --hr-color-surface-subtle: var(--hr-neutral-900); /* sidebar, table header, hovered row */
-  --hr-color-surface-sunken: var(--hr-neutral-850); /* code, JSON, skeleton, button and item hover; a lighter plate on dark */
-  --hr-color-surface-overlay: var(--hr-neutral-900); /* dialogs and popovers; raised above the page on dark */
-  --hr-color-text: var(--hr-neutral-50);
-  --hr-color-text-secondary: var(--hr-neutral-300); /* hints, captions, metadata */
-  --hr-color-text-nav: var(--hr-neutral-200);
-  --hr-color-link: var(--hr-cyan-300);
-  --hr-color-link-hover: var(--hr-cyan-200);
-  --hr-color-error-text: var(--hr-red-300);
-
-  /* neutral-500 is never a text colour; nor is a darker step on dark or a lighter one on light (C.4) */
-
-  /* Borders */
-  --hr-color-border-subtle: var(--hr-neutral-800); /* decorative dividers only */
-  --hr-color-border-control: var(--hr-neutral-500); /* inputs, selects, secondary buttons */
-  --hr-color-border-invalid: var(--hr-red-400);
-
-  /* Actions */
-  --hr-color-accent: var(--hr-cyan-400); /* primary fill, skip link, accent icons */
-  --hr-color-accent-hover: var(--hr-cyan-300);
-  --hr-color-on-accent: var(--hr-neutral-1000);
-  --hr-color-danger: var(--hr-red-400);
-  --hr-color-danger-hover: var(--hr-red-300);
-  --hr-color-on-danger: var(--hr-neutral-1000);
-  --hr-color-disabled-bg: var(--hr-neutral-850);
-  --hr-color-disabled-text: var(--hr-neutral-300);
-  --hr-color-disabled-border: var(--hr-neutral-700);
-  --hr-color-nav-current-bg: var(--hr-cyan-950);
-  --hr-color-nav-current-text: var(--hr-cyan-100);
-  --hr-color-nav-current-bar: var(--hr-cyan-300);
-  --hr-color-tooltip-bg: var(--hr-neutral-50); /* inverted in both themes */
-  --hr-color-tooltip-text: var(--hr-neutral-950);
-  --hr-color-backdrop: rgb(0 0 0 / 0.6);
-
-  /* Status sets: background, text, border (badges), banner background */
-  --hr-status-success-bg: var(--hr-green-950);
-  --hr-status-success-text: var(--hr-green-300);
-  --hr-status-success-border: var(--hr-green-400);
-  --hr-status-success-banner-bg: var(--hr-green-950);
-  --hr-status-warning-bg: var(--hr-amber-950);
-  --hr-status-warning-text: var(--hr-amber-300);
-  --hr-status-warning-border: var(--hr-amber-400);
-  --hr-status-warning-banner-bg: var(--hr-amber-950);
-  --hr-status-danger-bg: var(--hr-red-950);
-  --hr-status-danger-text: var(--hr-red-300);
-  --hr-status-danger-border: var(--hr-red-400);
-  --hr-status-danger-banner-bg: var(--hr-red-950);
-  --hr-status-info-bg: var(--hr-cyan-950);
-  --hr-status-info-text: var(--hr-cyan-200);
-  --hr-status-info-border: var(--hr-cyan-400);
-  --hr-status-info-banner-bg: var(--hr-cyan-950);
-  --hr-status-neutral-bg: var(--hr-neutral-850);
-  --hr-status-neutral-text: var(--hr-neutral-200);
-  --hr-status-neutral-border: var(--hr-neutral-500);
-  --hr-status-neutral-banner-bg: var(--hr-neutral-850);
-  --hr-banner-link: var(--hr-cyan-200); /* links inside any banner */
-
-  /* Focus ring: always offset, never drawn directly on a filled control (C.4) */
-  --hr-focus-ring-color: var(--hr-cyan-300);
-
-  /* Shadows (only floating layers have one; the 1 px ring is their edge on dark) */
-  --hr-shadow-popover: 0 4px 16px rgb(0 0 0 / 0.5), 0 0 0 1px var(--hr-neutral-700);
-  --hr-shadow-dialog: 0 12px 32px rgb(0 0 0 / 0.6), 0 0 0 1px var(--hr-neutral-700);
-}
-
-/* Light, chosen */
-:root[data-theme='light'] {
-  color-scheme: light;
-
-  /* Surfaces and text */
-  --hr-color-page: var(--hr-neutral-25);
-  --hr-color-surface-subtle: var(--hr-neutral-50); /* sidebar, table header, hovered row */
-  --hr-color-surface-sunken: var(--hr-neutral-100); /* code, JSON, skeleton, button and item hover */
-  --hr-color-surface-overlay: var(--hr-neutral-25); /* dialogs and popovers; the page colour on light */
-  --hr-color-text: var(--hr-neutral-950);
-  --hr-color-text-secondary: var(--hr-neutral-600); /* hints, captions, metadata */
-  --hr-color-text-nav: var(--hr-neutral-700);
-  --hr-color-link: var(--hr-cyan-700);
-  --hr-color-link-hover: var(--hr-cyan-800);
-  --hr-color-error-text: var(--hr-red-700);
-
-  /* neutral-500 is never a text colour; nor is a darker step on dark or a lighter one on light (C.4) */
-
-  /* Borders */
-  --hr-color-border-subtle: var(--hr-neutral-200); /* decorative dividers only */
-  --hr-color-border-control: var(--hr-neutral-500); /* inputs, selects, secondary buttons */
-  --hr-color-border-invalid: var(--hr-red-700);
-
-  /* Actions */
-  --hr-color-accent: var(--hr-cyan-700); /* primary fill, skip link, accent icons */
-  --hr-color-accent-hover: var(--hr-cyan-800);
-  --hr-color-on-accent: var(--hr-neutral-25);
-  --hr-color-danger: var(--hr-red-700);
-  --hr-color-danger-hover: var(--hr-red-800);
-  --hr-color-on-danger: var(--hr-neutral-25);
-  --hr-color-disabled-bg: var(--hr-neutral-100);
-  --hr-color-disabled-text: var(--hr-neutral-600);
-  --hr-color-disabled-border: var(--hr-neutral-300);
-  --hr-color-nav-current-bg: var(--hr-cyan-50);
-  --hr-color-nav-current-text: var(--hr-cyan-800);
-  --hr-color-nav-current-bar: var(--hr-cyan-700);
-  --hr-color-tooltip-bg: var(--hr-neutral-950); /* inverted in both themes */
-  --hr-color-tooltip-text: var(--hr-neutral-25);
-  --hr-color-backdrop: rgb(21 20 18 / 0.45);
-
-  /* Status sets: background, text, border (badges), banner background */
-  --hr-status-success-bg: var(--hr-green-50);
-  --hr-status-success-text: var(--hr-green-800);
-  --hr-status-success-border: var(--hr-green-700);
-  --hr-status-success-banner-bg: var(--hr-green-50);
-  --hr-status-warning-bg: var(--hr-amber-100);
-  --hr-status-warning-text: var(--hr-amber-800);
-  --hr-status-warning-border: var(--hr-amber-700);
-  --hr-status-warning-banner-bg: var(--hr-amber-50);
-  --hr-status-danger-bg: var(--hr-red-100);
-  --hr-status-danger-text: var(--hr-red-800);
-  --hr-status-danger-border: var(--hr-red-700);
-  --hr-status-danger-banner-bg: var(--hr-red-50);
-  --hr-status-info-bg: var(--hr-cyan-50);
-  --hr-status-info-text: var(--hr-cyan-800);
-  --hr-status-info-border: var(--hr-cyan-700);
-  --hr-status-info-banner-bg: var(--hr-cyan-50);
-  --hr-status-neutral-bg: var(--hr-neutral-100);
-  --hr-status-neutral-text: var(--hr-neutral-700);
-  --hr-status-neutral-border: var(--hr-neutral-500);
-  --hr-status-neutral-banner-bg: var(--hr-neutral-100);
-  --hr-banner-link: var(--hr-cyan-800); /* links inside any banner */
-
-  /* Focus ring: always offset, never drawn directly on a filled control (C.4) */
-  --hr-focus-ring-color: var(--hr-cyan-700);
-
-  /* Shadows (only floating layers have one) */
-  --hr-shadow-popover: 0 4px 12px rgb(21 20 18 / 0.12);
-  --hr-shadow-dialog: 0 8px 24px rgb(21 20 18 / 0.18);
-}
-
-/* System on a device that prefers light: exactly the light block above (tokens.test.ts checks it) */
-@media (prefers-color-scheme: light) {
-  :root[data-theme='system'] {
-    color-scheme: light;
-
-    /* Surfaces and text */
-    --hr-color-page: var(--hr-neutral-25);
-    --hr-color-surface-subtle: var(--hr-neutral-50); /* sidebar, table header, hovered row */
-    --hr-color-surface-sunken: var(--hr-neutral-100); /* code, JSON, skeleton, button and item hover */
-    --hr-color-surface-overlay: var(--hr-neutral-25); /* dialogs and popovers; the page colour on light */
-    --hr-color-text: var(--hr-neutral-950);
-    --hr-color-text-secondary: var(--hr-neutral-600); /* hints, captions, metadata */
-    --hr-color-text-nav: var(--hr-neutral-700);
-    --hr-color-link: var(--hr-cyan-700);
-    --hr-color-link-hover: var(--hr-cyan-800);
-    --hr-color-error-text: var(--hr-red-700);
-
-    /* neutral-500 is never a text colour; nor is a darker step on dark or a lighter one on light (C.4) */
-
-    /* Borders */
-    --hr-color-border-subtle: var(--hr-neutral-200); /* decorative dividers only */
-    --hr-color-border-control: var(--hr-neutral-500); /* inputs, selects, secondary buttons */
-    --hr-color-border-invalid: var(--hr-red-700);
-
-    /* Actions */
-    --hr-color-accent: var(--hr-cyan-700); /* primary fill, skip link, accent icons */
-    --hr-color-accent-hover: var(--hr-cyan-800);
-    --hr-color-on-accent: var(--hr-neutral-25);
-    --hr-color-danger: var(--hr-red-700);
-    --hr-color-danger-hover: var(--hr-red-800);
-    --hr-color-on-danger: var(--hr-neutral-25);
-    --hr-color-disabled-bg: var(--hr-neutral-100);
-    --hr-color-disabled-text: var(--hr-neutral-600);
-    --hr-color-disabled-border: var(--hr-neutral-300);
-    --hr-color-nav-current-bg: var(--hr-cyan-50);
-    --hr-color-nav-current-text: var(--hr-cyan-800);
-    --hr-color-nav-current-bar: var(--hr-cyan-700);
-    --hr-color-tooltip-bg: var(--hr-neutral-950); /* inverted in both themes */
-    --hr-color-tooltip-text: var(--hr-neutral-25);
-    --hr-color-backdrop: rgb(21 20 18 / 0.45);
-
-    /* Status sets: background, text, border (badges), banner background */
-    --hr-status-success-bg: var(--hr-green-50);
-    --hr-status-success-text: var(--hr-green-800);
-    --hr-status-success-border: var(--hr-green-700);
-    --hr-status-success-banner-bg: var(--hr-green-50);
-    --hr-status-warning-bg: var(--hr-amber-100);
-    --hr-status-warning-text: var(--hr-amber-800);
-    --hr-status-warning-border: var(--hr-amber-700);
-    --hr-status-warning-banner-bg: var(--hr-amber-50);
-    --hr-status-danger-bg: var(--hr-red-100);
-    --hr-status-danger-text: var(--hr-red-800);
-    --hr-status-danger-border: var(--hr-red-700);
-    --hr-status-danger-banner-bg: var(--hr-red-50);
-    --hr-status-info-bg: var(--hr-cyan-50);
-    --hr-status-info-text: var(--hr-cyan-800);
-    --hr-status-info-border: var(--hr-cyan-700);
-    --hr-status-info-banner-bg: var(--hr-cyan-50);
-    --hr-status-neutral-bg: var(--hr-neutral-100);
-    --hr-status-neutral-text: var(--hr-neutral-700);
-    --hr-status-neutral-border: var(--hr-neutral-500);
-    --hr-status-neutral-banner-bg: var(--hr-neutral-100);
-    --hr-banner-link: var(--hr-cyan-800); /* links inside any banner */
-
-    /* Focus ring: always offset, never drawn directly on a filled control (C.4) */
-    --hr-focus-ring-color: var(--hr-cyan-700);
-
-    /* Shadows (only floating layers have one) */
-    --hr-shadow-popover: 0 4px 12px rgb(21 20 18 / 0.12);
-    --hr-shadow-dialog: 0 8px 24px rgb(21 20 18 / 0.18);
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  :root {
-    --hr-duration-fast: 120ms;
-  }
-}
-```
+| Dashboard property (without `--hr-`) | Registry role | Use |
+|---|---|---|
+| `color-page` | `color.surface.page` | — |
+| `color-surface-subtle` | `color.surface.raised` | sidebar, table header, hovered row |
+| `color-surface-hover` | `color.surface.hover` | code, JSON, skeleton, button and item hover (formerly `color-surface-sunken`) |
+| `color-surface-overlay` | `color.surface.overlay` | dialogs and popovers; raised above the page on dark, the page colour on light |
+| `color-text` | `color.text.primary` | — |
+| `color-text-secondary` | `color.text.secondary` | hints, captions, metadata |
+| `color-text-nav` | `color.text.nav` | sidebar items |
+| `color-link` | `color.text.link` | — |
+| `color-link-hover` | `color.text.link-hover` | — |
+| `color-error-text` | `color.text.error` | field errors, ghost danger labels |
+| `color-border-subtle` | `color.border.subtle` | decorative dividers only |
+| `color-border-control` | `color.border.control` | inputs, selects, secondary buttons |
+| `color-border-invalid` | `color.border.invalid` | invalid fields |
+| `color-accent` | `color.accent.fill` | primary fill, skip link, accent icons |
+| `color-accent-hover` | `color.accent.fill-hover` | — |
+| `color-on-accent` | `color.text.on-accent` | label on the accent fill |
+| `color-danger` | `color.danger.fill` | danger button fill, dialog icon |
+| `color-danger-hover` | `color.danger.fill-hover` | — |
+| `color-on-danger` | `color.text.on-danger` | label on the danger fill |
+| `color-disabled-bg` | `color.disabled.bg` | — |
+| `color-disabled-text` | `color.disabled.text` | — |
+| `color-disabled-border` | `color.disabled.border` | exempt (C.4) |
+| `color-nav-current-bg` | `color.nav.current-bg` | current navigation item |
+| `color-nav-current-text` | `color.nav.current-text` | — |
+| `color-nav-current-bar` | `color.nav.current-bar` | — |
+| `color-tooltip-bg` | `color.tooltip.bg` | inverted in both themes |
+| `color-tooltip-text` | `color.tooltip.text` | — |
+| `status-<state>-text`, `-bg`, `-border`, `-banner-bg` (state `success`, `warning`, `danger`, `info`, `neutral`) | `color.status.<state>`, `-bg`, `-border`, `-banner-bg` | badges and banners (D.7, D.9) |
+| `banner-link` | `color.status.banner-link` | links inside any banner |
+| `focus-ring-color` | `color.focus-ring` | the focus ring of every control |
+| `color-backdrop`, `shadow-popover`, `shadow-dialog` | none: the dashboard's own, in `tokens.css` | the dimmed page behind a dialog; the edge and shadow of floating layers |
 
 ### C.2 Type and layout rules
 
+**Faces** (D-UI9): Atkinson Hyperlegible Next for all text and JetBrains Mono, with its ligatures removed, for IDs, secrets, URLs and JSON: the registry's `--hr-font-sans` and `--hr-font-mono`, self-hosted variable subsets (H.3). The sizes, line heights and weights below are the dashboard's own (its density), unchanged by the token step.
+
 | Element | Size / line height | Weight | Notes |
 |---|---|---|---|
-| Wordmark "HookRelay" | `lg` | semibold | text only, a link to `/organizations`; never an image |
+| Wordmark (the registry's `wordmark.text`) | `lg` | semibold | text only, a link to `/organizations`; never an image |
 | `h1` (one per page) | `2xl` | semibold | in `PageHeader` |
 | `h2` | `xl` | semibold | page sections, visible table captions |
 | `h3` | `lg` | semibold | sub-sections (danger zone, dialog titles) |
 | Body, inputs, buttons | `md` | regular; buttons medium | |
-| Tables, hints, metadata | `sm` | regular; headers medium | numeric columns `font-variant-numeric: tabular-nums` |
+| Tables, hints, metadata | `sm` | regular; headers medium | numeric columns `font-variant-numeric: tabular-nums` (the sans subset keeps `tnum`) |
 | Badges | `xs` | medium | always text, with a glyph for every state (D.7) |
 | IDs, secrets, URLs, JSON, event types, error codes | `sm` in `--hr-font-mono` | regular | `overflow-wrap: anywhere` on detail pages |
 
-No italic anywhere (only the upright Inter file is shipped). Running text is limited to `--hr-measure`. Minimum target size: 24 × 24 CSS px (WCAG 2.5.8); controls are 36 or 40 px high, table rows 44 px.
+No italic anywhere (only upright files are shipped). Running text is limited to `--hr-measure`. Minimum target size: 24 × 24 CSS px (WCAG 2.5.8); controls are 36 or 40 px high, table rows 44 px.
 
 ### C.3 Contrast ratios (computed)
 
-Computed on 2026-12-14 from `tokens.css` with the method of C.5 (WCAG 2.x relative luminance in sRGB), for both themes; `frontend/test/tokens.test.ts` recomputes every row from the token file, compares it with this table (to 0.006) and fails below the requirement. Requirements (WCAG 2.2 AA): text 4.5:1 (every text pair meets 4.5:1, so the large-text allowance of 3:1 is never relied on); non-text UI components, focus rings, control borders and status glyphs 3:1 against adjacent colours (WCAG 1.4.11). Columns name roles without `--hr-`; C.1 maps each role to its primitive per theme. System uses the dark column, or the light column on a device that prefers light. A test also requires every colour role to appear in a row, except the two exempt roles of C.4.
+The record is generated: `brand/generated/contrast.md` lists every pair of `brand/tokens/contrast-pairs.json` with its ratio in dark and light (WCAG 2.x relative luminance, C.5), and `scripts/build-brand.py` stops when a pair is below its requirement in either theme. Requirements (WCAG 2.2 AA): text 4.5:1 (every text pair meets 4.5:1, so the large-text allowance of 3:1 is never relied on); non-text UI components, focus rings, control borders and status glyphs 3:1 against adjacent colours (WCAG 1.4.11). The 83 rows of this section before the token step are among the 131 pairs there, under the registry's role names (the table above maps them; the 60 the marketing record did not hold have a `use` starting with `dashboard:`). System uses the dark column, or the light column on a device that prefers light.
 
-| # | Kind | Use | Foreground | Background | Dark | Light | Required |
-|---|---|---|---|---|---|---|---|
-| 1 | text | Body text on page | `color-text` | `color-page` | 16.45:1 | 17.63:1 | 4.5:1 |
-| 2 | text | Body text on subtle surface (sidebar, table header, hovered row) | `color-text` | `color-surface-subtle` | 15.38:1 | 16.45:1 | 4.5:1 |
-| 3 | text | Body text on sunken surface (code, JSON, ghost, secondary and menu-item hover) | `color-text` | `color-surface-sunken` | 14.05:1 | 14.90:1 | 4.5:1 |
-| 4 | text | Body text on the overlay (dialogs, popovers) | `color-text` | `color-surface-overlay` | 15.38:1 | 17.63:1 | 4.5:1 |
-| 5 | text | Secondary text on page | `color-text-secondary` | `color-page` | 9.31:1 | 6.18:1 | 4.5:1 |
-| 6 | text | Secondary text on subtle surface | `color-text-secondary` | `color-surface-subtle` | 8.71:1 | 5.77:1 | 4.5:1 |
-| 7 | text | Secondary text on sunken surface (switcher hover) | `color-text-secondary` | `color-surface-sunken` | 7.95:1 | 5.23:1 | 4.5:1 |
-| 8 | text | Secondary text on the overlay (dialog effect text, switcher roles) | `color-text-secondary` | `color-surface-overlay` | 8.71:1 | 6.18:1 | 4.5:1 |
-| 9 | text | Link on page | `color-link` | `color-page` | 9.54:1 | 7.07:1 | 4.5:1 |
-| 10 | text | Link on subtle surface (hovered table row) | `color-link` | `color-surface-subtle` | 8.93:1 | 6.59:1 | 4.5:1 |
-| 11 | text | Link on sunken surface | `color-link` | `color-surface-sunken` | 8.15:1 | 5.97:1 | 4.5:1 |
-| 12 | text | Link hover on page | `color-link-hover` | `color-page` | 12.21:1 | 9.55:1 | 4.5:1 |
-| 13 | text | Link hover on subtle surface | `color-link-hover` | `color-surface-subtle` | 11.42:1 | 8.91:1 | 4.5:1 |
-| 14 | text | Link hover on sunken surface | `color-link-hover` | `color-surface-sunken` | 10.43:1 | 8.07:1 | 4.5:1 |
-| 15 | text | Link on the overlay | `color-link` | `color-surface-overlay` | 8.93:1 | 7.07:1 | 4.5:1 |
-| 16 | text | Sidebar item text | `color-text-nav` | `color-surface-subtle` | 11.75:1 | 8.68:1 | 4.5:1 |
-| 17 | text | Sidebar item text, hover | `color-text-nav` | `color-surface-sunken` | 10.73:1 | 7.86:1 | 4.5:1 |
-| 18 | text | Current nav item text on its highlight | `color-nav-current-text` | `color-nav-current-bg` | 13.58:1 | 9.08:1 | 4.5:1 |
-| 19 | text | Primary button label and skip link | `color-on-accent` | `color-accent` | 7.43:1 | 7.07:1 | 4.5:1 |
-| 20 | text | Primary button label, hover | `color-on-accent` | `color-accent-hover` | 10.07:1 | 9.55:1 | 4.5:1 |
-| 21 | text | Danger button label | `color-on-danger` | `color-danger` | 6.78:1 | 6.60:1 | 4.5:1 |
-| 22 | text | Danger button label, hover | `color-on-danger` | `color-danger-hover` | 9.80:1 | 8.94:1 | 4.5:1 |
-| 23 | text | Field error and ghost danger label on page | `color-error-text` | `color-page` | 9.29:1 | 6.60:1 | 4.5:1 |
-| 24 | text | Ghost danger label (Remove, Leave) in a hovered table row | `color-error-text` | `color-surface-subtle` | 8.69:1 | 6.15:1 | 4.5:1 |
-| 25 | text | Ghost danger label, hover | `color-danger-hover` | `color-surface-sunken` | 7.94:1 | 7.56:1 | 4.5:1 |
-| 26 | text | Error text in a dialog | `color-error-text` | `color-surface-overlay` | 8.69:1 | 6.60:1 | 4.5:1 |
-| 27 | text | Tooltip text (RelativeTime, TruncatedText) | `color-tooltip-text` | `color-tooltip-bg` | 16.45:1 | 17.63:1 | 4.5:1 |
-| 28 | text | Disabled control label (exempt, informative) | `color-disabled-text` | `color-disabled-bg` | 7.95:1 | 5.23:1 | 4.5:1 |
-| 29 | text | Success badge text and glyph | `status-success-text` | `status-success-bg` | 9.27:1 | 7.72:1 | 4.5:1 |
-| 30 | text | Warning badge text and glyph | `status-warning-text` | `status-warning-bg` | 10.62:1 | 6.31:1 | 4.5:1 |
-| 31 | text | Danger badge text and glyph | `status-danger-text` | `status-danger-bg` | 8.89:1 | 7.15:1 | 4.5:1 |
-| 32 | text | Info badge text and glyph | `status-info-text` | `status-info-bg` | 11.16:1 | 9.08:1 | 4.5:1 |
-| 33 | text | Neutral badge text and glyph | `status-neutral-text` | `status-neutral-bg` | 10.73:1 | 7.86:1 | 4.5:1 |
-| 34 | text | Success banner text and icon | `status-success-text` | `status-success-banner-bg` | 9.27:1 | 7.72:1 | 4.5:1 |
-| 35 | text | Warning banner text and icon | `status-warning-text` | `status-warning-banner-bg` | 10.62:1 | 6.94:1 | 4.5:1 |
-| 36 | text | Danger banner text and icon | `status-danger-text` | `status-danger-banner-bg` | 8.89:1 | 8.28:1 | 4.5:1 |
-| 37 | text | Info banner text and icon | `status-info-text` | `status-info-banner-bg` | 11.16:1 | 9.08:1 | 4.5:1 |
-| 38 | text | Neutral banner text and icon (no banner uses it today) | `status-neutral-text` | `status-neutral-banner-bg` | 10.73:1 | 7.86:1 | 4.5:1 |
-| 39 | text | Link inside success banner | `banner-link` | `status-success-banner-bg` | 11.09:1 | 8.94:1 | 4.5:1 |
-| 40 | text | Link inside warning banner | `banner-link` | `status-warning-banner-bg` | 11.07:1 | 9.23:1 | 4.5:1 |
-| 41 | text | Link inside danger banner | `banner-link` | `status-danger-banner-bg` | 11.67:1 | 8.84:1 | 4.5:1 |
-| 42 | text | Link inside info banner | `banner-link` | `status-info-banner-bg` | 11.16:1 | 9.08:1 | 4.5:1 |
-| 43 | text | Link inside neutral banner (no banner uses it today) | `banner-link` | `status-neutral-banner-bg` | 10.43:1 | 8.07:1 | 4.5:1 |
-| 44 | text | One-time secret value: warning text on its sunken box inside the warning banner | `status-warning-text` | `color-surface-sunken` | 10.01:1 | 6.06:1 | 4.5:1 |
-| 45 | non-text | Focus ring against page | `focus-ring-color` | `color-page` | 9.54:1 | 7.07:1 | 3:1 |
-| 46 | non-text | Focus ring against subtle surface | `focus-ring-color` | `color-surface-subtle` | 8.93:1 | 6.59:1 | 3:1 |
-| 47 | non-text | Focus ring against sunken surface | `focus-ring-color` | `color-surface-sunken` | 8.15:1 | 5.97:1 | 3:1 |
-| 48 | non-text | Focus ring against the overlay | `focus-ring-color` | `color-surface-overlay` | 8.93:1 | 7.07:1 | 3:1 |
-| 49 | non-text | Focus ring against current nav highlight | `focus-ring-color` | `color-nav-current-bg` | 8.72:1 | 6.72:1 | 3:1 |
-| 50 | non-text | Focus ring against success banner | `focus-ring-color` | `status-success-banner-bg` | 8.67:1 | 6.61:1 | 3:1 |
-| 51 | non-text | Focus ring against warning banner | `focus-ring-color` | `status-warning-banner-bg` | 8.65:1 | 6.83:1 | 3:1 |
-| 52 | non-text | Focus ring against danger banner | `focus-ring-color` | `status-danger-banner-bg` | 9.12:1 | 6.54:1 | 3:1 |
-| 53 | non-text | Focus ring against info banner | `focus-ring-color` | `status-info-banner-bg` | 8.72:1 | 6.72:1 | 3:1 |
-| 54 | non-text | Focus ring against neutral banner (no banner uses it today) | `focus-ring-color` | `status-neutral-banner-bg` | 8.15:1 | 5.97:1 | 3:1 |
-| 55 | non-text | Input, select and secondary button border on page | `color-border-control` | `color-page` | 4.31:1 | 4.09:1 | 3:1 |
-| 56 | non-text | Control border on subtle surface (hovered row, sidebar switcher) | `color-border-control` | `color-surface-subtle` | 4.03:1 | 3.82:1 | 3:1 |
-| 57 | non-text | Control border on its sunken hover fill | `color-border-control` | `color-surface-sunken` | 3.68:1 | 3.46:1 | 3:1 |
-| 58 | non-text | Control and secondary button border on the overlay (dialog Cancel) | `color-border-control` | `color-surface-overlay` | 4.03:1 | 4.09:1 | 3:1 |
-| 59 | non-text | Primary button fill against page | `color-accent` | `color-page` | 7.04:1 | 7.07:1 | 3:1 |
-| 60 | non-text | Primary button fill against subtle surface | `color-accent` | `color-surface-subtle` | 6.59:1 | 6.59:1 | 3:1 |
-| 61 | non-text | Primary button fill against the overlay (idle warning) | `color-accent` | `color-surface-overlay` | 6.59:1 | 7.07:1 | 3:1 |
-| 62 | non-text | Primary button hover fill against page | `color-accent-hover` | `color-page` | 9.54:1 | 9.55:1 | 3:1 |
-| 63 | non-text | Danger button fill against page | `color-danger` | `color-page` | 6.43:1 | 6.60:1 | 3:1 |
-| 64 | non-text | Danger button fill and dialog icon against the overlay | `color-danger` | `color-surface-overlay` | 6.02:1 | 6.60:1 | 3:1 |
-| 65 | non-text | Danger button hover fill against page | `color-danger-hover` | `color-page` | 9.29:1 | 8.94:1 | 3:1 |
-| 66 | non-text | Invalid field border on page | `color-border-invalid` | `color-page` | 6.43:1 | 6.60:1 | 3:1 |
-| 67 | non-text | Current nav item bar against sidebar | `color-nav-current-bar` | `color-surface-subtle` | 8.93:1 | 6.59:1 | 3:1 |
-| 68 | non-text | Current nav item bar against its highlight | `color-nav-current-bar` | `color-nav-current-bg` | 8.72:1 | 6.72:1 | 3:1 |
-| 69 | non-text | Secondary button border inside a success banner | `color-border-control` | `status-success-banner-bg` | 3.91:1 | 3.83:1 | 3:1 |
-| 70 | non-text | Secondary button border inside a warning banner | `color-border-control` | `status-warning-banner-bg` | 3.91:1 | 3.96:1 | 3:1 |
-| 71 | non-text | Secondary button border inside a danger banner | `color-border-control` | `status-danger-banner-bg` | 4.12:1 | 3.78:1 | 3:1 |
-| 72 | non-text | Secondary button border inside a info banner | `color-border-control` | `status-info-banner-bg` | 3.94:1 | 3.89:1 | 3:1 |
-| 73 | non-text | Secondary button border inside a neutral banner (no banner uses it today) | `color-border-control` | `status-neutral-banner-bg` | 3.68:1 | 3.46:1 | 3:1 |
-| 74 | non-text | Status badge border, success, against its fill | `status-success-border` | `status-success-bg` | 6.74:1 | 5.48:1 | 3:1 |
-| 75 | non-text | Status badge border, warning, against its fill | `status-warning-border` | `status-warning-bg` | 8.06:1 | 4.33:1 | 3:1 |
-| 76 | non-text | Status badge border, danger, against its fill | `status-danger-border` | `status-danger-bg` | 6.15:1 | 5.28:1 | 3:1 |
-| 77 | non-text | Status badge border, info, against its fill | `status-info-border` | `status-info-bg` | 6.44:1 | 6.72:1 | 3:1 |
-| 78 | non-text | Status badge border, neutral, against its fill | `status-neutral-border` | `status-neutral-bg` | 3.68:1 | 3.46:1 | 3:1 |
-| 79 | non-text | Banner left rule, success, against page | `status-success-border` | `color-page` | 7.42:1 | 5.86:1 | 3:1 |
-| 80 | non-text | Banner left rule, warning, against page | `status-warning-border` | `color-page` | 8.90:1 | 4.92:1 | 3:1 |
-| 81 | non-text | Banner left rule, danger, and the danger-zone border, against page | `status-danger-border` | `color-page` | 6.43:1 | 6.60:1 | 3:1 |
-| 82 | non-text | Banner left rule, info, against page | `status-info-border` | `color-page` | 7.04:1 | 7.07:1 | 3:1 |
-| 83 | non-text | Banner left rule, neutral, against page (no banner uses it today) | `status-neutral-border` | `color-page` | 4.31:1 | 4.09:1 | 3:1 |
+`frontend/test/tokens.test.ts` recomputes every pair from the dashboard's stylesheets (not from the registry's numbers), requires each to equal the record (to 0.006) and meet its requirement, and requires every colour role a component reads to appear in a pair, except the two exempt roles of C.4.
 
-Lowest ratio per category:
-- **Dark:** text 6.78:1 (row 21, danger button label); focus ring 8.15:1 (row 47, focus ring against sunken surface); control borders 3.68:1 (row 57, control border on its sunken hover fill); other non-text 3.68:1 (row 78, status badge border, neutral, against its fill).
-- **Light:** text 5.23:1 (row 7, secondary text on sunken surface (switcher hover)); focus ring 5.97:1 (row 47, focus ring against sunken surface); control borders 3.46:1 (row 57, control border on its sunken hover fill); other non-text 3.46:1 (row 78, status badge border, neutral, against its fill).
+Lowest ratio per category among the 81 pairs whose two roles the dashboard reads (measured on 2026-12-16, unchanged by the token step):
+- **Dark:** text 6.78:1 (danger button label); focus ring 8.15:1 (focus ring against the hover surface); control borders 3.68:1 (control border on its hover fill); other non-text 3.68:1 (status badge border, neutral, against its fill).
+- **Light:** text 5.23:1 (secondary text on the hover surface, the switcher hover); focus ring 5.97:1 (focus ring against the hover surface); control borders 3.46:1 (control border on its hover fill); other non-text 3.46:1 (status badge border, neutral, against its fill).
 
-Status glyphs (D.7) are drawn in the badge's text colour, so rows 29 to 33 cover them as well (at least 3:1 is needed; at least 6.31:1 is measured). The native radio buttons of the theme choice (E.20) are drawn by the browser in the theme's `color-scheme`, with the checked mark in `color-accent` (rows 59 and 60).
+Status glyphs (D.7) are drawn in the badge's text colour, so the badge text pairs cover them as well (at least 3:1 is needed; at least 6.31:1 is measured). The native radio buttons of the theme choice (E.20) are drawn by the browser in the theme's `color-scheme`, with the checked mark in `color-accent` (the accent fill against the page and the subtle surface).
 
 ### C.4 Combinations measured and rejected
 
 | Pair | Ratio | Rule that follows |
 |---|---|---|
 | retired accent `#4338CA` (indigo-700) on the dark page `neutral-950` | 2.33:1 (2.24:1 on the former `gray-900`) | indigo is retired; the accent is cyan: `cyan-300` for links and the focus ring (9.54:1), `cyan-400` as the fill (7.04:1) on dark, `cyan-700` on light |
-| `neutral-500` text on the dark page / on the light page | 4.31:1 / 4.09:1 | `neutral-500` is never a text colour, nor is a darker step on dark or a lighter one on light; it is the control border of both themes (rows 55 to 58) |
+| `neutral-500` text on the dark page / on the light page | 4.31:1 / 4.09:1 | `neutral-500` is never a text colour, nor is a darker step on dark or a lighter one on light; it is the control border of both themes (the control border pairs of the record) |
 | `neutral-400` text on the light page | 2.65:1 | light secondary text is `neutral-600` |
-| white label on the dark accent fill `cyan-400` | 2.61:1 | on dark, labels on accent and danger fills are `neutral-1000` (rows 19 to 22) |
+| white label on the dark accent fill `cyan-400` | 2.61:1 | on dark, labels on accent and danger fills are `neutral-1000` (`color.text.on-accent`, `color.text.on-danger`) |
 | focus ring directly on the primary fill: dark `cyan-300` on `cyan-400` / light `cyan-700` on `cyan-700` | 1.35:1 / 1.00:1 | the ring is always drawn with a 2 px offset, so it sits on the page or surface colour |
 | focus ring directly on the danger fill: dark `cyan-300` on `red-400` / light `cyan-700` on `red-700` | 1.48:1 / 1.07:1 | same rule |
-| `color-surface-sunken` as B's `neutral-1000` against the dark page | 1.05:1 | the dark sunken role is `neutral-850` (C.1), so hover fills and loading skeletons stay visible |
+| the registry's `color-surface-sunken` (`neutral-1000`) against the dark page | 1.05:1 | the dashboard's fill for code, JSON, skeletons and hovers is `color-surface-hover` (`neutral-850`, C.1), so hover fills and loading skeletons stay visible |
 | `color-border-subtle` on the page: dark `neutral-800` / light `neutral-200` | 1.32:1 / 1.40:1 | exempt, decorative only (dividers, the table container, the popover's border); never the only boundary of a control |
 | a dialog against the page dimmed by `color-backdrop`: dark `neutral-900` on `#080807` (its `neutral-700` ring 2.06:1) / light `neutral-25` on `#94928F` | 1.16:1 / 2.97:1 | no requirement (a dialog is not identified by its edge: it takes focus, traps it and has a title); on dark the ring and the overlay's lift give the edge, B's `neutral-800` ring gave 1.44:1 |
 | a popover against the sidebar it opens from, dark: `neutral-900` on `neutral-900` (its `neutral-800` border 1.24:1, its `neutral-700` ring 1.77:1) | 1.00:1 | no requirement; the ring and the shadow separate it, and a hovered item (`neutral-850`) stays visible on it (1.10:1, decorative) |
 | `color-disabled-border` on `color-disabled-bg`: dark `neutral-700` on `neutral-850` / light `neutral-300` on `neutral-100` | 1.62:1 / 1.60:1 | exempt: disabled controls are exempt (WCAG 1.4.3, 1.4.11), and disabled is used only while pending (D.8) |
-| loading skeleton `color-surface-sunken` on the page: dark / light | 1.17:1 / 1.18:1 | decorative, no information; the skeleton's status text says "Loading…" (D.18) |
+| loading skeleton `color-surface-hover` on the page: dark / light | 1.17:1 / 1.18:1 | decorative, no information; the skeleton's status text says "Loading…" (D.18) |
 
 The favicon (`frontend/public/favicon.ico`, 16 × 16) is a light "H" (`#F9FAFB`) on its own opaque dark tile (`#1F2937`), 14.05:1, so its glyph does not depend on the browser's chrome: the tile's edge disappears on a dark tab strip (1.10:1 against `#202124`), the glyph stays legible on dark and light chrome alike. No new image was needed.
 
@@ -672,11 +218,11 @@ def ratio(a, b):
     high, low = sorted((lum(a), lum(b)), reverse=True)
     return (high + 0.05) / (low + 0.05)
 
-print(f"{ratio('#0E0D0C', '#F2725C'):.2f}")  # 6.78, the lowest dark text pair (row 21)
-print(f"{ratio('#625E55', '#EAE7DF'):.2f}")  # 5.23, the lowest light text pair (row 7)
+print(f"{ratio('#0E0D0C', '#F2725C'):.2f}")  # 6.78, the lowest dark text pair (danger button label)
+print(f"{ratio('#625E55', '#EAE7DF'):.2f}")  # 5.23, the lowest light text pair (secondary text on the hover surface)
 ```
 
-`frontend/test/tokens.test.ts` implements the same formula over the token file. F.9 repeats the check in the browser with axe's `color-contrast` rule in dark, in light, and in system with an emulated light and dark preference, in Chromium and Firefox (`docs/verification/dashboard-accessibility.md`); a new token pair needs a row in C.3 first.
+`contrast()` in `scripts/brand_registry.py` (the registry's gate and record) and `frontend/test/tokens.test.ts` (over the dashboard's stylesheets) implement the same formula. F.9 repeats the check in the browser with axe's `color-contrast` rule in dark, in light, and in system with an emulated light and dark preference, in Chromium and Firefox (`docs/verification/dashboard-accessibility.md`); a new token pair goes into `brand/tokens/contrast-pairs.json` first.
 
 ---
 
@@ -696,7 +242,7 @@ All components live in `frontend/src/components/<Name>/` (section H). Server Com
 
 - **Purpose:** primary navigation (D-UI1).
 - **Anatomy:** wordmark; `OrganizationSwitcher`; `<nav aria-label="Main">` with a list: Overview · Projects (group label; the current project, if any, with its environment, expanded into Overview, Endpoints, Deliveries, API keys, Settings; then "All projects") · Members · Invitations · Audit log · [Usage, Billing: F.8] · Settings; account menu pinned at the bottom.
-- **States:** current item (`aria-current="page"`, `nav-current-bg`, `nav-current-text`, semibold, a 2 px left bar in `nav-current-bar`: shape and weight, not colour alone); hover (`surface-sunken`); role-filtered (items the role cannot open are not rendered: Invitations, Audit log and organization Settings need owner or admin; project Settings needs owner or admin). Below 768 px: hidden; the menu button opens it in a native `<dialog>` opened with `showModal()` (the rest of the page becomes inert, so focus stays inside), left aligned, full height, width `min(20rem, 85vw)`; Escape, the close button and a backdrop click close it; focus returns to the menu button; following a link closes it.
+- **States:** current item (`aria-current="page"`, `nav-current-bg`, `nav-current-text`, semibold, a 2 px left bar in `nav-current-bar`: shape and weight, not colour alone); hover (`surface-hover`); role-filtered (items the role cannot open are not rendered: Invitations, Audit log and organization Settings need owner or admin; project Settings needs owner or admin). Below 768 px: hidden; the menu button opens it in a native `<dialog>` opened with `showModal()` (the rest of the page becomes inert, so focus stays inside), left aligned, full height, width `min(20rem, 85vw)`; Escape, the close button and a backdrop click close it; focus returns to the menu button; following a link closes it.
 - **Accessibility:** one list, nested list for the project; the group label "Projects" is plain text that labels its nested list (`aria-labelledby`), not a link; drawer `aria-label="Navigation"`.
 - **Icons:** `LayoutDashboard` (Overview), `Folder` (Projects and the current project), `Webhook` (Endpoints), `Send` (Deliveries), `KeyRound` (API keys), `Settings` (both Settings), `Users` (Members), `MailPlus` (Invitations), `ScrollText` (Audit log), F.8: `ChartColumn` (Usage), `CreditCard` (Billing).
 
@@ -724,7 +270,7 @@ All components live in `frontend/src/components/<Name>/` (section H). Server Com
 - **Purpose:** every list (members, invitations, projects, keys, endpoints, subscriptions, deliveries, attempts, cycles, event deliveries, audit).
 - **Anatomy:** a container `<div role="region" aria-labelledby="<caption id>" tabindex="0">` with `overflow-x: auto` → `<table>` with `<caption>` (visible `h2` style, or visually hidden when the page `h1` already names the list), `<th scope="col">` headers on `surface-subtle`, the identifying cell of each row as `<th scope="row">`, rows at least 44 px, dividers `border-subtle`, the table's `min-width` set per table so that columns never crush (it scrolls instead) → pager below.
 - **States:**
-  - *loading*: five skeleton rows of static `surface-sunken` blocks with `aria-busy="true"` on the region and a visually hidden "Loading <list>…" in a `role="status"` element;
+  - *loading*: five skeleton rows of static `surface-hover` blocks with `aria-busy="true"` on the region and a visually hidden "Loading <list>…" in a `role="status"` element;
   - *empty, first use*: the table is replaced by `EmptyState` (D.16);
   - *empty, filtered*: one row "No <items> match these filters." with "Clear filters";
   - *error*: `Banner` danger "We could not load <list>. Try again." with a "Try again" link to the same URL and the request ID;
@@ -770,7 +316,7 @@ An unknown enum value (a newer backend) renders its raw value as a neutral badge
 | primary | `accent` / `on-accent` / none; hover `accent-hover` | the one main action of a page or form |
 | secondary | page / `text` / `border-control` | other actions, Cancel |
 | danger | `danger` / `on-danger` / none; hover `danger-hover` | the confirm button of destructive dialogs only |
-| ghost | transparent / `text`; hover `surface-sunken` | row actions, disclosure buttons, icon buttons |
+| ghost | transparent / `text`; hover `surface-hover` | row actions, disclosure buttons, icon buttons |
 
 - **States:** focus (`outline: var(--hr-focus-ring-width) solid var(--hr-focus-ring-color); outline-offset: var(--hr-focus-ring-offset)` on `:focus-visible`), pending (`disabled`, label changes to the present participle, for example "Revoking…", width kept; React `useFormStatus`), disabled (only while pending; permissions hide controls instead of disabling them). No spinner animation; with motion allowed, a static `LoaderCircle` icon may precede the pending label.
 - **Accessibility:** `<button type="submit|button">`; links that look like buttons stay `<a>`; icon-only buttons are 36 × 36 px with `aria-label`.
@@ -797,7 +343,7 @@ An unknown enum value (a newer backend) renders its raw value as a neutral badge
 ### D.12 OneTimeSecret (**client**)
 
 - **Purpose:** the reveal-once panel for an API key secret (`CreatedApiKey.secret`), an endpoint signing secret (`CreatedEndpointResult.signingSecret`, `RotateSecretResult.signingSecret`); since `docs/EMAIL_PLAN.md` E3 no longer the invitation link, which HookRelay emails to the invited address.
-- **Anatomy:** warning banner (warning colours) with the sentence of section F.2 → label ("API key", "Signing secret") → the value in `--hr-font-mono` inside a `surface-sunken` box, wrapped with `overflow-wrap: anywhere`, `user-select: all` → "Copy" button → `role="status"` line → "Done" button.
+- **Anatomy:** warning banner (warning colours) with the sentence of section F.2 → label ("API key", "Signing secret") → the value in `--hr-font-mono` inside a `surface-hover` box, wrapped with `overflow-wrap: anywhere`, `user-select: all` → "Copy" button → `role="status"` line → "Done" button.
 - **States:** shown; copied ("Copied to clipboard."); copy failed ("Copy failed. Select the value and copy it with your keyboard."); dismissed (value removed from state).
 - **Rules:** the value exists only in the Server Action's result and this component's state (plan §5.4); never in a URL, storage, log or `<input>`; the panel clears its state on `pagehide` so a back-forward-cache restore shows nothing (VERIFY AT IMPLEMENTATION whether Chromium restores `no-store` pages from the bfcache); reloading or returning to the page never shows it again.
 - **Icons:** `Copy`, `Check` (after copying), `TriangleExclamationPoint` (warning).
@@ -813,7 +359,7 @@ An unknown enum value (a newer backend) renders its raw value as a neutral badge
 
 ### D.14 JsonText (**client** toggle; plan F.6 H.2, H.3)
 
-- `<pre><code>` text child only, `--hr-font-mono`, `surface-sunken`, `max-height: 40rem` with its own scroll, `tabindex="0"` and `aria-label="Event data"`. Data larger than 64 KiB (UTF-8 bytes of the formatted text, cut at a code-point boundary) shows the first 64 KiB, the note "Showing the first 64 KiB of N KiB.", "Show all" (toggle) and "Download JSON". The page carries only those first 64 KiB: "Show all" reads the whole text from the event's data route and "Download JSON" links to that route's attachment (F.6 security review S1, 2026-12-09; no Blob URL). Text that would pass 4 MiB indented is shown compact with the note "Shown without indentation: indented, this data would be larger than 4 MiB." Numbers keep every digit (H.3 of the plan). No syntax highlighting, no links, no HTML.
+- `<pre><code>` text child only, `--hr-font-mono`, `surface-hover`, `max-height: 40rem` with its own scroll, `tabindex="0"` and `aria-label="Event data"`. Data larger than 64 KiB (UTF-8 bytes of the formatted text, cut at a code-point boundary) shows the first 64 KiB, the note "Showing the first 64 KiB of N KiB.", "Show all" (toggle) and "Download JSON". The page carries only those first 64 KiB: "Show all" reads the whole text from the event's data route and "Download JSON" links to that route's attachment (F.6 security review S1, 2026-12-09; no Blob URL). Text that would pass 4 MiB indented is shown compact with the note "Shown without indentation: indented, this data would be larger than 4 MiB." Numbers keep every digit (H.3 of the plan). No syntax highlighting, no links, no HTML.
 - **Icons:** `ChevronDown` / `ChevronUp` (Show all / Show less), `Download`.
 
 ### D.15 Banner (Alert)
@@ -832,7 +378,7 @@ Results are shown inline, in a `role="status"` region next to (or at the top of)
 
 ### D.18 Skeleton and loading
 
-`loading.tsx` per route segment renders the `PageHeader` text that is already known plus static skeleton blocks (`surface-sunken`, `radius-sm`, no shimmer), `aria-busy="true"` on `<main>` and a visually hidden "Loading…" status. **Icons:** none.
+`loading.tsx` per route segment renders the `PageHeader` text that is already known plus static skeleton blocks (`surface-hover`, `radius-sm`, no shimmer), `aria-busy="true"` on `<main>` and a visually hidden "Loading…" status. **Icons:** none.
 
 ### D.19 Error pages
 
@@ -1708,15 +1254,15 @@ Target WCAG 2.2 AA (plan §1.2). This is a design checklist, not a conformance c
 
 ```
 frontend/src/
-  styles/tokens.css            section C.1, imported once by app/layout.tsx
+  styles/tokens.generated.css  the registry's colours and font stacks (C.1; generated)
+  styles/tokens.css            the dashboard's own tokens (C.1)
+  styles/fonts.css             the @font-face rules (H.3)
   styles/globals.css           reset, element defaults (body font and colour, links,
                                :focus-visible), .visuallyHidden, skip link, @media rules
-  styles/fonts/InterVariable.woff2   the font file (H.3)
-  styles/fonts/OFL.txt         the font's licence, shipped with it
-  styles/fonts/SHA256SUMS      the recorded checksum (H.3)
-  styles/fonts.ts              the next/font/local instance (variable --hr-font-inter)
-  app/layout.tsx               imports globals.css and fonts.ts; <html lang="en"
-                               className={inter.variable}>
+  styles/fonts/                the typefaces, their licences and SHA256SUMS: byte copies
+                               of brand/assets/fonts/ written by scripts/build-brand.py (H.3)
+  app/layout.tsx               imports the three token and font stylesheets, then
+                               globals.css; <html lang="en" data-theme={theme}>
   app/(dashboard)/layout.tsx   session check and current user only
   app/(dashboard)/organizations/[organizationId]/layout.tsx   AppShell with the
                                organization from the path
@@ -1728,21 +1274,24 @@ frontend/src/
   lib/format.ts                existing (formatPaise, formatInstant)
 ```
 
-`public/` keeps only `favicon.ico` (plan §5.2): the font is imported through the bundler and served from `/_next/static/media/`. Components import nothing from `#server/*` (the existing lint rule); data reaches them as display DTOs. Layout nesting: the `(dashboard)` layout cannot read child segment params, so the shell is rendered by the organization and project layouts (and by a small layout for the context-free pages); a parallel `@sidebar` route is the alternative if the shell must survive navigation between organization and project pages (VERIFY AT IMPLEMENTATION which keeps the drawer state simpler).
+`public/` keeps only `favicon.ico` (plan §5.2): the fonts are imported through the bundler and served from `/_next/static/media/`. Components import nothing from `#server/*` (the existing lint rule); data reaches them as display DTOs. Layout nesting: the `(dashboard)` layout cannot read child segment params, so the shell is rendered by the organization and project layouts (and by a small layout for the context-free pages); a parallel `@sidebar` route is the alternative if the shell must survive navigation between organization and project pages (VERIFY AT IMPLEMENTATION which keeps the drawer state simpler).
 
 ### H.2 Styling rules
 
-- CSS Modules for components, two global files (`tokens.css`, `globals.css`); no CSS-in-JS, no Tailwind, no component library (plan D-F07, §12).
+- CSS Modules for components, four global files (`tokens.generated.css`, `tokens.css`, `fonts.css`, `globals.css`); no CSS-in-JS, no Tailwind, no component library (plan D-F07, §12).
 - **No inline styles.** The production CSP is `style-src 'self' 'nonce-<n>'` (`src/server/security/csp.ts`, checked on this branch): without `'unsafe-inline'`, every `style="…"` attribute (the React `style` prop) and every `<style>` element without the nonce is blocked. Development uses `style-src 'self' 'unsafe-inline'`, so an inline style works in `npm run dev` and fails in the built image. F.4 therefore adds ESLint `react/forbid-dom-props` and `react/forbid-component-props` for `style` and `react/forbid-elements` for `<style>` (rules of `eslint-plugin-react`, already in the tree through `eslint-config-next`; VERIFY AT IMPLEMENTATION the rule options), and the e2e suite asserts zero CSP violations on every page with the existing `recordCspViolations` helper (`e2e/support.ts`). Dynamic visual values use classes, data attributes or native elements (`<progress>`, `<meter>`); setting a property through the CSSOM from JavaScript is not governed by `style-src` but is not needed by any component of D.
 - Media queries use literal `em` values: `@media (width < 48em)` for the drawer layout, `@media (width >= 64em)` for two-column detail pages (range syntax; supported by the browsers of plan Q-F08, VERIFY AT IMPLEMENTATION).
 - Only `--hr-*` tokens in component CSS; a literal colour in a module, or a literal `fill`/`stroke`/`color` in a component, fails `frontend/test/tokens.test.ts` (2026-12-14).
 
-### H.3 Inter font
+### H.3 Typefaces
 
-- Source: the latest Inter 4.x release of `github.com/rsms/inter` at F.4 (`InterVariable.woff2` from the release archive's `web/` directory and `LICENSE.txt` as `OFL.txt`; VERIFY AT IMPLEMENTATION the version, the archive layout and whether the licence names a Reserved Font Name). The file ships unmodified (Q-D2); subset it only if its size is measured as a problem, recording the command and both digests.
-- Checksum: verify the downloaded archive against the SHA-256 digest GitHub publishes for the release asset, then record `sha256sum InterVariable.woff2` in `src/styles/fonts/SHA256SUMS` together with the release tag and the archive's digest; a unit test `test/font-checksum.test.ts` (`givenCommittedFont_whenHashed_thenMatchesRecordedChecksum`) hashes the committed file with `node:crypto` so a changed binary fails CI. Record the font in `docs/dependency-review.md` (it is not an npm package, so the lock-file licence check and the image SBOM do not cover it).
-- Loading: `localFont({ src: './fonts/InterVariable.woff2', weight: '100 900', style: 'normal', display: 'swap', variable: '--hr-font-inter', fallback: ['system-ui', 'Segoe UI', 'Roboto', 'Arial', 'sans-serif'] })` in `src/styles/fonts.ts` (VERIFY AT IMPLEMENTATION the option names in Next.js 16.5's `next/font/local`).
-- CSP: the production policy already has `font-src 'self'`; the file is served from `/_next/static/media/` on the dashboard origin, so no change is needed. `next/font` emits its `@font-face` rules into the bundled CSS file and a `<link rel="preload" as="font">`, both allowed by `style-src 'self'` and `font-src 'self'`; VERIFY AT IMPLEMENTATION in the built image that it injects no `<style>` element without the nonce (the zero-violation e2e check of H.2 proves it).
+Since 2026-12-16 (D-UI9) the faces are the brand registry's; this replaces the Inter 4.1 instructions of F.4 (D-UI3, Q-D2).
+
+- Source and admission: `brand/assets/fonts/`, built reproducibly from pinned upstream files by `brand/tools/fonts/build-fonts.sh` (`brand/README.md`, "Typefaces"), admitted in `docs/dependency-review.md` ("Shared typefaces", with the exception for Atkinson's archived upstream). `scripts/build-brand.py` refuses to build when a file differs from `brand/assets/fonts/SHA256SUMS`, and copies the files byte for byte into `frontend/src/styles/fonts/`, because the image's build context is `frontend/`.
+- Checksums: `test/font-checksum.test.ts` hashes the committed copies against `src/styles/fonts/SHA256SUMS`, requires that file to equal the registry's, refuses any other file in the directory and checks both licences (SIL OFL 1.1, no Reserved Font Name). `next build` serves the files byte for byte (the same SHA-256) from `/_next/static/media/`.
+- Loading: `src/styles/fonts.css` declares the two web faces under the family names the registry's font stacks name first (`Atkinson Hyperlegible Next` 400 to 800, `JetBrains Mono` 400 to 600, upright, `font-display: swap`) and two local fallback faces with metric overrides (`Atkinson Fallback`, `JetBrains Mono Fallback`), so the swap barely moves text. The bundler turns each `url()` into a hashed file on the dashboard's origin; nothing is preloaded, so the browser fetches a face when text first uses it (the mono only on pages that show mono text). `next/font` is no longer used: it renames the family, which the registry's stacks could then not name.
+- Coverage: Latin and Latin Extended (`brand/tools/fonts/unicode-ranges.txt`; the upstream Atkinson family covers Latin scripts only). `test/font-coverage.test.ts` fails when the dashboard's own copy uses a character outside the sans subset; customer text in another script (an organization name in Cyrillic, a payload in Greek) is drawn by the system faces at the end of each stack.
+- CSP: unchanged. The production policy's `font-src 'self'` and `style-src 'self'` allow the bundled stylesheet and the files; the fallback faces use `local()`, which fetches nothing; the end-to-end suite asserts that no page reports a CSP violation.
 
 ### H.4 `lucide-react` admission checklist (AGENTS.md §4.1, plan §12)
 

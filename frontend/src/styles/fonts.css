@@ -1,0 +1,43 @@
+/* The shared typefaces of the brand registry (maintainer decision MW-Q24; brand/README.md
+   "Typefaces"): Atkinson Hyperlegible Next and JetBrains Mono as Latin and Latin Extended variable
+   subsets, copied byte for byte from brand/assets/fonts/ into fonts/ by scripts/build-brand.py (sums
+   in fonts/SHA256SUMS; licences beside them and in the image's third-party notices). The family
+   names are the first two of the registry's --hr-font-sans and --hr-font-mono (tokens.generated.css).
+   The bundler serves each file from the dashboard's own origin under /_next/static/media/, which the
+   CSP's font-src 'self' allows. Upright only: the dashboard uses no italic. The fallback faces are
+   local fonts with metric overrides measured from the subsets (average advance 0.447 em, ascender
+   0.984, descender 0.316 for the sans; 0.600 em, 1.020 and 0.300 for the mono; the marketing site's
+   values), so swapping in the web font barely moves text. */
+@font-face {
+  font-family: "Atkinson Hyperlegible Next";
+  src: url('./fonts/atkinson-hyperlegible-next-latin-wght.woff2') format('woff2');
+  font-weight: 400 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Atkinson Fallback";
+  src: local("Arial"), local("Helvetica Neue"), local("Helvetica");
+  size-adjust: 101%;
+  ascent-override: 97%;
+  descent-override: 31%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url('./fonts/jetbrains-mono-latin-wght.woff2') format('woff2');
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono Fallback";
+  src: local("Menlo"), local("Consolas"), local("DejaVu Sans Mono"), local("Courier New");
+  size-adjust: 100%;
+  ascent-override: 102%;
+  descent-override: 30%;
+  line-gap-override: 0%;
+}

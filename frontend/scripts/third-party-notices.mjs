@@ -6,7 +6,7 @@
 // and writes THIRD-PARTY-NOTICES.txt: for every runtime lock entry (neither dev nor devOptional)
 // its name, version, licence and the full text of each licence file the package ships (LICENSE,
 // LICENCE, COPYING or NOTICE, in any letter case and with any extension; lucide-react's includes
-// the MIT licence of its Feather-derived icons), then the Inter font with its OFL.txt, then the
+// the MIT licence of its Feather-derived icons), then both typefaces with their OFL texts, then the
 // runtime lock entries that carry no text here and why: not shipped (next.config.ts keeps them out
 // of .next/standalone) or optional and not installed on this platform. --manifest prints the same
 // classification as JSON on standard output, which scripts/check-frontend.py (rule 11) compares
@@ -15,7 +15,7 @@
 //
 // Exit status 1, and no file written, when a runtime entry that ships is not installed, its
 // installed version differs from the lock file, it has no licence file and no reviewed source in
-// LICENCE_TEXT_FROM, or the font licence is missing. Standard library only.
+// LICENCE_TEXT_FROM, or a font licence is missing. Standard library only.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -36,8 +36,22 @@ const LICENCE_TEXT_FROM = {
     reason: 'published by the React team from facebook/react (its bugs URL) without a licence file; the MIT licence of that repository, as react ships it',
   },
 };
+// The brand registry's typefaces (brand/assets/fonts/, copied by scripts/build-brand.py).
 const FONTS = [
-  { name: 'Inter', version: '4.1', asset: 'src/styles/fonts/InterVariable.woff2', license: 'OFL-1.1', licenceFile: 'src/styles/fonts/OFL.txt' },
+  {
+    name: 'Atkinson Hyperlegible Next',
+    version: '2.001',
+    asset: 'src/styles/fonts/atkinson-hyperlegible-next-latin-wght.woff2',
+    license: 'OFL-1.1',
+    licenceFile: 'src/styles/fonts/AtkinsonHyperlegibleNext-OFL.txt',
+  },
+  {
+    name: 'JetBrains Mono',
+    version: '2.304',
+    asset: 'src/styles/fonts/jetbrains-mono-latin-wght.woff2',
+    license: 'OFL-1.1',
+    licenceFile: 'src/styles/fonts/JetBrainsMono-OFL.txt',
+  },
 ];
 const RULE = '-'.repeat(78);
 
@@ -111,7 +125,7 @@ function render(root, manifest, productName) {
   const lines = [
     `${productName} dashboard: third-party notices`,
     '',
-    `The ${productName} dashboard uses the open-source software and the font below. Each entry gives the`,
+    `The ${productName} dashboard uses the open-source software and the fonts below. Each entry gives the`,
     'licence and the full licence text that the component is distributed with. Generated from',
     'package-lock.json and the installed packages when the image was built',
     '(frontend/scripts/third-party-notices.mjs).',

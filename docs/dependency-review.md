@@ -1261,6 +1261,8 @@ covers it; this record and its checksum test do). Evidence was produced on 2026-
 
 ### Inter 4.1 (`InterVariable.woff2`, SIL OFL 1.1)
 
+**Removed on 2026-12-16** (maintainer decision MW-Q24): the dashboard now serves the brand registry's typefaces ("Shared typefaces - 2026-12-16" below); the record is kept as written.
+
 | Item | Record |
 |---|---|
 | Source | The latest 4.x release of `github.com/rsms/inter`: tag `v4.1` (commit `e3a3d4c57d5ecc01453a575621882a384c1995a3`), published 2024-11-16; asset `Inter-4.1.zip` (33,707,794 bytes), downloaded with `gh release download v4.1 --repo rsms/inter --pattern Inter-4.1.zip`. 4.0 and 4.1 are the only stable 4.x releases. |
@@ -2386,6 +2388,17 @@ MW.2 (decision 133; its record is in `marketing-site/docs/dependency-review.md` 
 | Reproducibility | `brand/tools/fonts/build-fonts.sh` (two runs on 2026-12-16, identical output, equal to the marketing site's committed files): each source refused unless its SHA-256 matches; Debian 13's signed `python3-fonttools` 4.57.0-1+deb13u1 and `python3-brotli` 1.1.0-2+deb13u1 in the digest-pinned `python:3.13-slim` image (`sha256:168d3a5d…`), installed in a second container without network; fixed `SOURCE_DATE_EPOCH`. The tools are build-time only and ship nothing | Same run |
 | Integrity in the build | `scripts/build-brand.py` refuses to build when a file of `brand/assets/fonts/` differs from `SHA256SUMS` or an unrecorded file sits beside them (`font_problems()` in `scripts/brand_registry.py`, tests in `scripts/test_build_brand.py`) | Same |
 | Alternatives | IBM Plex Sans and IBM Plex Mono (OFL, active IBM repository) remain the creative direction's fallback, and are the replacement if this exception is declined. Keeping Inter 4.1 on the dashboard was the alternative to adopting the shared faces, which MW-Q24 decided against | |
+
+### The dashboard's use (MW-Q24 token step)
+
+| Item | Record |
+|---|---|
+| Shipped files | `frontend/src/styles/fonts/`: both WOFF2 subsets, both `*-OFL.txt` licences and `SHA256SUMS`, written by `scripts/build-brand.py` as byte copies of `brand/assets/fonts/` (the image's build context is `frontend/`, so the build cannot read the registry); `build-brand.py --check` in CI fails on any difference. `test/font-checksum.test.ts` hashes the copies, requires their `SHA256SUMS` to equal the registry's and refuses any other file in the directory. Inter 4.1 (`InterVariable.woff2`, its `OFL.txt`) and `src/styles/fonts.ts` are removed. |
+| Loading and CSP | `src/styles/fonts.css`: `@font-face` for `Atkinson Hyperlegible Next` (`font-weight: 400 800`) and `JetBrains Mono` (`400 600`), upright, `font-display: swap`, plus two `local()` fallback faces with metric overrides (the marketing site's measured values). The family names are the ones `--hr-font-sans` and `--hr-font-mono` of the registry name first, which is why `next/font/local` (it renames the family) is no longer used. `next build` emits each `url()` as a hashed file under `/_next/static/media/` on the dashboard's origin, byte for byte (SHA-256 `8d1e5522…` and `fb67b9f4…`, checked in the build of 2026-12-16), allowed by the unchanged `font-src 'self'`; the rules sit in the bundled stylesheet, allowed by `style-src 'self'`. No preload: `next/font` preloaded the 344 KiB Inter file on every page, while now the browser fetches the sans when text first renders and the mono only on pages with mono text. The end-to-end suite asserts that no page reports a CSP violation. |
+| Bundle-size impact | Measured with `next build` in the pinned Node.js 26.15.0 image on 2026-12-16, before and after on the same base: font bytes 352,240 (Inter) to 56,140 (34,540 + 21,600), 296,100 bytes less; the client stylesheets 44,583 to 49,869 bytes (8,954 to 9,457 gzip-compressed, +503 bytes), the registry stylesheet holding every theme role, including the marketing figures' roles the dashboard does not read. No JavaScript changed. |
+| Coverage | Latin and Latin Extended; `test/font-coverage.test.ts` requires every character of the dashboard's own copy (comments excluded) to be in the sans subset's `coverage.txt`, and printable ASCII plus the copy's punctuation (`…`, `·`, `’`, `×`, `−`) in both. Customer text in another script falls back to the system faces at the end of each stack; Inter had covered Cyrillic, Greek and Vietnamese, which the Atkinson family does not (decision row 286, PROPOSED). |
+| Metrics | At 14 px the subset's advance widths give 88 px for "28 Sept 2026," and 109 px for "in under a minute", within the lists' fixed time widths (`12ch` = 109 px, `14ch` = 127 px; Inter: 108 and 126 px), so the time columns keep their width (`RelativeTime.module.css`). The dashboard's weights (400, 500, 600) are inside the sans axis; the sans keeps `tnum` for the numeric columns. |
+| Notices | `frontend/scripts/third-party-notices.mjs` lists both faces with their OFL texts instead of Inter's; `scripts/check-frontend.py` rule 11 requires both. |
 
 ### Exception: archived upstream of Atkinson Hyperlegible Next (decision row 285, PROPOSED)
 

@@ -266,8 +266,11 @@ which the backend answers 401; until then another tab may still show pages from 
 router cache (Back and Forward), but nothing new is fetched, because every render and action makes
 a console call (review S3). Timestamps show the exact UTC time from the server and switch to relative text with
 a local-time tooltip in the browser (`src/components/RelativeTime`). Styles are CSS Modules over
-the tokens of `src/styles/tokens.css` (design section C) and the self-hosted Inter font
-(`src/styles/fonts/`, checksums in `SHA256SUMS`); icons are `lucide-react`. There is no inline
+the design tokens (design section C): the brand registry's colours and font stacks in the
+generated `src/styles/tokens.generated.css` (`python3 scripts/build-brand.py` writes it; never edit
+it) and the dashboard's own density, radii, motion and shadows in `src/styles/tokens.css`; the
+typefaces are the registry's self-hosted Atkinson Hyperlegible Next and JetBrains Mono
+(`src/styles/fonts.css`, files and checksums in `src/styles/fonts/`); icons are `lucide-react`. There is no inline
 style anywhere: the production CSP refuses them, and ESLint forbids `style` props and `<style>`.
 Links never prefetch (`src/components/Link`): a prefetch from a public page would follow the
 proxy's redirect into `/auth/login`.
@@ -345,7 +348,7 @@ docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}
   only the standalone server, `.next/static`, `public/` and `THIRD-PARTY-NOTICES.txt`, without the
   npm CLI, and raises the Alpine packages Trivy reported to their fixed versions.
 - `scripts/third-party-notices.mjs` writes `THIRD-PARTY-NOTICES.txt` in the build stage: the full
-  licence text of every runtime package and of the Inter font, served at the public route
+  licence text of every runtime package and of both typefaces, served at the public route
   `/third-party-notices` and linked as "Third-party notices" at the foot of every page. The build
   fails when a shipped package has no licence file (and no reviewed source in the script);
   `../scripts/check-frontend.py` rule 11 checks that it covers every runtime lock entry (run it
@@ -718,7 +721,8 @@ See FRONTEND_PLAN section 5.2. After step F.9:
   project's `endpoints/`, `deliveries/` and `events/` pages and the overview's `overview-panels.tsx`
   of F.6; `account/` with its own layout, which picks the shell, from F.7), `healthz/route.ts`;
 - `src/components/` — one folder per component of design section D, with its CSS Module;
-- `src/styles/` — `tokens.css`, `globals.css`, `fonts.ts` and `fonts/` (Inter, OFL, checksums);
+- `src/styles/` — `tokens.generated.css` (generated from the brand registry), `tokens.css`,
+  `fonts.css`, `globals.css` and `fonts/` (the registry's typefaces, OFL licences, checksums);
 - `src/server/` — `config.ts`, `log.ts`, `bff.ts` (the process's stores and clients),
   `errors.ts` (error kinds that survive separate module instances),
   `session/` (store, cookies, verification and refresh, and `idle.ts`, the idle warning's read and
