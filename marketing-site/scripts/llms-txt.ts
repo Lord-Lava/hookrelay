@@ -16,14 +16,15 @@
 // marketing.description).
 //
 // The file is written only while `indexing.marketing` is true (MW-D22; false until the launch), never
-// with the reserved .invalid origin, and never while a built page or _headers still says noindex
-// (MW-Q30: published only while the site is indexed; scripts/check-metadata.ts holds the rule). The gate refuses an llms.txt while indexing is off and a
-// missing or stale one while it is on, and validates on every build the index the launch would
-// publish: the format, links only to built, listed pages on the site's origin whose paths name
-// nothing internal or unpublished, the forbidden list (a registered claim shown verbatim passes, as
-// on the pages), the publication scanner and the brand-host rule (scripts/check-publication.ts). A
-// published index is also scanned by check-publication, check-links and the Trivy secret scan with
-// the rest of dist/.
+// with the reserved .invalid origin, never while a built page or _headers still says noindex (MW-Q30:
+// published only while the site is indexed; scripts/check-metadata.ts holds the rule), and never
+// before a post-deploy check requests every listed URL (POST_DEPLOY_CHECK, MW.5). The gate refuses an
+// llms.txt while indexing is off and a missing or stale one while it is on, and validates on every
+// build the index the launch would publish: the format, links only to built, listed pages on the
+// site's origin whose paths name nothing internal or unpublished, the forbidden list (a registered
+// claim shown verbatim passes, as on the pages), the publication scanner and the brand-host rule
+// (scripts/check-publication.ts). A published index is also scanned by check-publication,
+// check-links and the Trivy secret scan with the rest of dist/.
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -49,6 +50,24 @@ export const UNLISTED_ROUTES: Readonly<Record<string, string>> = {
   [routes.privacy]: 'the privacy notice is not published yet',
   [routes.terms]: 'the terms of use are not published yet',
 };
+
+/**
+ * The deploy check that requests every URL of the published llms.txt and expects 200 (MW-Q30: every
+ * listed URL exists and is publicly accessible). The site has no deployment yet (MW.5), so it is
+ * null, and while it is null no build can turn indexing on. MW.5 sets it to that script's path,
+ * relative to marketing-site/.
+ */
+export const POST_DEPLOY_CHECK: string | null = null;
+
+/** The launch prerequisites of the index that are not met yet, relative to the site's directory `root`. */
+export function launchPrerequisites(postDeployCheck: string | null, root: string): string[] {
+  if (postDeployCheck === null) {
+    return ['llms: no post-deploy check requests every llms.txt URL yet (MW.5); indexing stays off until one does (POST_DEPLOY_CHECK)'];
+  }
+  const file = path.join(root, postDeployCheck);
+  if (!existsSync(file)) return [`llms: the post-deploy check ${postDeployCheck} does not exist`];
+  return readFileSync(file, 'utf8').includes(LLMS_FILE) ? [] : [`llms: the post-deploy check ${postDeployCheck} does not read ${LLMS_FILE}`];
+}
 
 /** A path segment that names material the index must never list, whatever the manifest says. */
 const DENIED_PATH = /(?:runbook|staging|internal|private|preview|draft|unpublished|console|admin)/i;
@@ -91,6 +110,8 @@ export interface Options {
   claims: readonly { id: string; text: string }[];
   /** The registered sentences of allowed-phrases.json. */
   allowed: readonly string[];
+  /** Unmet launch prerequisites (launchPrerequisites): while any remains, no index is published. */
+  prerequisites?: readonly string[];
   check?: boolean;
 }
 
@@ -275,13 +296,14 @@ export function emit(dist: string, options: Options): string[] {
   // MW-Q30: the index is published only while the site itself is indexed, so no page and no
   // _headers rule of this build may still say noindex.
   const noindex = () => indexingProblems(true, distPages(dist), readHeaders(dist)).map((problem) => `llms: ${problem}`);
+  const unmet = options.prerequisites ?? [];
   if (!options.check) {
     if (!options.indexable) {
       rmSync(file, { force: true });
       return [];
     }
     const { text, problems } = generate(dist, options);
-    const all = [...reserved, ...noindex(), ...problems];
+    const all = [...unmet, ...reserved, ...noindex(), ...problems];
     if (all.length === 0) writeFileSync(file, text);
     return all;
   }
@@ -289,7 +311,7 @@ export function emit(dist: string, options: Options): string[] {
   if (!options.indexable) return [...(present ? [`llms: ${LLMS_FILE} is published while indexing is off`] : []), ...problems];
   if (!present) problems.push(`llms: dist has no ${LLMS_FILE} although indexing is on`);
   else if (readFileSync(file, 'utf8') !== text) problems.push(`llms: ${LLMS_FILE} differs from the index generated from this build`);
-  return [...reserved, ...noindex(), ...problems];
+  return [...unmet, ...reserved, ...noindex(), ...problems];
 }
 
 if (import.meta.main) {
@@ -307,7 +329,8 @@ if (import.meta.main) {
   const options: Options = {
     site: { title: brand.productName, origin: siteOrigin }, sections: LISTED_SECTIONS, indexable: indexing.marketing,
     publication: { published: loadRef().files.map((name) => contractFile(name)).join('\n'), publishedPaths: loadRef().files },
-    publicHosts, domain: brand.domain, claims: claimEntries(), allowed: allowedSentences(), check: values.check,
+    publicHosts, domain: brand.domain, claims: claimEntries(), allowed: allowedSentences(),
+    prerequisites: launchPrerequisites(POST_DEPLOY_CHECK, path.resolve(import.meta.dirname, '..')), check: values.check,
   };
   if (values.preview !== undefined) {
     const target = path.resolve(values.preview);

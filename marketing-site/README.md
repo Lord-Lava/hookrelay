@@ -72,7 +72,10 @@ live in `src/config/site.ts`.
   `dist/llms.txt` only while `indexing.marketing` in `src/config/site.ts` is true (MW-D22; false
   until the launch), never with the `.invalid` origin, and never while a built page or `_headers`
   still says noindex: the flag drops the noindex meta, and the launch change removes the header from
-  `public/_headers` in the same commit. `node scripts/llms-txt.ts --check` (in `npm run gates`) refuses an index while indexing
+  `public/_headers` in the same commit. Nor is it written before a post-deploy check proves every
+  listed URL publicly accessible: `POST_DEPLOY_CHECK` in `scripts/llms-txt.ts` stays null, and the
+  build and gate refuse indexing, until MW.5 adds a deploy check that requests every URL of the
+  published `llms.txt` and expects 200, and names that script there. `node scripts/llms-txt.ts --check` (in `npm run gates`) refuses an index while indexing
   is off and a missing or stale one while it is on, and validates on every build the index the
   launch would publish: the format, links only to built, listed pages on the site's origin whose
   paths name nothing internal or unpublished, the forbidden list, the publication scanner and the

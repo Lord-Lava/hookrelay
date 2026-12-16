@@ -8,7 +8,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { indexing, routes } from '../src/config/site.ts';
 import {
-  LISTED_SECTIONS, LLMS_FILE, UNLISTED_ROUTES, buildIndex, emit, indexProblems, pageMeta, parseIndex, render,
+  LISTED_SECTIONS, LLMS_FILE, POST_DEPLOY_CHECK, UNLISTED_ROUTES, buildIndex, emit, indexProblems, launchPrerequisites, pageMeta, parseIndex, render,
   type Options, type Site,
 } from '../scripts/llms-txt.ts';
 
@@ -246,6 +246,34 @@ test('givenIndexingOnWhileTheBuildIsStillNoindex_whenEmittedOrChecked_thenRefuse
   assert.equal(existsSync(path.join(headers, LLMS_FILE)), false);
   assert.match(emit(dist({ [LLMS_FILE]: EXPECTED, _headers: '/*\n  X-Robots-Tag: noindex\n' }), options({ check: true })).join('\n'),
     /X-Robots-Tag: noindex although indexing is on/);
+});
+
+test('givenNoPostDeployCheckOfTheListedUrls_whenPrerequisitesRead_thenIndexingCannotBeTurnedOn', () => {
+  // Given: MW-Q30 needs every listed URL to be publicly accessible, which only a deploy check proves
+  const root = dist({ 'scripts/check-deployment.ts': 'fetch every URL; expect 200', 'scripts/check-live.ts': 'for (const url of urlsOf(\'llms.txt\')) {}' });
+
+  // Then
+  assert.match(launchPrerequisites(null, root).join('\n'), /no post-deploy check requests every llms\.txt URL yet/);
+  assert.match(launchPrerequisites('scripts/missing.ts', root).join('\n'), /scripts\/missing\.ts does not exist/);
+  assert.match(launchPrerequisites('scripts/check-deployment.ts', root).join('\n'), /scripts\/check-deployment\.ts does not read llms\.txt/);
+  assert.deepEqual(launchPrerequisites('scripts/check-live.ts', root), []);
+  // Today (MW.5 has not added the deploy check yet)
+  assert.equal(POST_DEPLOY_CHECK, null);
+});
+
+test('givenAnUnmetLaunchPrerequisite_whenEmittedOrChecked_thenNoIndexIsPublished', () => {
+  // Given
+  const directory = dist();
+  const prerequisites = ['llms: no post-deploy check requests every llms.txt URL yet'];
+
+  // When
+  const problems = emit(directory, options({ prerequisites }));
+
+  // Then
+  assert.deepEqual(problems, prerequisites);
+  assert.equal(existsSync(path.join(directory, LLMS_FILE)), false);
+  assert.deepEqual(emit(dist({ [LLMS_FILE]: EXPECTED }), options({ prerequisites, check: true })), prerequisites);
+  assert.deepEqual(emit(dist(), options({ prerequisites, indexable: false, check: true })), []);
 });
 
 test('givenIndexingOff_whenChecked_thenAnIndexIsRefusedAndTheWouldBeIndexIsStillValidated', () => {
