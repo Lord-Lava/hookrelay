@@ -6404,12 +6404,11 @@ authorized; R11 keeps an upgrade a configuration change should one be approved. 
 
 ## ADR-042: Marketing site and private-beta waitlist
 
-**Status.** Proposed (2026-12-16), drafted by step MW.0b of the marketing programme. The maintainer
-set the architecture defaults on 2026-12-15 and accepted the architecture in principle on
-2026-12-16, directing that this ADR record it, together with the two security exceptions of this
-ADR, for the maintainer's final acceptance.
-It becomes Accepted only by that decision, and step MW.4 (the waitlist Worker) does not start
-before it; steps MW.1 to MW.3 (brand registry, static site, interactive figures) do not wait for
+**Status.** Accepted (maintainer, 2026-12-16), including the two security exceptions of this ADR
+and the restore and re-join behaviour of decisions 6, 9 and 10. Drafted by step MW.0b of the
+marketing programme: the maintainer set the architecture defaults on 2026-12-15, accepted the
+architecture in principle on 2026-12-16 and accepted this reviewed text on the same day, which
+unblocks step MW.4 (the waitlist Worker); steps MW.1 to MW.3 (brand registry, static site, interactive figures) do not wait for
 it. Accepting it approves no spend, legal text, domain registration, name or launch: each keeps its
 own approval (MW-Q20 the name, MW-Q22 the mail provider's spend, MW-Q26 the legal text, MW-Q27 the
 public launch). It is also the AGENTS.md section 16 record of a new datastore and runtime
