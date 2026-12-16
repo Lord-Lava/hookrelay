@@ -1,7 +1,10 @@
 // Every internal link (<a href>) and fragment of the built pages resolves, and no link leaves the
 // site (plan COPY-4 and 6.2: no external link until its decision lands). Also checks that every
-// same-origin <link href> and <script src> names a built file.
+// same-origin <link href> and <script src> names a built file, and, when the build publishes an
+// llms.txt (scripts/llms-txt.ts, decision MW-Q30), that every link it lists is on the site's origin
+// and resolves the same way.
 // Usage (from marketing-site/, after the build): node scripts/check-links.ts [--dist dist]
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { distFiles, distPages, report } from './lib/dist.ts';
@@ -44,8 +47,28 @@ export function linkProblems(pages: Record<string, string>, otherFiles: readonly
   return problems;
 }
 
+/** The problems of llms.txt's links: each an absolute URL on `origin` whose page and fragment resolve. */
+export function llmsLinkProblems(index: string, pages: Record<string, string>, otherFiles: readonly string[], origin: string): string[] {
+  const files = new Set([...Object.keys(pages), ...otherFiles]);
+  const problems: string[] = [];
+  for (const [, link = ''] of index.matchAll(/\]\(([^()\s]+)\)/g)) {
+    if (!link.startsWith(`${origin}/`)) {
+      problems.push(`/llms.txt: ${link} is not on the site origin ${origin}`);
+      continue;
+    }
+    const [pathname = '', fragment] = link.slice(origin.length).split('#');
+    const target = pageFile(pathname, pages, files);
+    if (target === null) problems.push(`/llms.txt: ${link} does not resolve`);
+    else if (fragment && target in pages && !ids(pages[target] ?? '').has(fragment)) problems.push(`/llms.txt: ${link} has no target id "${fragment}"`);
+  }
+  return problems;
+}
+
 if (import.meta.main) {
   const { values } = parseArgs({ options: { dist: { type: 'string', default: 'dist' } } });
   const root = path.resolve(values.dist);
-  process.exitCode = report('check-links', linkProblems(distPages(root), distFiles(root)));
+  const index = path.join(root, 'llms.txt');
+  const { siteOrigin } = await import('../src/config/site.ts');
+  process.exitCode = report('check-links', [...linkProblems(distPages(root), distFiles(root)),
+    ...(existsSync(index) ? llmsLinkProblems(readFileSync(index, 'utf8'), distPages(root), distFiles(root), siteOrigin) : [])]);
 }
