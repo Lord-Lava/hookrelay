@@ -10,7 +10,7 @@ R9.1 hand to staging (S-A1 to S-A5 on the Compose stack and G-A1 to G-A4,
 and how the evidence file `docs/verification/GAME_DAY_<date>.md` is written from the
 [template](../verification/game-day-template.md).
 
-**Status (2026-12-15): game day 2 failed; game day 3 is pre-registered.** Game day 2 ran on
+**Status (2026-12-16): game day 2 failed; game day 3 is pre-registered.** Game day 2 ran on
 2026-12-14 and 15 with v0.3.2 and failed: criteria 1, 3 and 5 failed, criterion 7 was not measured,
 and criteria 9 and 13 were not met ([GAME_DAY_2026-12-14.md](../verification/GAME_DAY_2026-12-14.md)).
 The run was operated by a delegated assistant, so P4 as it stood then was not met. The first game
@@ -19,6 +19,12 @@ day ran on 2026-12-13 with v0.3.0 and did not qualify
 verdicts.** The maintainer's amendments of 2026-12-15 (P4, P7 and C3 in section 2, the delegated
 operator in section 1 and GD-4's written authorisation in section 7) apply from game day 3 on; they
 change nothing in either record, and no criterion of either day is re-judged under them.
+**Amended by the maintainer on 2026-12-16 (P11 in section 2, the delegated conductor in section 1):**
+from game day 3 on, a delegated agent that the maintainer authorises in writing for the run may be
+its conductor as well as its operator. A delegated conductor's decisions are rule-based, its elevated
+access is limited to the run's window and revoked or rotated after the run, and the maintainer's
+post-run signature of the deviation log stays required, unchanged (P4). The amendment changes no
+criterion's bound, C3 or P7, and the earlier records keep their verdicts.
 
 **Game day 3 (maintainer, 2026-12-15).** The candidate is **v0.4.1**, the release planned to carry
 the game-day-2 fixes: the database `503` for a stopping database (pull request #136, merged on
@@ -67,9 +73,12 @@ v0.4.x refuses a console without email (CFG-21; staging's console is enabled). v
    ([Upgrading a deployed host](staging-deployment.md#upgrading-a-deployed-host)).
 5. The offline rehearsal of the stop path (GD-1, before slot 3) passes on the receiver with v0.4.1's
    checkout. It stays required for every run: GD-1 does not start without it.
-6. The maintainer's written authorisation of the delegated operator (P4 as amended, section 1) is
-   recorded in the evidence file before slot 1, and the maintainer's written authorisation of GD-4
-   (section 7, GD-4, authorisation record) before GD-4 step 0.
+6. The maintainer's written authorisation of the delegated operator (P4 as amended, section 1),
+   and of a delegated conductor (P11; one authorisation may cover both roles), is recorded in the
+   evidence file before slot 1, with a delegated conductor's access grant (section 1, Delegated
+   conductor, item 3); the maintainer's written authorisation of GD-4 (section 7, GD-4,
+   authorisation record) is recorded before GD-4 step 0 (P11 lets it be given in advance, in the
+   same message as the run's authorisation).
 
 Game day 2's candidate was **v0.3.2** (`071beb8c`, the merge of pull request #120, with the fixes of
 R9.2-D5, D7, D8 and D9), and its N-1 was **v0.3.1** (`63afdb1b`). Its record shows the release
@@ -108,7 +117,7 @@ restore-from-backup.md). Metric and alert names were checked against
 
 | Role | Who | Does |
 |---|---|---|
-| Conductor | the maintainer | holds the staging identities and the Azure access, starts and stops VMs, unlocks, edits the staging SOPS store (GD-6 master-key rotation, G-A3), announces every injection with its UTC time, decides stop and continue |
+| Conductor | the maintainer, or the delegated agent that the maintainer authorises in writing for the run (decision P11, amended 2026-12-16) | holds the staging identities and the Azure access (a delegated conductor: only the access of [Delegated conductor](#delegated-conductor-p11), item 3), starts and stops VMs, unlocks, edits the staging SOPS store (GD-6 master-key rotation, G-A3), announces every injection with its UTC time, decides stop and continue (a delegated conductor: by the rules of item 2 only) |
 | Operator (criterion 9) | the delegated assistant that the maintainer authorises in writing for the run, or the maintainer (decision P4, amended 2026-12-15) | executes the runbooks of GD-1, GD-2, GD-4 and GD-6 and G-A2 **verbatim** from `docs/runbooks/` at the release commit, and logs every ambiguity, missing step or step that had to be changed as a deviation; attests the deviation log (operator attestation), which R9.3 checks blind |
 | Deviation-log signatory | the maintainer (P4, amended 2026-12-15) | signs the deviation log after the run, as P4 states |
 | Scribe | the maintainer, a second person or the delegated operator | keeps the UTC timeline, copies outputs into the evidence file, runs the hygiene grep |
@@ -117,13 +126,19 @@ The runbooks were written by the remediation agents, not by the maintainer. Up t
 maintainer was to be the non-author operator and the conductor in one person. **Amended by the
 maintainer on 2026-12-15 (P4):** from game day 3 on, a delegated assistant that the maintainer
 authorises in writing for the run counts as the non-author operator of criterion 9, and the
-maintainer signs the deviation log; the maintainer stays the conductor. The written authorisation
+maintainer signs the deviation log; the maintainer stayed the conductor (until P11 of 2026-12-16,
+below). The written authorisation
 names the run (game day number and dates), the operator, the candidate and N-1, and the date; the
 scribe records it in the evidence file before slot 1 (template, section 1). A run whose evidence file
 does not record it before slot 1 has no non-author operator under P4. The operator uses only the
 access the procedure needs: SSH to both hosts from the allowlisted address and the Azure CLI for VM
-power and metrics; no extra storage-firewall or Azure role is granted for the game day. The amended
-P4 changes who operates and who signs; the conductor's row of the table is unchanged.
+power and metrics; no extra storage-firewall or Azure role is granted for the game day (a
+delegated conductor's run credential, limited to `hookrelay-staging`, is the one exception: P11). The amended
+P4 changes who operates and who signs; it left the conductor's row of the table unchanged. **Amended
+by the maintainer on 2026-12-16 (P11):** from game day 3 on, the conductor may also be a delegated
+agent that the maintainer authorises in writing for the run; [Delegated conductor](#delegated-conductor-p11),
+at the end of this section, states the authorisation, the rules that replace the conductor's
+discretion, the elevated access and its revocation, and what criterion 9 then rests on.
 
 Rules:
 
@@ -139,13 +154,275 @@ Rules:
   never relax the host policy or the SSRF rules to make a step pass.
 - **Criteria as the plan states them.** The decisions of section 2 fix how criteria 1, 2, 3 and 7
   are measured, and P4 who counts as criterion 9's non-author; they change no bound except the
-  maintainer's amendments of criteria 3 and 9 of 2026-12-15 (the plan's Step R9.2, section O). C3
+  maintainer's amendments of criteria 3 and 9 of 2026-12-15 (the plan's Step R9.2, section O); P11
+  (2026-12-16) settles who may conduct and how, and changes no bound. C3
   names the one 500 that the API's contract itself prescribes, a `COMMIT` whose outcome is unknown,
   and how the logs prove it; every other 500 still fails criterion 3. Every other criterion is
-  judged as written in the plan's section H, with the plan's dated amendments of 2026-12-15 (Step
-  R9.2, section O).
+  judged as written in the plan's section H, with the plan's dated amendments of 2026-12-15 and
+  2026-12-16 (Step R9.2, section O).
 - **Every number has its command.** Where a value cannot be measured, write "not measured" and say
   why.
+
+### Delegated conductor (P11)
+
+**Amended by the maintainer on 2026-12-16, from game day 3 on** (decision P11 of section 2; the
+plan's Step R9.2, section O). The conductor may be the maintainer, or a delegated agent (the
+"delegated assistant" of P4) that the maintainer authorises in writing for the named run. A
+delegated agent may then be the run's conductor, operator and scribe. Everything in this subsection
+applies only when the conductor is a delegated agent; with the maintainer as conductor, the rest of
+this procedure applies as before.
+
+**1. Authorisation.** The maintainer's written authorisation names:
+
+- the run (the game day number and its dates);
+- the agent: the session started for this run, with no task of writing or editing runbooks;
+- the candidate and N-1;
+- the roles it covers (conductor, operator, or both);
+- its date.
+
+One authorisation may cover both roles. It may also give GD-4's authorisation (G4-5) in the same
+message, in advance, if it says what G4-5's record requires (section 7, GD-4, authorisation record).
+Any repeat of GD-4 still needs its own record.
+
+The authorisation, and every written instruction of the maintainer that item 2 relies on, is made in
+an artefact that a server timestamps and that only the maintainer's account can write: for example
+a comment of that account on the game day's issue or pull request in this repository, or a commit
+signed by the maintainer. A comment counts only unedited, or with its edit history recorded. This
+repository is public, so the artefact holds no identifier, address or secret value. The evidence
+file quotes it with its author, its UTC time and its link.
+The authorisation is quoted before slot 1 (template, section 1; the G4-5 part also in template
+section 4). A quotation without its artefact is no authorisation and no instruction. Without the
+record before slot 1 the agent is not the conductor, and the run does not start.
+
+The authorisation covers only the named candidate. A new release candidate (after a blocking
+defect, section 1 rules) is a new run, which needs a new authorisation. The agent never authorises
+itself, never widens an authorisation and never gives G4-5.
+
+**2. Rule-based decisions.** A delegated conductor decides nothing at its own discretion: it makes
+no "continue", no "skip", no changed step, and it gives no answer that fills a gap in a runbook.
+
+- **Stop.** These stop the running exercise and are recorded in the stop log (template, section 3):
+  - any global stop condition (section 5);
+  - any stop condition of the exercise itself (section 7);
+  - any blocking deviation;
+  - any ambiguity about a destructive step.
+
+  A *destructive step* deletes, replaces or mutates data, a volume, a store entry or a credential,
+  or changes delivery state by SQL. These are:
+  - GD-4 steps 4 to 10;
+  - GD-6's lease `UPDATE`;
+  - the master-key rotation and G-A3 (store edits, renders and recreations);
+  - GD-6's N-1 deployment and roll-forward;
+  - the account deletion of section 11.
+
+  An *ambiguity* is any of:
+  - an output that differs from the step's "Expected";
+  - a step whose text allows more than one action;
+  - a precondition that no output of the step confirms.
+
+  After the stop, the conductor runs only:
+  - the recovery command that this procedure gives for the injection that is running (start the
+    broker, the database or Keycloak; reconnect Keycloak; remove the netem delay; receiver mode
+    `ok`);
+  - the actions of section 5 (receiver `ok`, backlog drained).
+
+  In the stop log it records the UTC time, the exercise and step, the condition with the output
+  that showed it, the actions taken and the basis for any resumption. In a destructive step it runs
+  nothing further, except what RS-9 to RS-12 and RS-14 prescribe there, exactly as written; GD-4
+  keeps every volume and log, as its stop conditions say.
+- **Resume.** After a stop, neither the stopped exercise nor a later one starts unless:
+  - (a) a rule of the table below allows it; or
+  - (b) the maintainer instructs it in writing, in an artefact as item 1 describes.
+
+  RS-1 and RS-2 do not apply while a destructive step is in progress: such a stop holds until the
+  maintainer instructs. A written instruction resumes within this procedure only. It changes no
+  step, guard, bound or criterion, as G4-5 changes none. Without (a) or (b), the session ends with
+  section 11's session cleanup and [staging-deployment.md, section 22](staging-deployment.md#22-lock-and-deallocate).
+  The cleanup after the whole game day (section 11) is then the maintainer's.
+- **Questions.** In GD-6 the conductor answers "questions that the runbook should have answered",
+  and each such question is a deviation. With one agent in both roles, nobody answers them. Every
+  question that the procedure's own text does not answer is a **blocking** deviation and a stop.
+  The log records the question only, never an answer the agent gave itself. The maintainer's
+  signature (P4) reviews every row's classification.
+- **The incident of GD-1 and GD-2** ([incident-response.md](../runbooks/incident-response.md)). The
+  delegated conductor is the incident commander, with that runbook's roles. Its decisions are fixed
+  here:
+  - the severity is SEV1, as the runbook's table gives for the injected fault (GD-1: no delivery
+    leaves the platform; GD-2: no event is accepted);
+  - "what is done" is the Actions of the runbooks that the exercise names, and nothing else;
+  - "when to stop" is the exercise's own schedule (T1), item 2 and the table below;
+  - the escalation to the maintainer that the runbook requires for a critical incident is a
+    timeline entry. It is not a question, and the run does not wait for an answer.
+- **Scripted conductor actions stay as written.**
+  - T0 is the `date -u` line right before the injection command (section 4).
+  - The GD-1 statement "the broker is stopped deliberately; do not restart it before T1" stands.
+  - GD-4 step 0's confirmation that the host holds synthetic data only is a read-only query that
+    prints organization names only, `psql_app -c "SELECT name FROM organizations ORDER BY 1"`. Its
+    names must be exactly those of staging-deployment.md section 20, `gd-tenant-a` to
+    `gd-tenant-d`. Any other name is an ambiguity and a stop.
+  - GD-4 step 6's target is `$RP` of step 4.
+
+Situations in which this procedure already says how to go on. A delegated conductor applies them
+exactly as written, and nothing else resumes without the maintainer's written instruction. Where
+the procedure's text leaves room, the narrower reading that P11 adds is marked "P11":
+
+| ID | Situation | What the procedure prescribes | Where |
+|---|---|---|---|
+| RS-1 | CPU credits below 30 | pause with the receiver `ok` and no load until they are above 90. P11: the exercise that was running is then repeated as a new block from section 6's preconditions, never continued mid-injection | section 5, P3 |
+| RS-2 | a generator killed by the slice's cap | the run is void and is repeated under a new label (a new block) after the stop's actions | sections 3 and 5 |
+| RS-3 | GD-2: a `500` at the backend listener | not a stop; C3 classifies it after T1 | GD-2, stop conditions |
+| RS-4 | GD-3: B's p99 above twice the baseline for more than two minutes | not a safety stop: keep collecting; it is criterion 5's FAIL evidence | GD-3, stop conditions |
+| RS-5 | session start: the sampler's codes differ from `mgmt`'s | record a deviation and sample with `mgmt` | section 3 |
+| RS-6 | the monitoring tunnel does not work | record a deviation and use `prom`, `am` and `GD_PROM_VIA_COMPOSE=1` | section 3 |
+| RS-7 | GD-4 step 0: the loaded firewall is not the checkout's | `systemctl reload hookrelay-egress`, then the guard again | GD-4 step 0 |
+| RS-8 | GD-4 step 0: the G4-1 comparison shows another service, a `DIFFERENT` or its `STOP` line | record a deviation and run both scripts with `HOOKRELAY_COMPOSE` as written there | GD-4 step 0 |
+| RS-9 | GD-4 step 4: `exit=1` with "no restore point was created" | the same command again a few seconds later; each attempt recorded | GD-4 step 4 |
+| RS-10 | GD-4 step 6: exit `3` that names the firewall, or exit `2` | reload the policy as in RS-7, or correct the command to exactly step 6's text, then step 6 again; logged as a deviation when the runbook did not say it. P11: an exit `3` that names any other precondition is an ambiguity and a stop | GD-4 step 6, exit status |
+| RS-11 | GD-4 failed and the script's last line says `HOOKRELAY_PG_VOLUME still names ..., which is UNTOUCHED` | `deploy/bin/deploy.sh` brings the stack back; the day continues with GD-4 recorded as FAIL | GD-4, end |
+| RS-12 | GD-4 failed after the switch (`HOOKRELAY_PG_VOLUME names the RESTORED volume`) | the runbook's step 3, "Finishing a run that failed after the switch", then GD-4 steps 7 and 8. P11: the day goes on only on the maintainer's written instruction | GD-4, end |
+| RS-13 | GD-6 stuck leases: fewer than 11 in three rounds | another round, all within 15 minutes of the first | GD-6 |
+| RS-14 | GD-6 rollback: N-1's `deploy.sh` failed | the plain `deploy.sh` redeploys the candidate as written; the `MISMATCH` line is a stop | GD-6 |
+| RS-15 | a skip that the procedure itself prescribes: S-A3 without `sch_netem` (the block prints its `not executed` line); `HookRelayDeadLetterRatio` without its quiet period; G-A2 already done at provisioning (the provisioning record shows it) | record it as the procedure says. P11: the quiet period is objective. The dead-letter generator starts once no generator has run for 30 minutes (the generators' records) and no delivery attempt other than the rotation's canary deliveries to `b1` started in those 30 minutes (`psql_app -c "SELECT count(*) FROM delivery_attempts a JOIN deliveries d ON d.project_id = a.project_id AND d.id = a.delivery_id WHERE a.started_at >= now() - interval '30 minutes' AND d.endpoint_id <> '<endpoint id of b1>'"` prints `0`); the conductor waits for that and records "promtool only" only when the session reaches its end (section 4's 19:00 UTC schedule or a credit pause) first | sections 7 and 8 |
+
+Without such a rule, every other stop holds until the maintainer instructs in writing. That covers:
+
+- every other condition of section 5;
+- GD-1's `STOP` line, and GD-1 with readiness not `200`;
+- a failed stop-path rehearsal (GD-1 does not start);
+- a backend restart in GD-2;
+- every other GD-4 stop condition (a secret value or a leftover `.restore.*` directory, counts that
+  differ, step 10's `NOT removed`, which keeps the volume);
+- an unexpected GD-6 dead-letter probe ("stop and fix the endpoint": the fix is the maintainer's
+  instruction);
+- a `CONNECTED` or `OPEN` in GD-7 ("stop the day");
+- a blocking deviation (a new candidate and a new authorisation);
+- a missing authorisation.
+
+After a GD-4 leak, the conductor does the containment that GD-4's stop conditions list. The rotation
+of the backup token or cipher passphrase is the maintainer's: it needs storage-account access that
+item 3 does not grant.
+
+**3. Elevated access.** A delegated conductor holds this access, which includes the operator's
+(above):
+
+- SSH as `deploy` with `sudo` to `hr-staging` and `hr-staging-receiver`, from the allowlisted
+  address, with a key issued for the run;
+- the Azure CLI, with a credential issued for the run and limited to the resource group
+  `hookrelay-staging`:
+  - it covers VM read, instance view, start and deallocate, the auto-shutdown schedule, and reading
+    the CPU-credit metric;
+  - it excludes `run-command`, VM extensions and VM access, network, storage and role assignments;
+  - the maintainer's own sign-in is never used. If no such credential can be issued, the maintainer
+    runs the VM power and metric commands on request, recorded in the timeline;
+- the staging host age identity, for the unlocks and renders and for the store edits of GD-6's
+  master-key rotation and G-A3. It is a recipient of the staging store. With the store it decrypts
+  every value of the store, including the history of the store's revisions
+  ([secret-compromise.md](../runbooks/secret-compromise.md), case 5). That includes the backup
+  repository's `rwdl` token and cipher passphrase, so during the window the agent can read the
+  staging database and its backups.
+
+**Not granted:**
+
+- the maintainer identity, the escrow store and the staging logical-dump identity;
+- the beta host, its store and its identities;
+- any write credential for a repository: the agent commits the store edits and the evidence
+  locally, and the maintainer reviews and pushes them after the run;
+- any change to the storage account, the NSGs or the storage firewall, role assignments, and any
+  other resource group.
+
+So the escrow step of signing-master-key-rotation.md (its step 5) is the maintainer's; the evidence
+file records when the maintainer did it.
+
+- **Environment.** The agent runs in an environment that holds only the granted credentials: a
+  separate operating-system account, container or VM, not the maintainer's own account. The
+  evidence file records which. Any other credential readable there is in scope for item 3's
+  rotation.
+- **Window.** The grant precedes any use by the agent, including the upgrade and unlock of
+  preconditions 3 and 4. The window ends at the earlier of two moments: section 22 of the run's last
+  session, or 23:59 UTC on the authorisation's last date. When the window ends during a session, the
+  agent may still run the closing steps, and nothing else: staging-deployment.md section 22 (lock
+  and deallocate) and the removal of its run key, each recorded with its UTC time. Any other use
+  after the window is a finding, recorded in the evidence file. A later run needs a new grant.
+- **Log, without values.** The access record (template, section 1) holds one row per credential:
+  its kind and scope, who granted it and when (UTC), when the window ended, and when it was revoked
+  or rotated, by whom and how that was verified. It never holds a key, fingerprint, token, account
+  or subscription identifier, address or file path.
+- **No value in view.** Every secret value that the procedure handles stays out of the agent's
+  terminal, output and transcript. These are the store's values, the synthetic API keys and
+  endpoint secrets, the dashboard session cookie of the console loop, the test users' and the
+  temporary Keycloak administrator's passwords, and the Grafana password. The store edits use a
+  method that writes no value anywhere (for example, an editor command that changes the file in
+  place and prints nothing); the evidence file records the method, and a difference from the
+  runbook's words ("generated inside the editor") is a deviation of that step. A step that the
+  agent cannot do without seeing a value is a stop: the maintainer does it on written instruction.
+  Some steps show a value by design, and P11 pre-registers them as the maintainer's, done on the
+  agent's request and recorded in the timeline as the maintainer's actions, not as stops:
+  - each session's re-keying of the synthetic tenants (staging-deployment.md section 20: a new API
+    key is shown once, and so is each rotated endpoint secret);
+  - the browser steps of `gd-owner` and `gd-member`: the sign-ins, the console cookie of the
+    console loop, and the dashboard steps of S-A1, S-A4, S-A5 and G-A3. A value that reaches an output or the transcript is
+  section 5's stop "a secret value appears in an output". The maintainer rotates that value under
+  secret-compromise.md (or deletes its account at cleanup), and the record names the secret, never
+  the value.
+- **After the run: revoke, rotate and verify.**
+  - The agent's last host step, before section 22 deallocates the last session, removes its run key
+    from `deploy`'s authorised keys on both hosts.
+  - Everything else is done, or verified, by the maintainer. A *rotation* replaces a credential, and
+    it counts only when someone other than the agent does it, so that the agent never holds the new
+    credential.
+
+  Each item goes into the access record with its UTC time and who did it:
+  1. the SSH key: the maintainer removes the run key if it is still present (a run that halted
+     without an instruction), and verifies at the next start that every account's authorised keys on
+     both hosts match the expected set (the record gives counts and key comments only), that there
+     is no new user, no new `sudoers.d` entry and no systemd unit or timer that this procedure did
+     not install, and that the run key is refused; the key is deleted from the agent's environment;
+  2. the Azure credential: deleted with its role assignment by the maintainer, who reviews the
+     Activity Log of `hookrelay-staging` for the window and records that every operation stayed
+     within the grant;
+  3. the staging host age identity and the store's recipients: secret-compromise.md case 5, steps
+     2, 3 and 5, by the maintainer. That is a new identity generated off the host, the old recipient
+     replaced, `sops updatekeys` and `sops rotate` (a new data key), and the old identity removed
+     wherever it was kept, the protected laptop backup of the staging identities included
+     (staging-deployment.md, section 1.2). `sops decrypt` with the old identity then fails on the
+     current store;
+  4. the store values that reach beyond the staging hosts, rotated by the maintainer:
+     `resend-api-key` and `keycloak-smtp-password` (Resend keys for `notify.staging.hook-relay.dev`)
+     and `pgbackrest-repo1-azure-key` (a new stored access policy revokes the old token);
+  5. the signing master keys: the agent could read `v1` and wrote `v2` in GD-6. GD-6's rotation
+     therefore does not rotate away from a key the agent held, and it does not count. They are part
+     of item 7's residual, unless the maintainer rotates the master key after the run under
+     signing-master-key-rotation.md, which counts;
+  6. the synthetic tenants' API keys and endpoint signing secrets of the last session: revoked or
+     rotated by the maintainer in the dashboard and the API, or listed under item 7. They work from
+     the internet against `api.staging.hook-relay.dev`;
+  7. **residual, accepted with this decision:** case 5 step 4 ("rotate every value in the store") is
+     deliberately not run beyond item 4. During the window the agent could read every store value,
+     the staging database and its backups, and it could have copied them. Rotating a value later
+     does not undo a copy. What it could read is staging's and synthetic only. The record lists
+     every store value that was not rotated.
+
+  Until every item is recorded, the access record is open, and the evidence file lists the open
+  items under "Not executed or not measured" (template, section 9). That changes no criterion.
+
+**4. Separation of duties and criterion 9.** With one agent as conductor, operator and scribe, no
+second person watches the run. Criterion 9's non-author property then rests on two things only:
+
+1. the agent wrote and edited none of the runbooks it executes, before or during the run (P4). The
+   agent can attest this only for its own session; the authorisation states that the session was
+   started for the run with no task of writing or editing runbooks. The repository's history cannot
+   show non-authorship: commits carry the maintainer's identity (or a review bot's) whichever agent
+   drafted them. So R9.3 reads this as an attestation;
+2. **the maintainer's post-run signature of the deviation log**, which stays required, unchanged
+   (P4).
+
+**Without the signature, criterion 9 is not met.** Two things make the conductor's decisions
+checkable after the run: the rule-based decisions of item 2, and the stop log with its linked,
+server-timestamped instructions. They do not replace the signature.
+
+**5. Scope.** P11 changes who may conduct and how a delegated conductor decides. It changes no
+criterion's bound, C3, P4's signature, P7, or the staging-only and synthetic-data rules. The records
+of 2026-12-13 and 2026-12-14 keep their verdicts.
 
 ## 2. Pre-registered decisions
 
@@ -153,7 +430,8 @@ Decided by the maintainer on 2026-12-12, before any measurement; the evidence fi
 with this date. **Amended by the maintainer on 2026-12-15** (P4, P7, the new C3, and GD-4's written
 authorisation in section 7), before game day 3 and before any of its measurements; the amendments
 apply from game day 3 on, the evidence file repeats them with that date, and the records of
-2026-12-13 and 2026-12-14 keep their verdicts.
+2026-12-13 and 2026-12-14 keep their verdicts. **Amended by the maintainer on 2026-12-16** (P11, the
+delegated conductor), before game day 3 and before any of its measurements, on the same terms.
 
 | ID | Decision | What the procedure does |
 |---|---|---|
@@ -167,6 +445,7 @@ apply from game day 3 on, the evidence file repeats them with that date, and the
 | P8 | G-A3 expects a re-sign-in: the dashboard's in-memory sessions are deliberate (ADR-037). G-A3 passes on "re-sign-in without a password prompt, a clean redirect, the Keycloak session intact"; phase-a-identity.md carries the dated amendment | section 8 |
 | P9 | A reviewed, scripted real restore, `scripts/backup/restore-host.sh` (a sibling of `restore-drill.sh` that restores into a fresh volume behind host and confirmation guards; `restore-from-backup.md` calls it), owned by R8.5/R8.6, added before the release candidate. **Merged on 2026-12-12** (pull request #97, with `scripts/backup/restore-point.sh`) | GD-4 uses both by name through the runbook; this document gives no hand-built restore commands |
 | P10 | The plan's hygiene grep matches its own command line once quoted in the evidence file | section 10 quotes an equivalent pattern that cannot match itself |
+| P11 | **Added by the maintainer on 2026-12-16, from game day 3 on.** The conductor may be the maintainer or a delegated agent that the maintainer authorises in writing for the named run, recorded before slot 1. The authorisation names the game day number and its dates, the agent (a session started for the run, with no task of writing runbooks), the candidate and N-1, the roles covered, and its date. It is made in a server-timestamped artefact of the maintainer's account, which the record links; each written instruction is made the same way. One authorisation may cover conductor and operator, and it may give GD-4's authorisation (G4-5) in advance in the same message. A delegated conductor's decisions are rule-based. A global stop condition, an exercise stop condition, a blocking deviation or an ambiguity about a destructive step stops the exercise and is recorded. It makes no discretionary continue or skip. Resumption needs a rule that this procedure already has (RS-1 to RS-15, with the narrower readings P11 adds marked) or the maintainer's written instruction. Every question that the procedure's text does not answer is a blocking deviation and a stop. The GD-1 and GD-2 incident's decisions are fixed in advance. Elevated access is granted for the run's window only, in an environment that holds nothing else, and logged without values. It is SSH from the allowlisted address with a run key; the Azure CLI for VM power and metrics with a run credential limited to `hookrelay-staging`, never the maintainer's sign-in; and the staging host age identity for unlocks and the store edits of GD-6 and G-A3. No repository write credential is granted. No secret value may enter the agent's output or transcript. After the run, the agent removes its SSH key from both hosts. The maintainer deletes the Azure credential and verifies both hosts and the Activity Log. The maintainer also rotates the staging host age identity and the store's recipients, the store values that reach beyond the staging hosts, and the synthetic tenants' keys or lists them as residual. GD-6's master-key rotation does not count as rotating away from a key the agent held. The residual (the agent could read every staging store value, the staging database and its backups during the window; synthetic data only) is accepted and recorded. With one agent as conductor, operator and scribe, criterion 9's non-author property rests on two things: the agent having written and edited none of the runbooks (attested for its session), and the maintainer's post-run signature of the deviation log, which stays required, unchanged (P4). Without the signature criterion 9 is not met. No criterion's bound, C3, P7, or the staging-only and synthetic-data rules change | section 1, [Delegated conductor](#delegated-conductor-p11); the authorisation, the access record and the stop log (template, sections 1 and 3); revocation and rotation (section 11) |
 | C1 | Criterion 1, "drained": the outbox backlog (`sum(hookrelay_outbox_backlog)`) returns to the baseline's steady-state level, its **p95 over the 30-minute baseline**, within the bound `1.5 * P` after the broker's start, and stays at or below it for 2 minutes. The ledger check still requires every event to be delivered | `gd-prom.py steady` and `drain` (section 3) |
 | C2 | Criterion 2, TTA: from the first Prometheus evaluation at which the rule's **condition** is true to the first at which the alert is `firing`, compared with the rule's `for` plus two scrape intervals (30 s). Injection to condition-true is recorded separately as TTD | Prometheus's `activeAt` (the first evaluation with the condition true) and Alertmanager's `startsAt` (the evaluation at which the alert fired), `updatedAt` and receiver, from `alerts.log` (section 3); `gd-prom.py tta` cross-checks them |
 | C3 | **Added by the maintainer on 2026-12-15, from game day 3 on.** Criterion 3: a `500` answered during GD-2 meets the contract, and counts as a conforming sample of the 100 % and not as a "status 500" of the criterion, only when it is a `500 application/problem+json` without `BODY-LEAK` (where the sample records them: the probe and the edge sampler) and the backend's own log shows that the request's session had ended before its `COMMIT` reply arrived (the `COMMIT` was in flight when the database stopped). That is the one case that `components.responses.ServiceUnavailable` of `docs/openapi.yaml` answers with `500`, because the outcome is unknown (pull request #136, `common/DatabaseUnavailability.java`: a session ended before `COMMIT` is the database `503`; `DatabaseShutdownIntegrationTest` pins the `COMMIT` case at `500`). The evidence is a **COMMIT case**: one `requestId` (set by `RequestIdFilter` on every line a request logs, and returned as `X-Request-Id`) whose backend lines in the GD-2 window (T0 to T1 plus 60 s) contain, in this order, (a) the WARN of logger `com.zaxxer.hikari.pool.ProxyConnection` `... marked as broken because of SQLSTATE(<state>), ...` with `<state>` one of `57P01`, `57P02`, `57P03` (`SERVER_SHUTDOWN_STATES`) or `08000`, `08001`, `08003`, `08004`, `08006` (`CONNECTION_LOST_STATES`); (b) the ERROR of logger `org.springframework.jdbc.support.JdbcTransactionManager` `Commit exception overridden by rollback exception` with `error.type` `org.springframework.dao.DataAccessResourceFailureException` and an `error.message` that begins with `JDBC commit;`; and (c) the ERROR of logger `com.hookrelay.api.ApiExceptionHandler` `Unexpected exception while handling a request` with `error.type` `org.springframework.transaction.TransactionSystemException`. **Matching**, by `requestId` first: a probe `500` by its `X-Request-Id` (the backend probe records it for every response that is not `503`). Then every other `500` of the window, the generators' (their request records) and the edge sampler's, by time: the COMMIT case's line (c) falls within the request's span (generator: `startedAt` to `startedAt + durationMs`; edge sample: `at` to `at` plus 5 s), widened by the two hosts' recorded clock offsets and 1 ms of rounding. Each COMMIT case matches at most one `500`. **Criterion 3 fails** on any `500` left unmatched, and on any `OTHER-500` of the helper, whether or not a sample recorded its response: an `Unexpected exception while handling a request` line that is not line (c) of a COMMIT case, or an ERROR line of a logger under `org.apache.catalina` (Tomcat's own `500` for an exception that left the filters, which carries no `requestId`; any such line in the window counts, even one that no request explains, so the rule fails closed). A COMMIT case that no sample matched is recorded and fails nothing. Every other ERROR line of the window is recorded and explained; one that no known cause explains is a defect (section 10). A COMMIT-case `500` is not counted as accepted: its event may or may not exist | GD-2: the probe prints `X-Request-Id` for every response that is not `503`; after T1 plus 60 s, `gd2_commit_cases` classifies the backend log of the window (counts, logger names, `error.type` and `requestId`s; a message only for the known loggers); the evidence file lists every `500` with its matched COMMIT case, the three lines' times and the SQLSTATE (template, section 3) |
@@ -189,8 +468,10 @@ GD-4 uses `restore-host.sh`.
 Start, deploy and unlock as [staging-deployment.md](staging-deployment.md) sections 4 to 21 say
 (the first day), or start and unlock (later days). A host deployed with an earlier candidate is
 upgraded first: `scripts/deploy-staging.sh --upgrade`, then `--recheck 13`
-([staging-deployment.md, Upgrading a deployed host](staging-deployment.md#upgrading-a-deployed-host)). Then, at the start of every session, in this
-order.
+([staging-deployment.md, Upgrading a deployed host](staging-deployment.md#upgrading-a-deployed-host)). With a delegated conductor (P11), the run's
+authorisation and the access grant are recorded before the first session's start (section 1,
+[Delegated conductor](#delegated-conductor-p11)), and every stop in a session goes to the stop log.
+Then, at the start of every session, in this order.
 
 **Host (root):** the helpers of staging-deployment.md section 2 (they create `/run/hookrelay/gameday`
 in tmpfs), then the backend sampler in its own SSH session. One `docker exec` per sample reads
@@ -621,6 +902,11 @@ when any of these holds:
 - the data disk above 80 % (`df -h /srv/hookrelay-data`);
 - any secret, signing-secret or API-key value appears in an output that is about to be copied;
 - an unexplained container restart (`RestartCount` above 0) outside an injection that causes one.
+
+With a delegated conductor (P11), each of these stops the exercise and is recorded in the stop log.
+Only two have a rule for going on, and neither applies during a destructive step: the credit pause
+(RS-1) and a generator killed by the slice's cap (RS-2). Every other condition holds the run until the maintainer instructs in writing (section 1,
+[Delegated conductor](#delegated-conductor-p11), item 2).
 
 ## 6. Order of the day and baseline
 
@@ -1220,7 +1506,8 @@ conditions hold, and a re-run needs its own record.
    ```
 
    Continue only after `GD-4 guard: hr-staging ...`; the conductor confirms in the timeline, in
-   words, that the host holds synthetic data only. Expected: `HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data`
+   words, that the host holds synthetic data only (a delegated conductor runs the name-only
+   organizations query of section 1, Delegated conductor, item 2; any other name is a stop, P11). Expected: `HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data`
    on the first run (the volume of an earlier restore on a re-run) and no restored volume yet. A
    firewall that is not the checkout's (a later candidate): `systemctl reload hookrelay-egress`
    ([staging-deployment.md, section 7](staging-deployment.md#7-release-checkout-on-both-hosts)),
@@ -1539,7 +1826,8 @@ conditions hold, and a re-run needs its own record.
     `containers using previous: none`, `removed hookrelay-prod_postgres_data at <UTC>`, and the
     listing shows only the volume `HOOKRELAY_PG_VOLUME` names. `NOT removed` is a finding: record
     the printed line, keep the volume and ask the conductor (a container on it means something still
-    mounts the pre-restore data; `error` means `docker ps` failed). Record the removal in the
+    mounts the pre-restore data; `error` means `docker ps` failed). A delegated conductor (P11)
+    stops GD-4 there, and the question goes to the maintainer. Record the removal in the
     evidence (template section 4: the guard's line, the volume, `T_RM`, who ran it).
     **Consequence:** from this step on, the rollback copy is gone. The pre-restore state of the
     database no longer exists anywhere; the runbook's Rollback ("putting the previous volume back
@@ -1563,7 +1851,9 @@ a global stop (section 5). So is any count above 0 in step 6a. Then:
   step 6's `tee` also echoed the output to the terminal;
 - record the event in the timeline: which file and which secret name, never the value;
 - escalate to the conductor, who treats it as a compromise of that secret
-  ([secret-compromise.md](../runbooks/secret-compromise.md)): the store's backup token
+  ([secret-compromise.md](../runbooks/secret-compromise.md)); a delegated conductor (P11) stops
+  the day there, and the rotation is the maintainer's, because it needs storage-account access that
+  P11 does not grant: the store's backup token
   (`pgbackrest-repo1-azure-key`) is rotated as
   [deploy/azure/README.md, step 10, "Rotation"](../../deploy/azure/README.md#10-storage-for-off-host-backups-beta)
   says; the cipher passphrase (`pgbackrest-repo1-cipher-pass`) cannot be changed in place and is
@@ -1624,7 +1914,8 @@ enough increase):
 
 The operator (P4) executes each runbook **verbatim** from `docs/runbooks/` at the release commit, on
 `hr-staging`; the conductor only injects and answers questions that the runbook should have answered
-(each such question is a deviation). The nine runbooks of criterion 9:
+(each such question is a deviation; with a delegated conductor, P11, it is a blocking deviation and
+a stop). The nine runbooks of criterion 9:
 
 | Runbook | Exercise and injection |
 |---|---|
@@ -1711,16 +2002,17 @@ included, after `PATCH` of `a-dlq` to `/hook/ok?ep=a-dlq`). If the quiet period 
 record that the rule was covered by `promtool` only.
 
 **Master-key rotation.** [signing-master-key-rotation.md](../runbooks/signing-master-key-rotation.md)
-from its first step, with the re-encryption job, on staging: the conductor (maintainer) performs the
-store edits in the private operations repository (`hookrelay.staging.enc.yaml`: the retired key
+from its first step, with the re-encryption job, on staging: the conductor (the maintainer, or a
+delegated conductor with the staging host identity, P11) performs the store edits in the private operations repository (`hookrelay.staging.enc.yaml`: the retired key
 `hookrelay.signing.decryption-keys.v1` added, a new current key), copies the store as in
 [staging-deployment.md, section 10](staging-deployment.md#10-the-encrypted-staging-store), and runs
 the unlocks the runbook names from the workstation with the staging host identity; the operator runs
 every host step. `SIGNING_KEY_VERSION` becomes `v2`. Verification: a new delivery to `b1` (unchanged
 endpoint secret) verifies at the receiver (`gd-ledger.py` `invalid_signatures` 0 for the window after
 the rotation); both `SIGNING_*_ON_STARTUP` flags back to `false`. The escrow of the retired key
-follows the runbook (the escrow store is the maintainer's). The conductor (the maintainer) makes
-the store edits and the operator (P4, amended 2026-12-15) runs every host step; the deviation log
+follows the runbook (the escrow store is the maintainer's; a delegated conductor has no access to
+it, so the runbook's step 5 is the maintainer's, recorded with its UTC time). The conductor makes
+the store edits (a delegated conductor without writing a value to any output, P11) and the operator (P4, amended 2026-12-15) runs every host step; the deviation log
 separates what the runbook said from what had to be done. Neither this rotation nor G-A3's changes a monitoring secret: for those,
 [deploy/README.md, Monitoring](../../deploy/README.md#monitoring-adr-040) ("Operations") applies,
 where `deploy.sh` recreates Alertmanager when its mounted secret files differ from the rendered
@@ -1968,7 +2260,8 @@ game day; that is possible only for the rules with a live trigger above: record 
   environment, baseline, one timeline per exercise (UTC, command, trimmed output), the TTD/TTA/TTR
   table, RPO and RTO, duplicates, the alert inventory with TTA, the deviation log, defects with
   owner step IDs, the not-executed list, and PASS, CONDITIONAL PASS or FAIL per criterion (the
-  plan's rule).
+  plan's rule). With a delegated conductor (P11), also the combined authorisation, the access record
+  (grant, window end, revocation and rotation, without values) and the rule-based stop log.
 - **Raw outputs** (`sampler.log`, `resources.log`, `alerts.log`, the `gd-prom.py` outputs,
   generator JSON, ledger and attempt analyses, restore reports) stay on the hosts and the
   workstation until the evidence is reviewed, then go to the private operations repository, not to
@@ -2002,7 +2295,9 @@ game day; that is possible only for the rules with a live trigger above: record 
   secrets runbooks, A.1 for the Keycloak runbooks, R8.4b for host-unlock) and the pull request that
   fixes it. Blocking means the operator could not complete the runbook without help. Each fixed
   deviation is re-run (a new timeline entry). The operator attests the log, and the maintainer signs
-  it as P4 (amended 2026-12-15) states (before the amendment the operator signed it). Deviations of this
+  it as P4 (amended 2026-12-15) states (before the amendment the operator signed it). With a
+  delegated conductor (P11), every question that the procedure's text does not answer is a blocking
+  row (the question only), and the maintainer's signature stays required as P4 states. Deviations of this
   procedure from the plan itself (the tenants created in the dashboard instead of by SQL, the order
   of section 6) are recorded in the same log, marked "plan".
 - **Defects.** One row per defect: ID `R9.2-D<n>` (or the ID a game-day record gave it), what was
@@ -2054,7 +2349,24 @@ Expected: one volume, the one `HOOKRELAY_PG_VOLUME` names. A second one is a GD-
 did not run (a failed restore keeps its volumes): leave it and record it for the conductor. The
 synthetic
 organizations may stay (staging only); the two staging identities and the staging store stay as they
-are until the maintainer retires the environment.
+are until the maintainer retires the environment, except after a run with a delegated conductor
+(below).
+
+**After a run with a delegated conductor (P11).** Section 1, [Delegated conductor](#delegated-conductor-p11),
+item 3, applies. The agent's last host step, before staging-deployment.md section 22 deallocates the
+last session, removes its run key from `deploy`'s authorised keys on both hosts. The maintainer
+then revokes, rotates and verifies the rest, item by item:
+
+- the SSH key (the hosts' accounts and units checked at the next start);
+- the Azure credential (the Activity Log reviewed);
+- the staging host age identity and the store's recipients (secret-compromise.md case 5, steps 2,
+  3 and 5);
+- the store values that reach beyond the staging hosts;
+- the signing master keys and the synthetic tenants' keys, as item 3 states.
+
+Each item goes into the access record (template, section 1) with its UTC time, who did it and how it
+was verified, and the residual is listed. A rotation counts only when someone other than the agent
+does it. Open items are listed in template section 9 until they are done.
 
 ## 12. Measurement-window review: Standard_B4s_v2
 

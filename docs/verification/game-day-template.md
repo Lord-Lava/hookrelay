@@ -13,8 +13,8 @@ cookie, an identity, the storage account's name or the operator's address.
 | Item | Value |
 |---|---|
 | Dates and sessions (UTC) | `<date, start-end per session>` |
-| Conductor, operator (non-author), scribe | conductor: the maintainer; operator (non-author, P4 as amended 2026-12-15; the runbooks were written by the remediation agents): `<the delegated assistant the maintainer authorised, or the maintainer>`; scribe `<name>` |
-| Operator authorisation (P4), recorded before slot 1 | `<the maintainer's written authorisation, quoted: the run (game day and dates), the operator, the candidate and N-1; its author and UTC time>` |
+| Conductor, operator (non-author), scribe | conductor: `<the maintainer, or the delegated agent the maintainer authorised (P11, amended 2026-12-16)>`; operator (non-author, P4 as amended 2026-12-15; the runbooks were written by the remediation agents): `<the delegated assistant the maintainer authorised, or the maintainer>`; scribe `<name>` |
+| Authorisation (P4; P11 for a delegated conductor), recorded before slot 1 | `<the maintainer's written authorisation, quoted: the run (game day number and dates), the agent (the session started for the run, with no task of writing runbooks), the roles it covers (conductor, operator, or both), the candidate and N-1, its date; whether it also gives GD-4's authorisation G4-5 in advance (then quoted in section 4 as well); its author, UTC time and the link to its server-timestamped artefact (P11)>` |
 | Release candidate | `<v0.4.1>` at `<commit>` (`git rev-parse 'v0.4.1^{commit}'`, equal to the runner's release table); Release run `<run id>`; N-1 `<v0.4.0>` at `<commit, expected f890e6fa>` |
 | Staging email (P7 as amended 2026-12-15) | EMAIL_PLAN.md E7 steps 1 to 10 recorded in `docs/verification/email-staging.md`: `<date, the release it ran on, the result of each step>` |
 | Images (from the release assets) | backend `<ghcr.io/lord-lava/hookrelay@sha256:...>`, PostgreSQL `<...>`, Keycloak `<...>`, dashboard `<...>`; N-1 backend `<...>` |
@@ -27,8 +27,25 @@ cookie, an identity, the storage account's name or the operator's address.
 | Restore scripts | `scripts/backup/restore-host.sh` and `restore-point.sh` at the candidate (P9, pull request #97, merge commit `4548a12c`), run by restore-from-backup.md, step 3, with `--secrets-dir` left at its default `HOOKRELAY_SECRETS_DIR` (G4-2) and the secret-storage check of GD-4 step 3 `<exit 0>`; `.env.prod` keys `<count>` equal to the candidate's `.env.prod.example` (`same keys`), `HOOKRELAY_HOST_NAME=hr-staging`, `HOOKRELAY_PG_VOLUME` `<name before GD-4>`; loaded firewall the checkout's (`load-egress-policy.sh --verify-loaded`) `<...>`; `verify-egress.sh` restore-network probe `<blocked, restore_denied +n>` |
 | Generators' slice | `MemoryMax=192M`; baseline `MemoryPeak` `<...>` |
 
-**Pre-registered decisions (maintainer, 2026-12-12, amended 2026-12-15: P4, P7, C3 and G4-5;
-staging-game-day.md section 2), before any measurement:**
+**Access record (P11, a delegated conductor only; staging-game-day.md section 1, Delegated
+conductor, item 3).** The grant is recorded before slot 1, and the revocation or rotation after the
+run. Never write a key, fingerprint, token, account or subscription identifier, address or file path
+here. A rotation counts only when someone other than the agent did it.
+
+| Access | Kind and scope | Granted (UTC, by whom) | Window ended (UTC) | Revoked or rotated (UTC, by whom, how verified) |
+|---|---|---|---|---|
+| Agent environment | `<separate OS account, container or VM; it holds only the granted credentials>` | | | |
+| SSH to both hosts from the allowlisted address | a key issued for the run | `<...>` | `<...>` | `<removed by the agent before the last deallocation (UTC); verified by the maintainer at the next start: authorised keys per account (counts and comments only), no new user, no new sudoers.d entry or unit, run key refused>` |
+| Azure CLI: VM read, instance view, start, deallocate, auto-shutdown, CPU-credit metric; `hookrelay-staging` only; no run-command, extensions, VM access, network, storage or roles | `<a credential issued for the run; never the maintainer's sign-in; or none, with the maintainer running these commands on request>` | `<...>` | `<...>` | `<credential and role assignment deleted by the maintainer; Activity Log of the window reviewed: every operation within the grant>` |
+| Staging host age identity and the store's recipients | unlocks, renders, the store edits of GD-6 and G-A3 | `<...>` | `<...>` | `<secret-compromise.md case 5 steps 2, 3 and 5 by the maintainer, the laptop backup included; decryption with the old identity fails>` |
+| Store values that reach beyond the staging hosts | `resend-api-key`, `keycloak-smtp-password`, `pgbackrest-repo1-azure-key` | held through the identity | | `<rotated by the maintainer, each with its UTC time>` |
+| Signing master keys `v1` and `v2` | held through the identity (`v2` written by the agent in GD-6, so GD-6's rotation does not count) | | | `<rotated by the maintainer after the run, or residual>` |
+| Synthetic tenants' API keys and endpoint signing secrets of the last session | held on the receiver's tmpfs | | | `<revoked or rotated by the maintainer, or residual>` |
+| Residual (accepted with P11) | during the window the agent could read every staging store value, the staging database and its backups; synthetic data only; case 5 step 4 not run beyond the rows above | | | `<the store values not rotated, by name>` |
+| Store edits (GD-6, G-A3) and other secret handling | `<the method used; that no value reached an output or the transcript; any step the maintainer did instead>` | | | |
+
+**Pre-registered decisions (maintainer, 2026-12-12, amended 2026-12-15: P4, P7, C3 and G4-5, and
+2026-12-16: P11; staging-game-day.md section 2), before any measurement:**
 
 - P1 monitoring in the standard stack (pull request #95, ADR-040), private alert receiver on
   staging; P2 criterion 3 judged at
@@ -44,7 +61,14 @@ staging-game-day.md section 2), before any measurement:**
   1 to 10, before game day 3, while Keycloak SMTP stays off and its own window stays after R9.2);
   P8 G-A3 judged as re-sign-in without a password prompt, clean redirect,
   Keycloak session intact; P9 the scripted real restore `restore-host.sh` with `restore-point.sh`
-  (pull request #97).
+  (pull request #97); P11 (added by the maintainer on 2026-12-16) the conductor may be the
+  maintainer or a delegated agent authorised in writing for the run (one authorisation may cover
+  both roles and give G4-5 in advance); a delegated conductor decides by rule only (any stop condition, blocking deviation or ambiguity
+  about a destructive step stops the exercise; resumption only by a rule RS-1 to RS-15 or the
+  maintainer's written instruction in a server-timestamped artefact; a question the procedure does
+  not answer is a blocking deviation); elevated access for the run's window only, logged without
+  values, revoked or rotated after the run; criterion 9 then rests on the agent's non-authorship and
+  the maintainer's post-run signature, which stays required (P4).
 - GD-4 decisions (staging-game-day.md, GD-4): G4-1 the restore scripts' default Compose command,
   Accepted (maintainer, 2026-12-12), re-checked against the merged pull request #95 on 2026-12-13
   (`main` @ `262fa2f6`: only Alertmanager differs) and on the host in GD-4 step 0
@@ -121,6 +145,17 @@ Repeat this block per exercise and per re-run (a re-run is a new block; nothing 
 - Runbooks executed by the operator: `<list>`; deviations: `<IDs>`.
 - Result for the criteria of this exercise: `<PASS/FAIL with the evidence line>`.
 
+### Rule-based stop log (P11, a delegated conductor only)
+
+One row per stop, in time order, across all exercises (staging-game-day.md section 1, Delegated
+conductor, item 2). A resumption names its rule (RS-1 to RS-15) or quotes the maintainer's written
+instruction with its author, UTC time and the link to its server-timestamped artefact; without
+either, the run did not resume.
+
+| UTC | Exercise, step | Condition (section 5 item, exercise stop condition, blocking deviation, or ambiguity about a destructive step) and the output that showed it | Actions taken (recovery command, section 5 actions) | Resumption basis | Resumed (UTC, new block) |
+|---|---|---|---|---|---|
+| `<...>` | `<...>` | `<...>` | `<...>` | `<RS-n; or the instruction, quoted, with its link; or none>` | `<...; or not resumed>` |
+
 ## 4. RPO, RTO and duplicates
 
 | Item | Value | Command |
@@ -167,7 +202,10 @@ Copy the table of staging-game-day.md section 9 and add, per rule: fired live (U
 | `R9.2-V<n>` | | | | | | | | |
 
 Operator attestation: `<operator>`, `<UTC date>`: this log records every ambiguity, missing step and
-changed step of the runbooks I executed in this run.
+changed step of the runbooks I executed in this run. With a delegated conductor (P11), also: in this
+session, started for this run with no task of writing runbooks, I wrote and edited none of these
+runbooks; every question that the procedure's text did not answer is a blocking row of this log;
+and the stop log (section 3) lists every stop and the basis of every resumption.
 
 Maintainer signature (P4, amended 2026-12-15): I authorised this operator for this run before slot
 1, have read every row of this log, agree with each row's blocking or non-blocking classification,
@@ -189,6 +227,7 @@ and know of no ambiguity, missing step or changed step of the runbooks executed 
 |---|---|---|
 | Live two-JVM dispatcher evidence (P6) | `compose.prod.yml` runs one backend; the cross-instance guarantees are covered by `TwoInstanceClaimExclusivityIntegrationTest` and `CompletionTriggeredDispatchIntegrationTest` | R9.3 |
 | The 3-hour broker drill (P5) | a separate capacity follow-up session | capacity follow-up |
+| Revocation and rotation after a run with a delegated conductor (P11), items still open | `<none, or each open item of the access record (section 1)>` | maintainer |
 | `<...>` | | |
 
 ## 10. Criteria (plan, Step R9.2, section H)
@@ -203,7 +242,7 @@ and know of no ambiguity, missing step or changed step of the runbooks executed 
 | 6 | GD-3 ordering (0 overlapping requests per endpoint) | | |
 | 7 | GD-4 restore (exit 0, checksum as C7: `repository_verified` and `backup_manifest_sha256`; counts equal the restore point's: `comparison` `exact`; Flyway, keys, replay, RTO including `deploy.sh`, RPO) | | |
 | 8 | GD-5 alerts (every rule fired live or in promtool; every runbook_url resolves) | | |
-| 9 | GD-6 runbooks (nine, by a non-author as P4 amended, 0 blocking deviations after fixes; log attested by the operator and signed by the maintainer) | | |
+| 9 | GD-6 runbooks (nine, by a non-author as P4 amended, 0 blocking deviations after fixes; log attested by the operator and signed by the maintainer; with a delegated conductor, P11, the non-author property rests on the agent's non-authorship and the maintainer's signature: not met without it) | | |
 | 10 | GD-7 egress (metadata, RFC 1918 and ULA refused; public 443 allowed; 9090 closed outside) | | |
 | 11 | GD-7 drain (restart-attributed LEASE_EXPIRED 0 or explained) | | |
 | 12 | Hygiene (the grep of staging-game-day.md section 10 finds nothing) | | `<command and "matches: 1">` |

@@ -5724,7 +5724,7 @@ The game day is scripted-manual, not JUnit. Automated remnants: (a) `promtool te
 | 6 | GD-3 ordering | 0 overlapping requests per endpoint in the ledger | ledger analysis | FAIL on any overlap | script output |
 | 7 | GD-4 restore | restore exit 0; checksum verified; counts equal T_b snapshot; app starts with Flyway validation; keys authenticate; replay works; RTO ≤ runbook target; RPO recorded as a number | step outputs | FAIL on any mismatch or RTO > target | drill log |
 | 8 | GD-5 alerts | all R6.3 alert rules in `deploy/alerts/hookrelay.rules.yml` fired (live or promtool) and every `runbook_url` resolves | rule inventory table | FAIL if any rule unexercised or dangling | table |
-| 9 | GD-6 runbooks | the nine runbooks exercised by GD-1…GD-6 (`broker-outage`, `database-outage`, `outbox-backlog`, `stuck-leases`, `delivery-dlq-growth`, `incident-response`, `deploy-rollback-rollforward`, `restore-from-backup`, `signing-master-key-rotation`) each executed by a non-author with 0 blocking deviations after fixes (amended 2026-12-15, section O: the delegated operator) | deviation log signed by the operator (amended 2026-12-15, section O: attested by the operator and signed by the maintainer) | FAIL otherwise | log |
+| 9 | GD-6 runbooks | the nine runbooks exercised by GD-1…GD-6 (`broker-outage`, `database-outage`, `outbox-backlog`, `stuck-leases`, `delivery-dlq-growth`, `incident-response`, `deploy-rollback-rollforward`, `restore-from-backup`, `signing-master-key-rotation`) each executed by a non-author with 0 blocking deviations after fixes (amended 2026-12-15, section O: the delegated operator; 2026-12-16, section O: the delegated conductor) | deviation log signed by the operator (amended 2026-12-15, section O: attested by the operator and signed by the maintainer) | FAIL otherwise | log |
 | 10 | GD-7 egress | metadata/RFC1918/ULA probes refused; public 443 allowed; 9090 unreachable from outside | curl outputs | FAIL on any success | outputs |
 | 11 | GD-7 drain | restart-attributed LEASE_EXPIRED = 0, or the number is explained | psql + timeline | FAIL if unexplained | outputs |
 | 12 | Hygiene | evidence contains no secrets | `grep -nE "whsec_|hr_live_|SIGNING_ENCRYPTION_KEY=.+" docs/verification/GAME_DAY_*.md` → no output | FAIL on any hit | grep |
@@ -5764,7 +5764,7 @@ No code or configuration fixes (filed to owners); no capacity targets (R5.4 publ
 ##### N. Completion gate
 PASS: criteria 1–13 met. CONDITIONAL PASS: criteria 1–7 and 10–12 met and at most two non-blocking deviations under criteria 8, 9, 13 fixed in open, linked PRs with a dated re-run of the affected exercise. FAIL: any 500 under DB outage (amended 2026-12-15, section O: the COMMIT case), any missing event after broker recovery, any successful egress probe, a failed restore, or a runbook a non-author could not complete.
 
-##### O. Maintainer amendments (2026-12-15)
+##### O. Maintainer amendments (2026-12-15 and 2026-12-16)
 Decided by the maintainer on 2026-12-15, before game day 3, for game day 3 and every later run. The
 records of 2026-12-13 and 2026-12-14 keep their verdicts; nothing here re-judges them. The executable
 form is `docs/operations/staging-game-day.md` (section 1, decisions P4, P7 and C3, and GD-4's G4-5).
@@ -5787,6 +5787,34 @@ No other criterion, bound or gate rule of this step changes.
   maintainer's written authorisation recorded before the run.
 - **Candidate.** v0.4.1 with the game-day-2 fixes, N-1 v0.4.0; staging's email is turned on under
   `docs/EMAIL_PLAN.md` E7 steps 1 to 10 first.
+
+**Amendment of 2026-12-16: the delegated conductor.** Decided by the maintainer on 2026-12-16,
+before game day 3, for game day 3 and every later run. The executable form is the procedure's
+decision P11 (sections 1, "Delegated conductor", and 2). The records of 2026-12-13 and 2026-12-14
+keep their verdicts. No criterion's bound, C3, P7, gate rule, or the staging-only and
+synthetic-data rules change.
+
+- **Who may conduct.** The maintainer, or a delegated agent that the maintainer authorises in
+  writing for the named run, recorded before slot 1. The authorisation names the game day number and
+  its dates, the agent, the candidate and N-1, the roles covered, and the date, in a
+  server-timestamped artefact of the maintainer's account. One authorisation may cover conductor and
+  operator, and may give GD-4's authorisation in advance in the same message.
+- **Rule-based decisions.** For a delegated conductor, any global stop condition, blocking deviation
+  or ambiguity about a destructive step stops the exercise and is recorded. It makes no
+  discretionary continue or skip. Resuming needs either a rule that the procedure already has (it
+  lists them, and marks the narrower readings it adds) or the maintainer's written instruction.
+- **Elevated access.** SSH from the allowlisted address with a run key; the Azure CLI for VM power
+  and metrics with a run credential limited to the staging resource group; and the staging SOPS age
+  identity. It is granted for the run's window only and logged without values. After the run, the
+  SSH key and the Azure credential are revoked, and the maintainer verifies that. The age identity,
+  the store's recipients and the store values that reach beyond the staging hosts are rotated by
+  someone other than the agent. The GD-6 master-key rotation does not count as rotating away from a
+  key the agent held. The residual is accepted and recorded: the agent could read every staging
+  store value and the staging database during the window, synthetic data only.
+- **Criterion 9.** With one agent as conductor, operator and scribe, the non-author property rests
+  on two things: the agent having written and edited none of the runbooks, and the maintainer's
+  post-run signature of the deviation log, which stays required, unchanged. Without the signature,
+  criterion 9 is not met.
 
 
 #### Step R9.3 — Independent re-audit and release decision memo
@@ -9702,7 +9730,7 @@ FINAL REPORT FORMAT
 
 PASS/FAIL RULE
 PASS when all 13 criteria hold. CONDITIONAL PASS when criteria 1-7 and 10-12 hold and at most two non-blocking deviations under 8, 9, 13 are fixed in open, linked PRs with a dated re-run. FAIL on any 500 under DB outage, any missing event after broker recovery, any successful egress probe, a failed restore, or a runbook a non-author could not complete. Do not proceed to R9.3 before PASS or CONDITIONAL PASS.
-Maintainer amendments of 2026-12-15 (Step R9.2, section O) apply to criteria 3 and 9 and to this rule's "any 500 under DB outage".
+Maintainer amendments of 2026-12-15 (Step R9.2, section O) apply to criteria 3 and 9 and to this rule's "any 500 under DB outage"; the amendment of 2026-12-16 (section O: the delegated conductor) applies to criterion 9 and changes no bound.
 
 COMMON RULES: Inspect before modifying. Reconcile this prompt against the current repository state and stop with a report if a prerequisite is missing. Reuse correct existing code; fix root causes, not symptoms; preserve unrelated functionality and all existing uncommitted changes. Follow AGENTS.md (Java 25, Spring Boot 4.1 APIs, Jackson 3 tools.jackson.*, jakarta.*, constructor injection, parameterized SQL with explicit project_id predicates, forward-only Flyway migrations using the next free version number, no new dependencies without justification, no dynamic versions). Never weaken authentication, tenant predicates, fencing predicates, constraints, or tests to make a build pass. Write tests named givenX_whenY_thenZ; use real PostgreSQL/RabbitMQ/TLS where the requirement is about runtime behaviour; never mock the component under test. Run the real verification commands and report exact outcomes; never fabricate or infer green results; if a check cannot run (no Docker, no NVD key), say so explicitly. Do not push, merge, create PRs, or modify repository settings without explicit authorization; commit on a branch named remediation/R<p>.<n>-<slug> with Conventional Commit messages and no AI attribution footers. Do not start the next step until this step's completion gate is PASS.
 ```
