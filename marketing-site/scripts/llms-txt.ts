@@ -47,8 +47,9 @@ export const LISTED_SECTIONS: readonly { heading: string; routes: readonly strin
 /** The site's other routes, never listed, each with its reason. */
 export const UNLISTED_ROUTES: Readonly<Record<string, string>> = {
   [routes.home]: 'the index itself introduces the site, and its summary is the home page description',
-  [routes.privacy]: 'the privacy notice is not published yet',
-  [routes.terms]: 'the terms of use are not published yet',
+  // Re-decided at the launch: list them, or record here why not.
+  [routes.privacy]: 'the privacy notice waits until the MW.8 legal text is published',
+  [routes.terms]: 'the terms of use wait until the MW.8 legal text is published',
 };
 
 /**

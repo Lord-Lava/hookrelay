@@ -96,7 +96,8 @@ test('givenTheSiteRoutes_whenCompared_thenEachIsListedOrExcludedWithAReason', ()
   for (const route of Object.values(routes)) {
     assert.ok(listed.includes(route) !== (route in UNLISTED_ROUTES), `${route} is either listed or excluded, not both or neither`);
   }
-  for (const route of ['/privacy/', '/terms/']) assert.ok(route in UNLISTED_ROUTES, `${route} is not published yet`);
+  // The legal pages wait for the MW.8 legal text; the launch change lists them or records why not.
+  for (const route of ['/privacy/', '/terms/']) assert.match(UNLISTED_ROUTES[route] ?? '', /until the MW\.8 legal text is published/);
   assert.deepEqual(listed.filter((route, position) => listed.indexOf(route) !== position), []);
 });
 

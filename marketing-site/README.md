@@ -67,8 +67,8 @@ live in `src/config/site.ts`.
   generates the index after `astro build`: the H1 is the product name, the summary the home page's
   description, and the file lists are the primary navigation and the private-beta pages
   (`LISTED_SECTIONS`), each with its built title, meta description and URL; every other route has
-  its reason in `UNLISTED_ROUTES` (the home page, and the privacy notice and terms until they are
-  published), and a new route fails the unit tests until it is in one of the two. The build writes
+  its reason in `UNLISTED_ROUTES` (the home page, and the privacy notice and terms until the MW.8
+  legal text is published; the launch change lists them or records why not), and a new route fails the unit tests until it is in one of the two. The build writes
   `dist/llms.txt` only while `indexing.marketing` in `src/config/site.ts` is true (MW-D22; false
   until the launch), never with the `.invalid` origin, and never while a built page or `_headers`
   still says noindex: the flag drops the noindex meta, and the launch change removes the header from
