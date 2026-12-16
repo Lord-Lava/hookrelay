@@ -132,6 +132,16 @@ a:hover {
   transform: none;
 }
 
+/* The working-name banner of a preview deployment (MW-D23); a preview build only. */
+.preview-banner {
+  margin: 0;
+  padding: var(--hr-space-2) var(--hr-margin);
+  background: var(--hr-color-accent-fill);
+  color: var(--hr-color-text-on-accent);
+  font-weight: var(--hr-weight-semibold);
+  text-align: center;
+}
+
 /* Layout */
 .wrap {
   inline-size: 100%;

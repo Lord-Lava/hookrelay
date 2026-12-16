@@ -8,14 +8,15 @@
 //   4. the capture round trip, submit to erase (criterion 4), with tools/waitlist-preview-roundtrip.ts;
 //   5. the maintainer's tools (status, send, export) and the cron;
 //   6. the restore procedure around a stand-in for Time Travel (criterion 6, PRIV-9);
-// and for MW.5: the D1 verification tool on D1 itself and the restore drill's test data around step 6.
+// and for MW.5: the maintainer's preview migration commands (configurations rendered by
+// scripts/wrangler-config.ts, --local in place of --remote) and the D1 verification tool on D1 itself.
 // It generates fresh random keys in a temporary directory, never prints a key, a token or an address,
 // and exits non-zero on any failure.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { dumpRows } from '../worker/test/schema.ts';
+import { dumpRows, dumpSchema } from '../worker/test/schema.ts';
 import { randomBytes, toBase64Url, toHex } from '../worker/src/crypto.ts';
 
 const SITE = path.resolve(import.meta.dirname, '..');
@@ -168,7 +169,34 @@ async function main(): Promise<void> {
   check('givenMigrationsFromEmpty_whenAppliedByWrangler_thenSchemaMatchesSnapshot', schema === readFileSync(path.join(SITE, 'worker', 'schema.snapshot.sql'), 'utf8'));
   wrangler(['d1', 'execute', DATABASE, '--local', '--persist-to', STATE, '--config', CONFIG, '--file', path.join(SITE, 'worker', 'migrations-preview', '0001_captured_mail.sql')]);
 
-  // 1b. The D1 verification tool (decision row 333's VERIFY items) on D1 itself, locally.
+  // 1b. The maintainer's preview migration commands (MW.5; the maintainer runs them with --remote), --local in
+  // place of --remote on an empty database: worker/migrations/ then worker/migrations-preview/, each with
+  // its own migrations table, from configurations rendered by scripts/wrangler-config.ts.
+  const previewState = path.join(WORK, 'state-preview');
+  const rendered = (purpose: string) => {
+    const file = path.join(WORK, `wrangler.${purpose}.json`);
+    execFileSync(process.execPath, [path.join(SITE, 'scripts', 'wrangler-config.ts'), '--environment', 'preview', '--purpose', purpose, '--out', file,
+      '--site-origin', 'https://marketing-preview.integration.workers.dev', '--database-id', '0f1e2d3c-4b5a-4968-8776-655443322110'], { cwd: SITE, stdio: ['ignore', 'ignore', 'pipe'] });
+    return file;
+  };
+  const previewD1 = (config: string, sql: string) => {
+    const output = wrangler(['d1', 'execute', 'waitlist-preview', '--local', '--persist-to', previewState, '--config', config, '--json', '--command', sql]);
+    return (JSON.parse(output.slice(output.indexOf('['))) as { results: Record<string, unknown>[] }[])[0]!.results;
+  };
+  const migrationsConfig = rendered('migrations');
+  const sinkConfig = rendered('migrations-preview');
+  for (const config of [migrationsConfig, sinkConfig]) wrangler(['d1', 'migrations', 'apply', 'waitlist-preview', '--local', '--persist-to', previewState, '--config', config]);
+  const previewSchema = dumpRows(previewD1(migrationsConfig, 'SELECT type, name, sql FROM sqlite_master') as { type: unknown; name: unknown; sql: unknown }[]);
+  check('givenPreviewMigrationCommands_whenAppliedInOrderToAnEmptyDatabase_thenTheSchemaAndTheCaptureSink', previewSchema === dumpSchema({ preview: true }));
+  check('givenPreviewMigrationCommands_whenApplied_thenSchemaVersionTwoCompatibleFromLevelOne',
+    JSON.stringify(previewD1(migrationsConfig, 'SELECT version, min_code_level FROM schema_version')) === '[{"version":2,"min_code_level":1}]');
+  const recorded = [...previewD1(migrationsConfig, 'SELECT name FROM d1_migrations ORDER BY id'), ...previewD1(migrationsConfig, 'SELECT name FROM d1_migrations_preview ORDER BY id')].map((row) => row.name);
+  check('givenPreviewMigrationCommands_whenApplied_thenEachDirectoryRecordedInItsOwnTable',
+    JSON.stringify(recorded) === JSON.stringify(['0001_waitlist.sql', '0002_schema_compatibility_and_restore_lock.sql', '0001_captured_mail.sql']), JSON.stringify(recorded));
+  for (const config of [migrationsConfig, sinkConfig]) wrangler(['d1', 'migrations', 'apply', 'waitlist-preview', '--local', '--persist-to', previewState, '--config', config]);
+  check('givenPreviewMigrationCommands_whenAppliedAgain_thenNothingChanges', dumpRows(previewD1(migrationsConfig, 'SELECT type, name, sql FROM sqlite_master') as { type: unknown; name: unknown; sql: unknown }[]) === previewSchema);
+
+  // 1c. The D1 verification tool (decision row 333's VERIFY items) on D1 itself, locally.
   let verify: string[];
   let verifyStatus = 0;
   try {

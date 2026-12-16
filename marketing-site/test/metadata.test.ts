@@ -187,3 +187,19 @@ test('givenRealContactNotYetApproved_whenCheckedForDeployment_thenFails', () => 
 test('givenCommittedSiteConfig_whenCheckedForDeployment_thenFailsUntilTheFinalOriginAndContactAreSet', () => {
   assert.equal(deploymentProblems(siteOrigin, siteSecurityTxt.contact, siteSecurityTxt.contactApproved).length, 3);
 });
+
+// ==================== MW.5: THE PREVIEW ORIGIN AT BUILD TIME (decision 173) ====================
+
+test('givenPreviewOriginAtBuild_whenResolved_thenUsedForMetadataAndAnythingElseRefused', async () => {
+  const { metadataOriginFor, PREVIEW_ORIGIN } = await import('../src/config/deployment.ts');
+  assert.equal(metadataOriginFor(undefined), siteOrigin);
+  assert.equal(metadataOriginFor(''), siteOrigin);
+  assert.equal(metadataOriginFor('https://marketing-preview.acct-label.workers.dev'), 'https://marketing-preview.acct-label.workers.dev');
+  for (const value of ['https://marketing.acct.workers.dev', 'http://marketing-preview.acct.workers.dev', 'https://marketing-preview.acct.workers.dev/', 'https://marketing-preview.acct.workers.dev.evil.test',
+    'https://marketing-preview.a.b.workers.dev', 'https://evil.test', 'https://marketing-preview.-x.workers.dev']) {
+    assert.throws(() => metadataOriginFor(value), /MARKETING_SITE_ORIGIN/, value);
+    assert.equal(PREVIEW_ORIGIN.test(value), false, value);
+  }
+  // A preview origin passes the deployment gate's origin rule; the contact approval still gates it.
+  assert.deepEqual(deploymentProblems('https://marketing-preview.acct-label.workers.dev', 'https://marketing-preview.acct-label.workers.dev/security/#reporting', true), []);
+});

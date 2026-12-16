@@ -28,7 +28,8 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { brand, indexing, navigation, publicHosts, routes, siteOrigin } from '../src/config/site.ts';
+import { metadataOrigin } from '../src/config/deployment.ts';
+import { brand, indexing, navigation, publicHosts, routes } from '../src/config/site.ts';
 import { indexingProblems, readHeaders } from './check-metadata.ts';
 import { brandHostProblems, publicationProblems, type Context } from './check-publication.ts';
 import { distFiles, distPages, report } from './lib/dist.ts';
@@ -57,11 +58,11 @@ export const UNLISTED_ROUTES: Readonly<Record<string, string>> = {
 
 /**
  * The deploy check that requests every URL of the published llms.txt and expects 200 (MW-Q30: every
- * listed URL exists and is publicly accessible). The site has no deployment yet (MW.5), so it is
- * null, and while it is null no build can turn indexing on. MW.5 sets it to that script's path,
- * relative to marketing-site/.
+ * listed URL exists and is publicly accessible), relative to marketing-site/. While it is null no
+ * build can turn indexing on; MW.5 names scripts/check-deployment.ts, the check marketing-deploy.yml
+ * runs after every deploy, which requests every URL of a published index and expects 200.
  */
-export const POST_DEPLOY_CHECK: string | null = null;
+export const POST_DEPLOY_CHECK: string | null = 'scripts/check-deployment.ts';
 
 /** An import of parseIndex from this module, so the check reads the index this generator writes. */
 const READS_INDEX = /^\s*import\s*\{[^}]*\bparseIndex\b[^}]*\}\s*from\s*['"]\.\/llms-txt\.ts['"]/m;
@@ -341,7 +342,7 @@ if (import.meta.main) {
   const { claimEntries } = await import('./registry.ts');
   const { allowedSentences } = await import('./check-ledger.ts');
   const options: Options = {
-    site: { title: brand.productName, origin: siteOrigin }, sections: LISTED_SECTIONS, indexable: indexing.marketing,
+    site: { title: brand.productName, origin: metadataOrigin }, sections: LISTED_SECTIONS, indexable: indexing.marketing,
     publication: { published: loadRef().files.map((name) => contractFile(name)).join('\n'), publishedPaths: loadRef().files },
     publicHosts, domain: brand.domain, claims: claimEntries(), allowed: allowedSentences(),
     prerequisites: launchPrerequisites(POST_DEPLOY_CHECK, path.resolve(import.meta.dirname, '..')), check: values.check,
