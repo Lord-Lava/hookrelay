@@ -18,6 +18,17 @@ export const brand = {
 } as const;
 
 /**
+ * Whether search engines may index the site (plan MW-D22): false until the public launch. The shared
+ * registry's `indexing.marketing` (brand/brand.json) holds the same flag; once MW.1 and this site are
+ * both on main, the generated brand module supplies it (brand/README.md, "The marketing site"). Today
+ * it decides only whether the build publishes llms.txt (scripts/llms-txt.ts): the launch change
+ * switches the noindex robots meta and header together with it.
+ */
+export const indexing = {
+  marketing: false,
+} as const;
+
+/**
  * Hosts under the brand domain that the built site may name (scripts/check-publication.ts fails on
  * any other). None yet: the documentation link stays null until DD.6 launches docs.<domain>.
  */
