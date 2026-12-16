@@ -1,0 +1,143 @@
+/* The waitlist form and its utility pages (MW.4): controls, the error summary and state messages.
+   Values come from tokens.css only; targets are at least 24 by 24 CSS pixels (A11Y-8). */
+.wl-form {
+  padding: var(--hr-space-6);
+  border-radius: var(--hr-radius-instrument);
+  background: var(--hr-color-surface-instrument);
+  box-shadow: var(--hr-shadow-instrument);
+}
+
+.wl-form__title {
+  margin-block-end: var(--hr-space-5);
+  font-size: var(--hr-text-display-3);
+}
+
+.wl-fields {
+  display: grid;
+  gap: var(--hr-space-5);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+
+.wl-field {
+  display: grid;
+  gap: var(--hr-space-1);
+}
+
+.wl-field label,
+.wl-field legend {
+  font-weight: var(--hr-weight-semibold);
+}
+
+.wl-hint,
+.wl-small {
+  font-size: var(--hr-text-sm);
+  color: var(--hr-color-text-secondary);
+}
+
+.wl-input,
+.wl-select {
+  min-block-size: var(--hr-control-height);
+  min-inline-size: 0;
+  padding: 0 var(--hr-space-3);
+  border: 0;
+  border-radius: var(--hr-radius-control);
+  box-shadow: inset 0 0 0 1px var(--hr-color-border-control);
+  background: var(--hr-color-surface-page);
+  color: var(--hr-color-text-primary);
+  font: inherit;
+}
+
+.wl-input[aria-invalid='true'] {
+  box-shadow: inset 0 0 0 2px var(--hr-color-status-danger-border);
+}
+
+.wl-error {
+  font-weight: var(--hr-weight-semibold);
+  color: var(--hr-color-status-danger);
+}
+
+.wl-check {
+  display: flex;
+  gap: var(--hr-space-3);
+  align-items: start;
+}
+
+.wl-check input {
+  flex: none;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  margin: 0;
+  accent-color: var(--hr-color-accent-fill);
+}
+
+.wl-fields:disabled .button,
+.wl-fields:disabled input,
+.wl-fields:disabled .wl-check {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+/* The honeypot: out of sight and out of the tab order; people never fill it, bots often do. */
+/* The honeypot is never rendered: no reader, keyboard or autofill reaches it, only scripts that
+   fill every field of the markup. */
+.wl-trap {
+  display: none;
+}
+
+.wl-summary {
+  margin-block-end: var(--hr-space-5);
+  padding: var(--hr-space-4) var(--hr-space-5);
+  border-radius: var(--hr-radius-panel);
+  background: var(--hr-color-status-danger-bg);
+  box-shadow: inset 4px 0 0 var(--hr-color-status-danger-border);
+}
+
+.wl-summary:focus-visible {
+  outline-offset: 2px;
+}
+
+.wl-summary__title {
+  font-weight: var(--hr-weight-bold);
+}
+
+.wl-summary ul {
+  margin: var(--hr-space-2) 0 0;
+  padding-inline-start: var(--hr-space-5);
+}
+
+.wl-state {
+  padding: var(--hr-space-4) var(--hr-space-5);
+  border-radius: var(--hr-radius-panel);
+  background: var(--hr-color-surface-instrument);
+  box-shadow: inset 4px 0 0 var(--hr-color-accent-fill);
+}
+
+.wl-state--problem {
+  background: var(--hr-color-status-warning-bg);
+  box-shadow: inset 4px 0 0 var(--hr-color-status-warning-border);
+}
+
+.wl-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hr-space-3) var(--hr-space-4);
+  align-items: center;
+}
+
+.wl-stack {
+  display: grid;
+  gap: var(--hr-space-5);
+}
+
+.wl-challenge:empty {
+  display: none;
+}
+
+/* The hidden attribute wins over the layout classes above (display: grid or flex). */
+.wl-page [hidden],
+waitlist-form [hidden] {
+  display: none !important;
+}

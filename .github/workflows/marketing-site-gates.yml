@@ -23,6 +23,8 @@ name: Marketing site gates
 # Chromium of the same pinned image for linux/amd64), then runs Lighthouse on every page after a
 # self-test that must fail an over-budget page. The gates include the Open Graph check: the committed image's recorded input hash
 # must equal the hash of its current inputs (no rendering in CI, so no rasteriser differences).
+# marketing-site-worker (MW.4) installs the waitlist Worker's Wrangler tree and runs its integration
+# suite on workerd, offline, against the built site.
 on:
   workflow_call:
 permissions:
@@ -130,3 +132,46 @@ jobs:
             marketing-site/build/visual/
             marketing-site/build/lighthouse/
           retention-days: 14
+  marketing-site-worker:
+    # The waitlist Worker (step MW.4): the Wrangler tree of marketing-site/deploy/ installed without
+    # lifecycle scripts (workerd and esbuild come as platform packages, so no install script is needed),
+    # its registry signatures, a consistent tree and the audit gate with its own audit-exceptions.json,
+    # then the integration suite on workerd through `wrangler dev --local`, offline and read-only in the
+    # pinned Playwright image: migrations from empty against the schema snapshot, the bundle (no npm
+    # module, at most 50 KB gzip), headers and CSP per route, the capture round trip, the maintainer's
+    # tools, the cron and the restore drill. Keys are generated inside the container; nothing reaches
+    # Cloudflare (no account, login or token) and nothing deploys.
+    needs: marketing-site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: marketing-site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: marketing-site/deploy/.nvmrc
+          package-manager-cache: false
+      - name: Install the locked Wrangler tree without lifecycle scripts
+        working-directory: marketing-site/deploy
+        run: npm ci --ignore-scripts
+      - name: Verify the registry signatures and provenance attestations of the installed packages
+        working-directory: marketing-site/deploy
+        run: npm audit signatures
+      - name: Require a consistent tree (no invalid, missing or extraneous package, no unmet peer)
+        working-directory: marketing-site/deploy
+        run: npm ls --all
+      - name: Fail on any HIGH or CRITICAL npm advisory without a valid, expiring exception
+        working-directory: marketing-site/deploy
+        run: node ../../frontend/scripts/audit-gate.mjs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: marketing-site-dist
+          path: marketing-site/dist
+      - name: Worker integration on workerd (migrations, bundle, routes, capture round trip, tools, cron, restore drill), offline in the pinned Playwright image
+        run: scripts/worker-integration-in-container.sh

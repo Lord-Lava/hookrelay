@@ -767,6 +767,9 @@
     ],
     "/privacy/index.html": "utility",
     "/terms/index.html": "utility",
-    "/404.html": "utility"
+    "/404.html": "utility",
+    "/waitlist/check-email/index.html": "utility",
+    "/confirm/index.html": "utility",
+    "/manage/index.html": "utility"
   }
 }

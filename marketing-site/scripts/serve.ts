@@ -1,6 +1,8 @@
 // A local static server for the preview, the renders and the end-to-end tests: serves dist/ on
-// 127.0.0.1 with the headers of dist/_headers applied (path patterns where * matches any characters,
-// every matching rule applied in file order), as the static host will. Directory paths serve their index.html; a missing file is 404.
+// 127.0.0.1 with the headers of dist/_headers applied as the static host applies them (path patterns
+// where * matches any characters; every matching rule in file order; a "! Name" line removes the
+// header that earlier rules set; a header that two rules set is joined with a comma, as Workers static
+// assets do). Directory paths serve their index.html; a missing file is 404.
 //
 // Text responses are gzip-compressed when the client accepts it, as the static host compresses
 // them, so budgets are measured on the bytes a reader receives.
@@ -21,18 +23,24 @@ const TYPES: Record<string, string> = {
 export interface HeaderRule {
   pattern: string;
   headers: [string, string][];
+  /** Header names this rule detaches ("! Name"), applied before its own headers. */
+  unset: string[];
 }
 
-/** Parses Cloudflare's _headers format: a path line, then indented "Name: value" lines. */
+/** Parses Cloudflare's _headers format: a path line, then indented "Name: value" or "! Name" lines. */
 export function parseHeaders(text: string): HeaderRule[] {
   const rules: HeaderRule[] = [];
   for (const raw of text.split('\n')) {
     if (raw.trim() === '' || raw.trimStart().startsWith('#')) continue;
     if (!/^\s/.test(raw)) {
-      rules.push({ pattern: raw.trim(), headers: [] });
+      rules.push({ pattern: raw.trim(), headers: [], unset: [] });
       continue;
     }
     const rule = rules.at(-1);
+    if (rule !== undefined && raw.trim().startsWith('! ')) {
+      rule.unset.push(raw.trim().slice(2).trim());
+      continue;
+    }
     const separator = raw.indexOf(':');
     if (rule === undefined || separator < 0) throw new Error(`_headers: unexpected line "${raw.trim()}"`);
     rule.headers.push([raw.slice(0, separator).trim(), raw.slice(separator + 1).trim()]);
@@ -47,8 +55,19 @@ function matches(pattern: string, pathname: string): boolean {
 
 export function headersFor(rules: HeaderRule[], pathname: string): Map<string, string> {
   const headers = new Map<string, string>();
+  const set = new Set<string>();
+  const key = (name: string) => [...headers.keys()].find((existing) => existing.toLowerCase() === name.toLowerCase());
   for (const rule of rules.filter((candidate) => matches(candidate.pattern, pathname))) {
-    for (const [name, value] of rule.headers) headers.set(name, value);
+    for (const name of rule.unset) {
+      const existing = key(name);
+      if (existing !== undefined) headers.delete(existing);
+    }
+    for (const [name, value] of rule.headers) {
+      const existing = key(name);
+      if (set.has(name.toLowerCase()) && existing !== undefined) headers.set(existing, `${headers.get(existing)}, ${value}`);
+      else headers.set(existing ?? name, value);
+      set.add(name.toLowerCase());
+    }
   }
   return headers;
 }

@@ -7,7 +7,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
-const PAGES = ['/', '/how-it-works/', '/playground/', '/security/', '/early-access/', '/design-partners/', '/faq/', '/privacy/', '/terms/', '/404.html'];
+const PAGES = ['/', '/how-it-works/', '/playground/', '/security/', '/early-access/', '/design-partners/', '/faq/', '/privacy/', '/terms/', '/404.html',
+  '/waitlist/check-email/', '/confirm/', '/manage/'];
 const WIDTHS = [320, 375, 390, 640, 768, 1024, 1280, 1440];
 const THEMES = ['dark', 'light'] as const;
 const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
@@ -120,7 +121,9 @@ test.describe('every page', () => {
     test(`givenPage_${path}_whenLoaded_thenNoCspViolationForeignRequestOrError`, async ({ page }) => {
       const watched = await watch(page);
       const response = await page.goto(path, { waitUntil: 'networkidle' });
-      expect(response?.headers()['content-security-policy']).toContain("script-src 'self';");
+      // Only the waitlist form's page may load the challenge script (plan 11.5; ADR-042 exception A).
+      const scripts = path === '/early-access/' ? "script-src 'self' https://challenges.cloudflare.com;" : "script-src 'self';";
+      expect(response?.headers()['content-security-policy']).toContain(scripts);
       expect(response?.headers()['x-robots-tag']).toBe('noindex, nofollow');
       expect(response?.headers()['set-cookie']).toBeUndefined();
       expect(response?.headers()['cache-control']).toBe('no-cache');
@@ -544,38 +547,39 @@ test.describe('copy and figures', () => {
     expect(rule).toBe(true);
   });
 
-  test('givenDisabledWaitlist_whenFieldsAreForcedOpenAndSubmitted_thenNoPersonalDataLeavesOrIsStored', async ({ page, context }) => {
-    // Even with the fieldset re-enabled (as a reader could in developer tools) and the form submitted
-    // programmatically, nothing is sent: the form's method is "dialog", which never makes a request.
-    const sentinel = 'reader.sentinel@example.org';
+  test('givenWaitlistSubmission_whenSent_thenOnlyTheSameOriginApiGetsTheAddressAndNothingIsStored', async ({ page, context }) => {
+    // MW.4: the address goes to the site's own API and nowhere else, and the browser keeps nothing of
+    // it (no storage, no cookie). The challenge script is the local stub (e2e/waitlist.spec.ts).
+    const sentinel = 'reader.sentinel@mail.example';
     const requests: string[] = [];
+    await page.route('https://challenges.cloudflare.com/**', (route) => route.fulfill({ contentType: 'text/javascript',
+      body: 'window.turnstile = { render(el, options) { setTimeout(() => options.callback("stub-pass-site"), 5); return "w1"; }, reset() {} };' }));
+    await page.route('**/api/v1/waitlist', (route) => route.fulfill({ status: 202, contentType: 'application/json', body: '{"status":"check-your-inbox","mailDelayed":false}' }));
     page.on('request', (request) => requests.push(`${request.method()} ${request.url()} ${request.postData() ?? ''}`));
     await page.goto('/early-access/');
-    const before = page.url();
-    requests.length = 0;
     await expect(page.locator('#waitlist form')).toHaveAttribute('method', 'dialog');
-    await page.evaluate((value) => {
-      const form = document.querySelector<HTMLFormElement>('#waitlist form')!;
-      form.querySelector('fieldset')!.disabled = false;
-      form.querySelector<HTMLInputElement>('#email')!.value = value;
-      form.requestSubmit();
-    }, sentinel);
-    await page.waitForTimeout(300);
-    expect(requests.filter((entry) => entry.includes(sentinel) || entry.includes('reader.sentinel'))).toEqual([]);
-    expect(requests.filter((entry) => !entry.startsWith('GET ')), 'no request with a body').toEqual([]);
-    expect(page.url()).toBe(before);
+    await page.locator('#email').fill(sentinel);
+    await page.locator('waitlist-form[data-ready]').waitFor();
+    await page.locator('#waitlist button[type="submit"]').click();
+    await page.waitForURL('**/waitlist/check-email/');
+    const carrying = requests.filter((entry) => entry.includes(sentinel) || entry.includes('reader.sentinel'));
+    expect(carrying).toEqual([expect.stringMatching(/^POST http:\/\/127\.0\.0\.1:4323\/api\/v1\/waitlist /)]);
+    expect(page.url().includes('sentinel')).toBe(false);
     const stored = await page.evaluate(() => JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage }, cookie: document.cookie }));
     expect(stored.includes('reader.sentinel')).toBe(false);
     expect((await context.cookies()).length).toBe(0);
   });
 
-  test('givenEarlyAccessPage_whenFormInspected_thenDisabledWithoutActionAndNoAccessStatementShown', async ({ page }) => {
+  test('givenNoJavaScript_whenWaitlistFormInspected_thenInertWithoutActionAndNoAccessStatementShown', async ({ browser, baseURL }) => {
+    const page = await (await browser.newContext({ javaScriptEnabled: false, baseURL })).newPage();
     const watched = await watch(page);
     await page.goto('/early-access/');
     await expect(page.locator('form fieldset')).toHaveAttribute('disabled', '');
     await expect(page.locator('#email')).toBeDisabled();
     expect(await page.locator('form').getAttribute('action')).toBeNull();
     await expect(page.locator('#waitlist').getByText('Joining the waitlist does not grant access.')).toBeVisible();
+    // A context without JavaScript still parses noscript as raw text, so its content is read, not seen.
+    expect(await page.locator('#waitlist noscript').textContent()).toContain('This form needs JavaScript.');
     await page.locator('form button').click({ force: true });
     expect(watched.foreign).toEqual([]);
   });
@@ -608,7 +612,7 @@ test.describe('copy and figures', () => {
     await page.goto('/early-access/');
     const fields = await page.locator('#waitlist form').locator('input, select, textarea').evaluateAll((elements) =>
       elements.map((element) => `${element.getAttribute('name')}:${element.getAttribute('type') ?? element.tagName.toLowerCase()}:${element.getAttribute('autocomplete') ?? ''}`));
-    // Only the work email and the separate design-partner box (plan 6.4): no card, billing or payment field.
-    expect(fields).toEqual(['email:email:email', 'design-partner:checkbox:']);
+    // Work email, the separate design-partner box (plan 6.4) and a hidden honeypot; no payment fields.
+    expect(fields).toEqual(['email:email:email', 'design-partner:checkbox:', 'company:text:off']);
   });
 });

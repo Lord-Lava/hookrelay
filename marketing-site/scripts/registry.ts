@@ -8,11 +8,12 @@ import * as home from '../src/content/home.ts';
 import * as lab from '../src/content/lab.ts';
 import * as pages from '../src/content/pages.ts';
 import * as simulator from '../src/content/simulator.ts';
+import * as waitlist from '../src/content/waitlist.ts';
 import { loadStatements } from '../src/content/programme.ts';
 import { applyBrandTokens } from '../src/config/site.ts';
 
 export function registryCopy(): Copy[] {
-  return collectCopy([chrome, home, pages, simulator, lab]);
+  return collectCopy([chrome, home, pages, simulator, lab, waitlist]);
 }
 
 export function registryStrings(): string[] {
@@ -20,6 +21,8 @@ export function registryStrings(): string[] {
     ...registryCopy().map((entry) => entry.text),
     ...claims.filter((claim) => claim.status === 'published').map((claim) => applyBrandTokens(claim.text)),
     ...loadStatements().map((statement) => statement.sentence),
+    // The consent sentence of the current notice (legal/notices.json; PRIV-1): versioned and hashed.
+    waitlist.consent.sentence,
     brand.productName, brand.wordmark, ...navigation.map((item) => item.label),
   ].map((text) => text.replace(/\s+/g, ' ').trim());
 }

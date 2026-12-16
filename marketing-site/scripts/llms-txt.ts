@@ -50,6 +50,9 @@ export const UNLISTED_ROUTES: Readonly<Record<string, string>> = {
   // Re-decided at the launch: list them, or record here why not.
   [routes.privacy]: 'the privacy notice waits until the MW.8 legal text is published',
   [routes.terms]: 'the terms of use wait until the MW.8 legal text is published',
+  [routes.checkEmail]: 'a utility page reached after submitting the waitlist form',
+  [routes.confirm]: 'a utility page reached from a waitlist confirmation email',
+  [routes.manage]: 'a utility page reached from a waitlist management email',
 };
 
 /**

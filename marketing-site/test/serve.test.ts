@@ -28,12 +28,40 @@ test('givenPageOrThemeBootstrap_whenServed_thenRevalidatedOnEveryUse', () => {
 });
 
 test('givenHeadersFile_whenRulesMatchOnePath_thenNoHeaderIsSetTwice', () => {
-  // Cloudflare Pages joins the values of a header set by two matching rules with a comma.
-  for (const pathname of ['/', '/how-it-works/', '/404.html', '/theme-init.js', '/_astro/x.js', '/fonts/a.woff2', '/robots.txt']) {
-    const names = rules.filter((rule) => new RegExp(`^${rule.pattern.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`).test(pathname))
-      .flatMap((rule) => rule.headers.map(([name]) => name.toLowerCase()));
-    assert.equal(new Set(names).size, names.length, pathname);
+  // Cloudflare joins the values of a header set by two matching rules with a comma, unless the later
+  // rule detaches it first ("! Name").
+  for (const pathname of ['/', '/how-it-works/', '/early-access/', '/confirm/', '/404.html', '/theme-init.js', '/_astro/x.js', '/fonts/a.woff2', '/robots.txt']) {
+    const live = new Set<string>();
+    for (const rule of rules.filter((candidate) => new RegExp(`^${candidate.pattern.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`).test(pathname))) {
+      for (const name of rule.unset) live.delete(name.toLowerCase());
+      for (const [name] of rule.headers) {
+        assert.ok(!live.has(name.toLowerCase()), `${pathname}: ${name} set twice`);
+        live.add(name.toLowerCase());
+      }
+    }
   }
+});
+
+test('givenFormRoute_whenServed_thenOnlyItAllowsTurnstileAndEveryRouteHasOnePolicy', () => {
+  const form = headersFor(rules, '/early-access/').get('Content-Security-Policy') ?? '';
+  assert.match(form, /script-src 'self' https:\/\/challenges\.cloudflare\.com;/);
+  assert.match(form, /frame-src https:\/\/challenges\.cloudflare\.com;/);
+  assert.doesNotMatch(form, /unsafe-inline|unsafe-eval|unsafe-hashes|,/);
+  // Every other directive equals the site-wide policy's.
+  const site = headersFor(rules, '/').get('Content-Security-Policy') ?? '';
+  const strip = (policy: string) => policy.split(/;\s*/).filter((directive) => !/^(?:script-src|frame-src) /.test(directive));
+  assert.deepEqual(strip(form), strip(site));
+  for (const pathname of ['/', '/confirm/', '/manage/', '/waitlist/check-email/', '/how-it-works/', '/early-access/index.html', '/early-access/x/']) {
+    const policy = headersFor(rules, pathname).get('Content-Security-Policy') ?? '';
+    assert.doesNotMatch(policy, /challenges\.cloudflare\.com/, pathname);
+    assert.match(policy, /frame-src 'none'/, pathname);
+  }
+});
+
+test('givenDetachLine_whenParsed_thenHeaderRemovedBeforeTheRuleSetsItAgain', () => {
+  const parsed = parseHeaders('/*\n  X-A: 1\n  X-B: 2\n/p/\n  ! X-A\n  X-A: 3\n  X-B: 4\n');
+  assert.deepEqual([...headersFor(parsed, '/p/').entries()], [['X-B', '2, 4'], ['X-A', '3']]);
+  assert.deepEqual([...headersFor(parsed, '/q/').entries()], [['X-A', '1'], ['X-B', '2']]);
 });
 
 test('givenCommittedPolicy_whenServedOnLoopback_thenOnlyUpgradeInsecureRequestsIsDropped', () => {

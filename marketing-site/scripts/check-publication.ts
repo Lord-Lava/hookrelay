@@ -123,8 +123,11 @@ export const PUBLICATION_FIXTURES: Record<Category, { reported: { text: string; 
     allowed: [{ text: 'receiver@example.com' }],
   },
   'provider-region': {
-    reported: [{ text: 'Hosted on Azure' }, { text: 'in Central India', file: '/_headers' }, { text: 'ap-south-1', file: '/a.js' }],
-    allowed: [{ text: 'Processed on Azure in Central India.', file: '/privacy/index.html' }],
+    reported: [{ text: 'Hosted on Azure' }, { text: 'in Central India', file: '/_headers' }, { text: 'ap-south-1', file: '/a.js' },
+      { text: 'Served by Cloudflare' }, { text: 'https://evil.cloudflare.com/x.js', file: '/a.js' }, { text: 'challenges.cloudflare.com.evil.example', file: '/a.js' }],
+    allowed: [{ text: 'Processed on Azure in Central India.', file: '/privacy/index.html' },
+      { text: "script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com", file: '/_headers' },
+      { text: 'allows challenges.cloudflare.com, then', file: '/early-access/index.html' }],
   },
 };
 
@@ -154,7 +157,15 @@ function allowed(rule: Rule, match: string, file: string, context: Context): boo
  * The text a scan reads: in markup, SVG geometry (d, points, viewBox, transform) is blanked, since
  * path data such as "M-3" or "L-1" is drawing commands, not identifiers.
  */
-export function scannedText(file: string, text: string): string {
+/**
+ * The one third-party host the site may name (ADR-042 exception A): Turnstile's, in the form
+ * route's CSP, the widget loader and the message shown when it cannot load. It is not the product's
+ * hosting provider; any other mention of the provider's name still fails.
+ */
+export const EXTERNAL_HOSTS: readonly string[] = ['challenges.cloudflare.com'];
+
+export function scannedText(file: string, raw: string): string {
+  const text = EXTERNAL_HOSTS.reduce((current, host) => current.replace(new RegExp(`(?<![\\w.-])${host.replace(/\./g, '\\.')}(?![\\w-]|\\.[\\w-])`, 'g'), 'external-host'), raw);
   if (!/\.(?:html|svg)$/.test(file)) return text;
   // Only on SVG drawing elements, so the attribute names cannot hide text elsewhere.
   return text.replace(/<(svg|path|polygon|polyline|g|rect|circle|line|use)\b[^>]*>/gi,

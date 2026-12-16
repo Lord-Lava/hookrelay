@@ -20,7 +20,8 @@ import { serve } from './serve.ts';
 
 const SITE = path.resolve(import.meta.dirname, '..');
 const OUT = path.join(SITE, 'build', 'lighthouse');
-export const ROUTES = ['/', '/how-it-works/', '/playground/', '/security/', '/early-access/', '/design-partners/', '/faq/', '/privacy/', '/terms/', '/404.html'];
+export const ROUTES = ['/', '/how-it-works/', '/playground/', '/security/', '/early-access/', '/design-partners/', '/faq/', '/privacy/', '/terms/', '/404.html',
+  '/waitlist/check-email/', '/confirm/', '/manage/'];
 export const DESKTOP_ROUTES = ['/', '/how-it-works/', '/playground/'];
 
 async function freePort(): Promise<number> {

@@ -13,6 +13,13 @@
   X-Frame-Options: DENY
   X-Robots-Tag: noindex, nofollow
 
+# The route that shows the waitlist form, and no other: Turnstile's script and frame may load from
+# their one origin there, after the visitor focuses the form. The "!" line removes the policy of /*
+# first, so the route carries exactly one policy; every other directive is the same as above.
+/early-access/
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self' https://challenges.cloudflare.com; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; frame-src https://challenges.cloudflare.com; worker-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; upgrade-insecure-requests
+
 # Caching. Build assets carry a content hash in their name and never change.
 # Pages and the theme bootstrap (an unhashed name) are revalidated on every use. The rules below
 # set no header that /* sets, so no matching path gets a header twice.
