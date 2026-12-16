@@ -12,7 +12,6 @@ import { REQUEST_ID_HEADER } from '#server/security/forwarded.ts';
 import { THEME_COOKIE } from '#server/session/cookies.ts';
 import { brand } from '#lib/brand.ts';
 
-
 export const metadata: Metadata = {
   title: { default: brand.productName, template: `%s · ${brand.productName}` },
   description: `${brand.productName} dashboard`,
