@@ -105,40 +105,62 @@ action leads to `/early-access/#waitlist`; its form is visibly disabled and send
   `scripts/visual-in-container.sh` (`npm run visual`, and a step of the CI e2e job) compares frozen
   renders with the committed baselines in Chromium of the pinned Playwright image, always for
   linux/amd64 (the CI runner's platform; Docker emulates it on Apple silicon).
-  - **Under reduced motion** (the hero's transcript opens, nothing tweens): every page in both
-    themes at 1440 and 390 px; the homepage's first screen at 1280 and 1024 px and the whole
-    homepage at 768 px; Figure 1 at rest, at each step and with its technical details, on desktop
-    and phone; four simulator presets at their final step; the signature lab accepted and after a
-    tampered body; the homepage and `/playground/` without JavaScript.
-  - **With motion allowed** (what most visitors see: the transcript closed): the whole homepage at
-    1440 and 390 px and Figure 1's final frame, in both themes (`home-motion-*`,
-    `hero-final-motion-*`). The hero's autoplay is kept from starting through its own eligibility
-    check (the test reports two logical processors), and each capture first asserts that the
-    figure is at rest, its autoplay unused and its transcript closed.
+  - **Capture set** (decision 320: the whole page only where it earns its size; 82 PNG baselines,
+    about 7.9 MB). Under reduced motion (the hero's transcript opens, nothing tweens):
+    - the whole homepage at 1440 px in both themes, the only whole-page capture: every section's
+      desktop composition, Figure 1's final frame, the signing listing and the footer;
+    - the first screen of every page at 390 px and of every other page at 1440 px, in both themes;
+      the homepage's first screen at 1280, 1024 and 768 px in the dark theme (layout does not
+      depend on the theme);
+    - the header with the current page marked (1440 px) and the open menu and the footer at 390 px,
+      in both themes; on the homepage at 390 px, the signing listing's code tabs and Figure 4;
+    - Figure 1 at each step (its stage and controls) and with its technical details, and its narrow
+      composition at 390 px; the first chapter of `/how-it-works/` beside its "On this page" index;
+    - on `/playground/`: the scenario list (its heading and first three items); the simulator, one
+      scenario per family of the twelve at its final step: mixed outcomes (both themes; also at
+      390 px), retry exhaustion, an idempotency conflict and a replay that fails again; Figure 3
+      (the retry timeline) in both themes and at 390 px; the signature-lab section accepted (the
+      whole section with the known-answer vectors and the OpenSSL listing in the dark theme, the
+      lab's check panel in the light theme and at 390 px) and rejected after a tampered body;
+    - the disabled waitlist form at 390 px.
+  - **With motion allowed** (what most visitors see): Figure 1 at rest with its transcript closed,
+    at 1440 and 390 px in both themes (`hero-motion-*`); the rest of the homepage is the same as
+    under reduced motion, shifted by the transcript's height. The hero's autoplay is kept from
+    starting through its own eligibility check (the test reports two logical processors), and each
+    capture first asserts that the figure is at rest, its autoplay unused and its transcript closed.
+  - **Without JavaScript** (dark, 1440 px): the parts that render differently, the header (no
+    theme control), Figure 1's static figure, the signing samples stacked instead of tabs (down to
+    the second) and the lab's static method.
   - **Determinism:** a fixed clock, device pixel ratio 1, the self-hosted fonts loaded, no running
     animation before a capture, seeded runs and discrete steps; never an in-flight frame. The
     sticky header is made static (through the CSSOM) for element captures so it is not painted
-    over them.
+    over them. Two consecutive comparison runs of the committed set passed with no differing pixel.
   - **Difference policy:** a pixel counts as changed when its colour moves by more than 0.02 in
     YIQ space, and an image fails at one such pixel (`maxDiffPixels: 0`); pixelmatch leaves out
-    anti-aliased pixels. Repeated runs were pixel-identical (also natively on arm64), so there is
-    no allowance to absorb noise. If a CI runner's rasteriser ever differs, give the affected
-    capture its own allowance, with the measured value and the reason written beside it; never
-    raise the global one.
-  - **Self-tests:** a 1 px change of one spacing token failed 69 of the 71 captures; a shift of 12
-    in one channel of the dark accent failed 10 of 12, which Playwright's default threshold (0.2)
-    let pass. A localised shape change, square controls (`--hr-radius-control` from 4 px to 0 px),
-    failed all 71 captures; the smallest differences were 4 pixels (the header's controls on
-    the text pages), so the 25-pixel allowance tried first would have let 31 captures pass.
-  - **Known blind spot:** a change confined to anti-aliased edges can pass. With the control radius
-    at 3 px instead of 4 px, only 17 of 71 captures failed (the playground, the signature lab, the
-    light simulator presets and Figure 1's steps); the text pages and the homepage passed. Review
-    such changes by eye.
+    anti-aliased pixels. Repeated runs were pixel-identical (the first set also natively on arm64),
+    so there is no allowance to absorb noise. If a CI runner's rasteriser ever differs, give the
+    affected capture its own allowance, with the measured value and the reason written beside it;
+    never raise the global one.
+  - **Blind spots:** review these by eye.
+    - Below the first screen, the pages other than the homepage are pixel-checked only in the
+      sections listed above: the later chapters of `/how-it-works/`, the sections of `/security/`,
+      the FAQ answers, the privacy and terms text and the playground's later scenario items rely
+      on the same components in other captures and the e2e reflow, axe and copy gates. So do the
+      homepage's sections at 390 and 768 px other than those listed.
+    - A change confined to anti-aliased edges, or a colour shift under the threshold (about 5 per
+      channel on a grey), passes the screenshots.
+    - Interaction states (hover, focus, pressed), open FAQ items, the other code tabs, the other
+      scenarios and intermediate simulator steps, the lab's other edits, the light theme of the
+      detail layer, of the other scenario families and of the rejected lab, and the no-JavaScript
+      parts in the light theme or at 390 px have no baseline; the e2e suite checks their
+      behaviour, not their pixels.
+    - Words are the copy gates' job.
   - **Changing a baseline:** never to make a failure pass. When a change is intended, run
-    `scripts/visual-in-container.sh --update-snapshots=changed`, inspect every rewritten image
-    (a failed run leaves expected, actual and diff images in `build/visual/test-results/`) and
-    commit the new baselines in the same pull request, listed in its description for review. CI
-    never writes baselines (`updateSnapshots: 'none'`; a missing baseline fails).
+    `scripts/visual-in-container.sh --update-snapshots=changed`, inspect every rewritten image (a
+    failed run leaves expected, actual and diff images in `build/visual/test-results/`) and commit
+    the new baselines in the same pull request, listed in its description for review. CI never
+    writes baselines (`updateSnapshots: 'none'`; a missing baseline fails). Keep the set small:
+    prefer an element or first-screen capture to a new whole page.
   - On macOS, pass a Linux x86-64 tree in `MARKETING_VISUAL_NODE_MODULES` (installed as the
     Commands section describes, with `--cpu=x64`).
   - Not covered yet: scroll storytelling (not built), Turnstile and the live form (MW.4), real
