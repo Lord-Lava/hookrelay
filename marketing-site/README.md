@@ -8,10 +8,10 @@ font-src 'self'` without hashes or `unsafe-*`. Every page is `noindex`. Nothing 
 ## Routes
 
 `/`, `/how-it-works/`, `/playground/`, `/security/`, `/early-access/` (the waitlist page; every call to
-action leads to `/early-access/#waitlist`; its form is visibly disabled and sends nothing until MW.4),
-`/design-partners/`, `/faq/`, `/privacy/` and `/terms/` (status pages, not legal documents), `/404`,
-`/robots.txt`, `/third-party-notices.txt`, and `/llms.txt` only once indexing is on (below). Routes
-live in `src/config/site.ts`.
+action leads to `/early-access/#waitlist`; its form posts to the waitlist Worker, below),
+`/design-partners/`, `/faq/`, `/privacy/` and `/terms/` (status pages, not legal documents), the
+waitlist utility pages `/waitlist/check-email/`, `/confirm/` and `/manage/`, `/404`, `/robots.txt`,
+`/third-party-notices.txt`, and `/llms.txt` only once indexing is on (below). Routes live in `src/config/site.ts`.
 
 ## Rules
 
@@ -280,3 +280,38 @@ export MARKETING_CONTAINER_NODE_MODULES="$PWD/build/linux-tree/node_modules"
 
 ESLint's Astro plugin runs only in that offline container (the docs-site condition D-DD32 applies).
 Records: `docs/dependency-review.md` (admission), `docs/contrast.md` (contrast of both themes).
+
+## Waitlist Worker (MW.4)
+
+The waitlist API (`/api/v1/waitlist/*`, contract `worker/openapi.yaml`) is a Cloudflare Worker in
+`worker/` with D1 (`worker/migrations/`, reviewed snapshot `worker/schema.snapshot.sql`), following
+ADR-042 and plan Section 11. It runs locally only: `wrangler dev --local` on workerd and local D1, no
+account, login or API call. MW.5 adds the preview and production configuration and the deploy.
+
+- **No runtime npm dependency.** The Worker uses Web APIs only (WebCrypto, Streams); the bundle check
+  rejects any npm module and a gzip size above 50 KB. Wrangler, workerd and Miniflare come from the
+  separate tree in `deploy/` (its own lock, `npm ci --ignore-scripts`; every entry must equal the entry
+  `docs-site/deploy/` admitted, `scripts/check-lock.ts`; records in `docs/dependency-review.md`).
+- **Data.** Addresses are stored only as AES-256-GCM ciphertext bound to their row (AAD) and as keyed
+  HMAC hashes; key rings are JSON objects of versioned keys (`dev-`, `prev-`, `prod-` prefixes) with a
+  current `*_KEY_ID`. Retention periods are vars (`wrangler.local.json`); the daily cron deletes what
+  has ended. Mail goes through an outbox to a `MailTransport`; MW.4 ships only the capture transport,
+  which refuses the production origin.
+- **Copy.** Consent and notice texts are versioned in `legal/` and generated into
+  `worker/src/legal.generated.ts` (`node scripts/gen-waitlist-legal.ts`, checked by `npm run gates`).
+  The current texts are placeholders that MW.8 replaces.
+- **Challenge.** Turnstile sits behind a `ChallengeVerifier`; locally a stub verifier accepts
+  `stub-pass-*` tokens and is refused in production. The challenge script loads only after the reader
+  focuses the form, and only `/early-access/` has it in its CSP (`public/_headers`).
+- **Brand.** The sender and production origin come from `src/config/site.ts`; when MW.1 lands on main
+  they come from `brand/brand.json` through the same seam, with no Worker change.
+
+```sh
+node --test "worker/test/**/*.test.ts"               # the Worker suite on node:sqlite (inside npm test)
+(cd deploy && npm ci --ignore-scripts)                # the Wrangler tree (Linux glibc tree on macOS: MARKETING_DEPLOY_NODE_MODULES)
+scripts/worker-integration-in-container.sh           # workerd: migrations, bundle, routes, round trip, tools, cron, restore (Docker)
+node tools/waitlist-status.ts --keys FILE             # maintainer tools: status, send, erase, revoke, export, restore,
+node tools/waitlist-preview-roundtrip.ts --keys FILE --origin URL   # and the capture round trip
+```
+
+The tools refuse a keys file inside the work tree and never print a key, token or address.

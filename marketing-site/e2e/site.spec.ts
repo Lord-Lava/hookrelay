@@ -612,7 +612,7 @@ test.describe('copy and figures', () => {
     await page.goto('/early-access/');
     const fields = await page.locator('#waitlist form').locator('input, select, textarea').evaluateAll((elements) =>
       elements.map((element) => `${element.getAttribute('name')}:${element.getAttribute('type') ?? element.tagName.toLowerCase()}:${element.getAttribute('autocomplete') ?? ''}`));
-    // Only the work email and the separate design-partner box (plan 6.4): no card, billing or payment field.
-    expect(fields).toEqual(['email:email:email', 'design-partner:checkbox:']);
+    // Work email, the separate design-partner box (plan 6.4) and a hidden honeypot; no payment fields.
+    expect(fields).toEqual(['email:email:email', 'design-partner:checkbox:', 'company:text:off']);
   });
 });
