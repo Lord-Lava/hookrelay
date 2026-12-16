@@ -4,6 +4,8 @@
  * needs nothing from them; every dynamic value is escaped. The proxy adds the security headers.
  */
 
+import { brand } from '#lib/brand.ts';
+
 const ESCAPES: Readonly<Record<string, string>> = {
   '&': '&amp;',
   '<': '&lt;',
@@ -46,7 +48,7 @@ export function renderHtmlPage(page: HtmlPage): string {
   return (
     '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
-    `<title>${escapeHtml(page.title)} · HookRelay</title></head>` +
+    `<title>${escapeHtml(page.title)} · ${brand.productName}</title></head>` +
     `<body><main>${body}</main></body></html>`
   );
 }

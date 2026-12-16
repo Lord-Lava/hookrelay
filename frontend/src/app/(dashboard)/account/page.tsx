@@ -6,6 +6,7 @@ import { NoValue } from '#components/NoValue/NoValue.tsx';
 import { PageHeader } from '#components/PageHeader/PageHeader.tsx';
 import { getBff } from '#server/bff.ts';
 import { getCurrentUser } from '#server/dal/session.ts';
+import { brand } from '#lib/brand.ts';
 
 import { deleteAccountAction } from './actions.ts';
 import styles from './account.module.css';
@@ -47,7 +48,7 @@ export default async function AccountPage() {
             <ExternalLink className={styles['icon']} />
           </a>
           <span id="account-console-hint" className={styles['secondary']}>
-            Opens your HookRelay sign-in account.
+            Opens your {brand.productName} sign-in account.
           </span>
         </p>
       </section>

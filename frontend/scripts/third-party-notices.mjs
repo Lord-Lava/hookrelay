@@ -106,12 +106,12 @@ function text(root, relative) {
   return readFileSync(path.join(root, relative), 'utf8').replace(/\r\n/g, '\n').trimEnd();
 }
 
-/** THIRD-PARTY-NOTICES.txt for a manifest without problems. */
-function render(root, manifest) {
+/** THIRD-PARTY-NOTICES.txt for a manifest without problems; productName from the brand module. */
+function render(root, manifest, productName) {
   const lines = [
-    'HookRelay dashboard: third-party notices',
+    `${productName} dashboard: third-party notices`,
     '',
-    'The HookRelay dashboard uses the open-source software and the font below. Each entry gives the',
+    `The ${productName} dashboard uses the open-source software and the font below. Each entry gives the`,
     'licence and the full licence text that the component is distributed with. Generated from',
     'package-lock.json and the installed packages when the image was built',
     '(frontend/scripts/third-party-notices.mjs).',
@@ -138,7 +138,7 @@ function render(root, manifest) {
   return `${lines.join('\n')}\n`;
 }
 
-function main() {
+async function main() {
   const { values } = parseArgs({
     options: { out: { type: 'string' }, manifest: { type: 'boolean', default: false }, root: { type: 'string', default: '.' } },
   });
@@ -154,9 +154,12 @@ function main() {
     process.exit(1);
   }
   if (values.out !== undefined) {
-    writeFileSync(values.out, render(root, manifest));
+    // The generated brand module (src/lib/brand.ts, from brand/brand.json), loaded only to write the
+    // notices: --manifest alone stays plain JavaScript for older Node.js versions (scripts/check-frontend.py).
+    const { brand } = await import('../src/lib/brand.ts');
+    writeFileSync(values.out, render(root, manifest, brand.productName));
     process.stderr.write(`third-party-notices: ${manifest.included.length} packages and ${manifest.fonts.length} font in ${values.out}\n`);
   }
 }
 
-main();
+await main();

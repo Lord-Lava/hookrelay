@@ -1,0 +1,429 @@
+{
+  "$comment": "Wire contracts and data bindings that keep their exact spelling after a rebrand (README.md). status frozen: never renamed without a compatibility plan; migrating: changes in a separate, approved product pull request (renamePlan), and until then the brand check accepts the current spelling by exact token; internal: never leaves the system. Every spelling of every entry is accepted by scripts/check-brand.py; internalPatterns name whole internal namespaces. Each definedIn file must contain the value (scripts/test_check_brand.py).",
+  "identifiers": [
+    {
+      "id": "api-key-prefix",
+      "value": "hr_live_",
+      "status": "frozen",
+      "category": "public-api",
+      "definedIn": "backend/src/main/java/com/hookrelay/auth/ApiKeyFormat.java",
+      "reason": "Every issued key carries it and KEY_PATTERN requires it; the stored key_hash is the SHA-256 of the whole key, prefix included, so stored keys can never be rewritten. An opaque two-letter code, not the name.",
+      "renamePlan": "Accept both prefixes indefinitely while issuing the new one; keep the key_prefix lookup; never rewrite stored rows.",
+      "decision": "MW-Q03.5"
+    },
+    {
+      "id": "invitation-token-prefix",
+      "value": "hri_",
+      "status": "frozen",
+      "category": "public-api",
+      "definedIn": "backend/src/main/java/com/hookrelay/organization/application/InvitationTokens.java",
+      "reason": "In every accept link; token_hash is the SHA-256 of the whole token. Opaque, not the name.",
+      "renamePlan": "Accept both prefixes for one maximum token lifetime (30 days).",
+      "decision": "MW-Q03.6 (recommended freeze, awaiting the maintainer)",
+      "pending": true
+    },
+    {
+      "id": "signing-secret-prefix",
+      "value": "whsec_",
+      "status": "frozen",
+      "category": "public-api",
+      "definedIn": "backend/src/main/java/com/hookrelay/security/AesGcmSigningSecretService.java",
+      "reason": "The Standard Webhooks secret convention; carries no brand.",
+      "renamePlan": "None: not brand-bearing."
+    },
+    {
+      "id": "header-webhook-id",
+      "value": "webhook-id",
+      "status": "frozen",
+      "category": "public-api",
+      "definedIn": "backend/src/main/java/com/hookrelay/delivery/domain/WebhookHeaders.java",
+      "reason": "A Standard Webhooks header; no brand string enters the signed bytes, so a rebrand never re-signs.",
+      "renamePlan": "None: not brand-bearing."
+    },
+    {
+      "id": "header-webhook-timestamp",
+      "value": "webhook-timestamp",
+      "status": "frozen",
+      "category": "public-api",
+      "definedIn": "backend/src/main/java/com/hookrelay/delivery/domain/WebhookHeaders.java",
+      "reason": "A Standard Webhooks header; no brand string enters the signed bytes, so a rebrand never re-signs.",
+      "renamePlan": "None: not brand-bearing."
+    },
+    {
+      "id": "header-webhook-signature",
+      "value": "webhook-signature",
+      "status": "frozen",
+      "category": "public-api",
+      "definedIn": "backend/src/main/java/com/hookrelay/delivery/domain/WebhookHeaders.java",
+      "reason": "A Standard Webhooks header; no brand string enters the signed bytes, so a rebrand never re-signs.",
+      "renamePlan": "None: not brand-bearing."
+    },
+    {
+      "id": "problem-type-namespace",
+      "value": "urn:hookrelay:problem:",
+      "status": "migrating",
+      "category": "public-api",
+      "definedIn": "backend/src/main/java/com/hookrelay/common/ProblemTypes.java",
+      "reason": "Console problem types today; billing would publish it on POST /v1/events.",
+      "renamePlan": "Brand-neutral wire-identifier series: release N adds a stable code member that the dashboard reads first; release N+1 sends type about:blank (contract 0.2.0 to 0.3.0), before external onboarding and billing B.3.",
+      "decision": "MW-Q03.1"
+    },
+    {
+      "id": "api-key-challenge-realm",
+      "value": "realm=\"hookrelay\"",
+      "status": "migrating",
+      "category": "public-api",
+      "definedIn": "docs/openapi.yaml",
+      "reason": "The machine API's WWW-Authenticate challenge (ApiKey realm=...), a const in docs/openapi.yaml.",
+      "renamePlan": "Becomes ApiKey realm=\"api\" in the same contract bump as the problem types.",
+      "decision": "MW-Q03.2"
+    },
+    {
+      "id": "console-challenge-realm",
+      "value": "realm=\"hookrelay-console\"",
+      "status": "migrating",
+      "category": "public-api",
+      "definedIn": "docs/openapi.yaml",
+      "reason": "The console API's Bearer challenge; read by the dashboard only.",
+      "renamePlan": "Becomes Bearer realm=\"console\" with the machine API realm.",
+      "decision": "MW-Q03.2"
+    },
+    {
+      "id": "webhook-user-agent",
+      "value": "HookRelay-Webhooks/1",
+      "status": "migrating",
+      "category": "public-api",
+      "definedIn": "docs/openapi.yaml",
+      "reason": "The User-Agent of every delivery (docs/openapi.yaml, docs/receiving-webhooks.md): productName + \"-Webhooks/1\", built in SsrfSafeWebhookTransport from the generated backend/src/main/java/com/hookrelay/common/Brand.java. Receivers may log or allowlist it; one header value cannot be dual-accepted.",
+      "renamePlan": "Kept for the v0.4.0 tag; changes with productName in the rebrand release, with advance notice to customers.",
+      "decision": "MW-Q03.4",
+      "derivedFrom": "productName"
+    },
+    {
+      "id": "keycloak-realm-id",
+      "value": "hookrelay",
+      "status": "migrating",
+      "category": "auth-issuer",
+      "definedIn": "deploy/keycloak/realm/hookrelay-realm.json",
+      "reason": "In the issuer https://<auth host>/realms/<id> and the sign-in address bar; hard-coded in the dashboard's configuration check and the Caddy path filter.",
+      "renamePlan": "First remove the hard-coded realm path from the dashboard and Caddy (no contract change); rename to a neutral id in the same cut-over as the auth-host move (forced re-login, re-sent links, passkey re-enrolment).",
+      "decision": "MW-Q03.3",
+      "spellings": [
+        "/realms/hookrelay",
+        "\"realm\": \"hookrelay\""
+      ]
+    },
+    {
+      "id": "keycloak-client-dashboard",
+      "value": "hookrelay-dashboard",
+      "status": "migrating",
+      "category": "auth-issuer",
+      "definedIn": "deploy/keycloak/realm/hookrelay-realm.json",
+      "reason": "Keycloak client id: the dashboard's client id (azp, and client_id in the sign-in address bar).",
+      "renamePlan": "Renamed to a neutral id together with the realm at the auth-host move.",
+      "decision": "MW-Q03.3"
+    },
+    {
+      "id": "keycloak-client-api",
+      "value": "hookrelay-api",
+      "status": "migrating",
+      "category": "auth-issuer",
+      "definedIn": "deploy/keycloak/realm/hookrelay-realm.json",
+      "reason": "Keycloak client id: the access tokens' audience.",
+      "renamePlan": "Renamed to a neutral id together with the realm at the auth-host move.",
+      "decision": "MW-Q03.3"
+    },
+    {
+      "id": "keycloak-client-backend-admin",
+      "value": "hookrelay-backend-admin",
+      "status": "migrating",
+      "category": "auth-issuer",
+      "definedIn": "deploy/keycloak/realm/hookrelay-realm.json",
+      "reason": "Keycloak client id: the backend's Keycloak Admin API service account.",
+      "renamePlan": "Renamed to a neutral id together with the realm at the auth-host move.",
+      "decision": "MW-Q03.3"
+    },
+    {
+      "id": "keycloak-api-audience",
+      "value": "hookrelay-api-audience",
+      "status": "migrating",
+      "category": "auth-issuer",
+      "definedIn": "deploy/keycloak/realm/hookrelay-realm.json",
+      "reason": "A realm mapper, client profile or client policy name of the dashboard client; never shown to users.",
+      "renamePlan": "Renamed with the clients at the auth-host move.",
+      "decision": "MW-Q03.3"
+    },
+    {
+      "id": "keycloak-dashboard-profile",
+      "value": "hookrelay-dashboard-profile",
+      "status": "migrating",
+      "category": "auth-issuer",
+      "definedIn": "deploy/keycloak/realm/hookrelay-realm.json",
+      "reason": "A realm mapper, client profile or client policy name of the dashboard client; never shown to users.",
+      "renamePlan": "Renamed with the clients at the auth-host move.",
+      "decision": "MW-Q03.3"
+    },
+    {
+      "id": "keycloak-dashboard-policy",
+      "value": "hookrelay-dashboard-policy",
+      "status": "migrating",
+      "category": "auth-issuer",
+      "definedIn": "deploy/keycloak/realm/hookrelay-realm.json",
+      "reason": "A realm mapper, client profile or client policy name of the dashboard client; never shown to users.",
+      "renamePlan": "Renamed with the clients at the auth-host move.",
+      "decision": "MW-Q03.3"
+    },
+    {
+      "id": "keycloak-default-roles",
+      "value": "default-roles-hookrelay",
+      "status": "internal",
+      "category": "auth-issuer",
+      "definedIn": "deploy/keycloak/realm/hookrelay-realm.json",
+      "reason": "Keycloak's default composite role, named after the realm id; nobody outside sees it.",
+      "renamePlan": "Follows the realm id if Keycloak renames it; harmless either way."
+    },
+    {
+      "id": "keycloak-client-policy-marker",
+      "value": "hookrelay.client-policy",
+      "status": "internal",
+      "category": "auth-issuer",
+      "definedIn": "deploy/keycloak/realm/hookrelay-realm.json",
+      "reason": "The client attribute that applies the dashboard's client policy; never shown to users.",
+      "renamePlan": "Renamed with the clients at the auth-host move."
+    },
+    {
+      "id": "session-cookie-namespace",
+      "value": "__Host-hr_",
+      "status": "frozen",
+      "category": "auth-issuer",
+      "definedIn": "frontend/src/server/session/cookies.ts",
+      "reason": "The dashboard's cookie family (session, login, invite, ended, theme); opaque, host-bound, visible in developer tools only.",
+      "renamePlan": "Rename at an app-host move, which resets __Host- cookies anyway.",
+      "decision": "MW-Q03.6 (recommended freeze, awaiting the maintainer)",
+      "pending": true
+    },
+    {
+      "id": "aad-endpoint-signing-secret",
+      "value": "hookrelay.endpoint.signing-secret",
+      "status": "frozen",
+      "category": "persisted-binding",
+      "definedIn": "backend/src/main/java/com/hookrelay/security/AesGcmSigningSecretService.java",
+      "reason": "AES-GCM associated data of every stored endpoint signing secret: a rename fails every GCM tag check, so deliveries can no longer be signed.",
+      "renamePlan": "A dual-read re-encryption job; never a plain rename.",
+      "decision": "MW-Q03.7"
+    },
+    {
+      "id": "aad-email-content",
+      "value": "hookrelay.notification.email-content",
+      "status": "frozen",
+      "category": "persisted-binding",
+      "definedIn": "backend/src/main/java/com/hookrelay/security/EmailContentCipher.java",
+      "reason": "AES-GCM associated data of stored email content; also the domain separation from the signing-secret label.",
+      "renamePlan": "A dual-read re-encryption job; never a plain rename.",
+      "decision": "MW-Q03.7"
+    },
+    {
+      "id": "advisory-lock-email-budget",
+      "value": "hookrelay.notification.email.budget",
+      "status": "frozen",
+      "category": "persisted-binding",
+      "definedIn": "backend/src/main/java/com/hookrelay/notification/repository/EmailMessageRepository.java",
+      "reason": "Its SHA-256 prefix is the advisory-lock key every instance takes; mixed labels during a rolling deploy would let the email budget be spent twice.",
+      "renamePlan": "A stop-the-world deploy.",
+      "decision": "MW-Q03.7"
+    },
+    {
+      "id": "audit-purge-guc",
+      "value": "hookrelay.audit_purge",
+      "status": "frozen",
+      "category": "persisted-binding",
+      "definedIn": "backend/src/main/resources/db/migration/V28__organizations_memberships_audit.sql",
+      "reason": "The GUC that the audit triggers and the retention job agree on; a mismatch makes the audit purge fail closed.",
+      "renamePlan": "A forward migration shipped with the code.",
+      "decision": "MW-Q03.7"
+    },
+    {
+      "id": "trigger-require-organization-owner",
+      "value": "hookrelay_require_organization_owner",
+      "status": "frozen",
+      "category": "persisted-binding",
+      "definedIn": "backend/src/main/resources/db/migration/V28__organizations_memberships_audit.sql",
+      "reason": "A trigger function defined by an append-only migration.",
+      "renamePlan": "A forward migration shipped with the code.",
+      "decision": "MW-Q03.7"
+    },
+    {
+      "id": "trigger-forbid-audit-mutation",
+      "value": "hookrelay_forbid_audit_mutation",
+      "status": "frozen",
+      "category": "persisted-binding",
+      "definedIn": "backend/src/main/resources/db/migration/V28__organizations_memberships_audit.sql",
+      "reason": "A trigger function defined by an append-only migration.",
+      "renamePlan": "A forward migration shipped with the code.",
+      "decision": "MW-Q03.7"
+    },
+    {
+      "id": "pgbackrest-stanza",
+      "value": "--stanza=hookrelay",
+      "status": "frozen",
+      "category": "persisted-binding",
+      "definedIn": "deploy/postgres/hookrelay-entrypoint.sh",
+      "reason": "The WAL archive chain and point-in-time restore of every existing backup.",
+      "renamePlan": "Keep the old stanza readable for the whole retention window.",
+      "decision": "MW-Q03.7"
+    },
+    {
+      "id": "backup-container",
+      "value": "hookrelay-backups",
+      "status": "frozen",
+      "category": "persisted-binding",
+      "definedIn": "deploy/postgres/render-pgbackrest.sh",
+      "reason": "The default object-storage container of every existing backup.",
+      "renamePlan": "Keep the old container readable for the retention window.",
+      "decision": "MW-Q03.7"
+    },
+    {
+      "id": "logical-dump-name",
+      "value": "hookrelay-<UTC>.dump",
+      "status": "frozen",
+      "category": "persisted-binding",
+      "definedIn": "scripts/backup/pg-dump.sh",
+      "reason": "Restores and drills find existing dumps by this name.",
+      "renamePlan": "Accept both names for the retention window.",
+      "decision": "MW-Q03.7"
+    },
+    {
+      "id": "broker-hookrelay-events",
+      "value": "hookrelay.events",
+      "status": "frozen",
+      "category": "persisted-binding",
+      "definedIn": "backend/src/main/resources/application.yml",
+      "reason": "RabbitMQ topology: the exchange; persisted with in-flight and dead-lettered messages.",
+      "renamePlan": "Drain and migrate the broker explicitly.",
+      "decision": "MW-Q03.7"
+    },
+    {
+      "id": "broker-hookrelay-events-ingested-v1",
+      "value": "hookrelay.events.ingested.v1",
+      "status": "frozen",
+      "category": "persisted-binding",
+      "definedIn": "backend/src/main/resources/application.yml",
+      "reason": "RabbitMQ topology: the ingestion queue; persisted with in-flight and dead-lettered messages.",
+      "renamePlan": "Drain and migrate the broker explicitly.",
+      "decision": "MW-Q03.7"
+    },
+    {
+      "id": "broker-hookrelay-events-dlx",
+      "value": "hookrelay.events.dlx",
+      "status": "frozen",
+      "category": "persisted-binding",
+      "definedIn": "backend/src/main/resources/application.yml",
+      "reason": "RabbitMQ topology: the dead-letter exchange; persisted with in-flight and dead-lettered messages.",
+      "renamePlan": "Drain and migrate the broker explicitly.",
+      "decision": "MW-Q03.7"
+    },
+    {
+      "id": "broker-hookrelay-events-ingested-dlq",
+      "value": "hookrelay.events.ingested.dlq",
+      "status": "frozen",
+      "category": "persisted-binding",
+      "definedIn": "backend/src/main/resources/application.yml",
+      "reason": "RabbitMQ topology: the broker dead-letter queue; persisted with in-flight and dead-lettered messages.",
+      "renamePlan": "Drain and migrate the broker explicitly.",
+      "decision": "MW-Q03.7"
+    },
+    {
+      "id": "database-name",
+      "value": "jdbc:postgresql://localhost:5432/hookrelay",
+      "status": "frozen",
+      "category": "persisted-binding",
+      "definedIn": "backend/src/main/resources/application.yml",
+      "reason": "The database and role name, with its ownership, grants and backups.",
+      "renamePlan": "Migrate the data explicitly; never a rename in place.",
+      "decision": "MW-Q03.7"
+    },
+    {
+      "id": "compose-project-prod",
+      "value": "name: hookrelay-prod",
+      "status": "frozen",
+      "category": "persisted-binding",
+      "definedIn": "deploy/compose.prod.yml",
+      "reason": "Derives the implicitly named volumes (broker data, certificates, metrics): a rename orphans them.",
+      "renamePlan": "Drain and migrate the volumes explicitly.",
+      "decision": "MW-Q03.7"
+    },
+    {
+      "id": "compose-project-local",
+      "value": "name: hookrelay",
+      "status": "frozen",
+      "category": "persisted-binding",
+      "definedIn": "docker-compose.yml",
+      "reason": "Derives the local volume and network names.",
+      "renamePlan": "Recreate the local stack.",
+      "decision": "MW-Q03.7"
+    },
+    {
+      "id": "sops-store-file",
+      "value": "hookrelay.prod.enc.yaml",
+      "status": "frozen",
+      "category": "persisted-binding",
+      "definedIn": "deploy/bin/render-secrets.sh",
+      "reason": "Creation rules may match the encrypted store by path, so a rename could skip recipients on updatekeys.",
+      "renamePlan": "Keep the name.",
+      "decision": "MW-Q03.7"
+    },
+    {
+      "id": "dashboard-housekeeping",
+      "value": "hookrelay.dashboard.bff.housekeeping",
+      "status": "internal",
+      "category": "internal",
+      "definedIn": "frontend/src/server/bff.ts",
+      "reason": "A dashboard-internal key or header that never leaves the server.",
+      "renamePlan": "Rename at will; no external effect."
+    },
+    {
+      "id": "dashboard-bff",
+      "value": "hookrelay.dashboard.bff",
+      "status": "internal",
+      "category": "internal",
+      "definedIn": "frontend/src/server/bff.ts",
+      "reason": "A dashboard-internal key or header that never leaves the server.",
+      "renamePlan": "Rename at will; no external effect."
+    },
+    {
+      "id": "dashboard-error-kind",
+      "value": "hookrelay.dashboard.error-kind",
+      "status": "internal",
+      "category": "internal",
+      "definedIn": "frontend/src/server/errors.ts",
+      "reason": "A dashboard-internal key or header that never leaves the server.",
+      "renamePlan": "Rename at will; no external effect."
+    },
+    {
+      "id": "dashboard-render-path-header",
+      "value": "x-hookrelay-path",
+      "status": "internal",
+      "category": "internal",
+      "definedIn": "frontend/src/server/security/forwarded.ts",
+      "reason": "A dashboard-internal key or header that never leaves the server.",
+      "renamePlan": "Rename at will; no external effect."
+    }
+  ],
+  "internalPatterns": [
+    {
+      "id": "environment-variables",
+      "pattern": "HOOKRELAY_[A-Z0-9_]*[A-Z0-9]",
+      "reason": "Operator configuration variables (internal namespace); never customer-visible."
+    },
+    {
+      "id": "java-package",
+      "pattern": "com\\.hookrelay(?:\\.[a-z][a-z0-9]*)*",
+      "reason": "The Java package; internal."
+    },
+    {
+      "id": "configuration-tree",
+      "pattern": "hookrelay\\.(?:auth|console|database|delivery|endpoints|events|fanout|http|metrics|notification|outbox|rabbitmq|rate-limit|replay|retention|signing)(?:\\.[a-z0-9-]+)+",
+      "reason": "The backend's configuration properties (hookrelay.*), cited in comments; operator-only."
+    }
+  ]
+}

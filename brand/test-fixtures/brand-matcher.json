@@ -1,0 +1,397 @@
+{
+  "$comment": "Cases shared by the two brand matchers: scripts/brand_registry.py (scripts/test_check_brand.py) and docs-site/scripts/check-brand.ts (docs-site/test/brand.test.ts). A fixed fictitious brand, so the file never names the real one; each case lists the expected findings as [line, match] with whitespace collapsed.",
+  "names": {
+    "names": [
+      "AcmeWidget"
+    ],
+    "domains": [
+      "acme-widget.example"
+    ]
+  },
+  "cases": [
+    {
+      "name": "joined PascalCase",
+      "text": "AcmeWidget",
+      "findings": [
+        [
+          1,
+          "AcmeWidget"
+        ]
+      ]
+    },
+    {
+      "name": "lower case",
+      "text": "acmewidget",
+      "findings": [
+        [
+          1,
+          "acmewidget"
+        ]
+      ]
+    },
+    {
+      "name": "hyphen",
+      "text": "Acme-Widget",
+      "findings": [
+        [
+          1,
+          "Acme-Widget"
+        ]
+      ]
+    },
+    {
+      "name": "space",
+      "text": "Acme Widget",
+      "findings": [
+        [
+          1,
+          "Acme Widget"
+        ]
+      ]
+    },
+    {
+      "name": "upper snake",
+      "text": "ACME_WIDGET",
+      "findings": [
+        [
+          1,
+          "ACME_WIDGET"
+        ]
+      ]
+    },
+    {
+      "name": "domain host",
+      "text": "api.acme-widget.example",
+      "findings": [
+        [
+          1,
+          "acme-widget.example"
+        ]
+      ]
+    },
+    {
+      "name": "non-breaking space",
+      "text": "Acme\u00a0Widget",
+      "findings": [
+        [
+          1,
+          "Acme Widget"
+        ]
+      ]
+    },
+    {
+      "name": "named entity nbsp",
+      "text": "Acme&nbsp;Widget",
+      "findings": [
+        [
+          1,
+          "Acme Widget"
+        ]
+      ]
+    },
+    {
+      "name": "JSX spacer single",
+      "text": "Acme{' '}Widget",
+      "findings": [
+        [
+          1,
+          "Acme Widget"
+        ]
+      ]
+    },
+    {
+      "name": "JSX spacer double",
+      "text": "Acme{\" \"}Widget",
+      "findings": [
+        [
+          1,
+          "Acme Widget"
+        ]
+      ]
+    },
+    {
+      "name": "hex reference",
+      "text": "Acme&#x57;idget",
+      "findings": [
+        [
+          1,
+          "AcmeWidget"
+        ]
+      ]
+    },
+    {
+      "name": "decimal reference",
+      "text": "Acme&#87;idget",
+      "findings": [
+        [
+          1,
+          "AcmeWidget"
+        ]
+      ]
+    },
+    {
+      "name": "soft hyphen entity",
+      "text": "Acme&shy;Widget",
+      "findings": [
+        [
+          1,
+          "AcmeWidget"
+        ]
+      ]
+    },
+    {
+      "name": "soft hyphen",
+      "text": "Acme\u00adWidget",
+      "findings": [
+        [
+          1,
+          "AcmeWidget"
+        ]
+      ]
+    },
+    {
+      "name": "zero-width space",
+      "text": "Acme\u200bWidget",
+      "findings": [
+        [
+          1,
+          "AcmeWidget"
+        ]
+      ]
+    },
+    {
+      "name": "source escape of an invisible character",
+      "text": "Acme\\u200bWidget",
+      "findings": [
+        [
+          1,
+          "AcmeWidget"
+        ]
+      ]
+    },
+    {
+      "name": "source escape of a letter",
+      "text": "Acme\\u0057idget",
+      "findings": [
+        [
+          1,
+          "AcmeWidget"
+        ]
+      ]
+    },
+    {
+      "name": "code point escape of a letter",
+      "text": "Acme\\u{57}idget",
+      "findings": [
+        [
+          1,
+          "AcmeWidget"
+        ]
+      ]
+    },
+    {
+      "name": "line break",
+      "text": "Acme\n  Widget",
+      "findings": [
+        [
+          1,
+          "Acme Widget"
+        ]
+      ]
+    },
+    {
+      "name": "wbr",
+      "text": "Acme<wbr>Widget",
+      "findings": [
+        [
+          1,
+          "Acme<wbr>Widget"
+        ]
+      ]
+    },
+    {
+      "name": "empty inline element",
+      "text": "Acme<span></span>Widget",
+      "findings": [
+        [
+          1,
+          "Acme<span></span>Widget"
+        ]
+      ]
+    },
+    {
+      "name": "unknown named entity",
+      "text": "Acme&ZeroWidthSpace;Widget",
+      "findings": [
+        [
+          1,
+          "Acme&ZeroWidthSpace;Widget"
+        ]
+      ]
+    },
+    {
+      "name": "element around the second word",
+      "text": "Acme<span className=\"accent\">Widget</span>",
+      "findings": [
+        [
+          1,
+          "Acme<span className=\"accent\">Widget"
+        ]
+      ]
+    },
+    {
+      "name": "component around the second word",
+      "text": "Acme<Accent>Widget</Accent>",
+      "findings": [
+        [
+          1,
+          "Acme<Accent>Widget"
+        ]
+      ]
+    },
+    {
+      "name": "elements around both words",
+      "text": "<span>Acme</span><span>Widget</span>",
+      "findings": [
+        [
+          1,
+          "Acme</span><span>Widget"
+        ]
+      ]
+    },
+    {
+      "name": "HTML comment",
+      "text": "Acme<!-- -->Widget",
+      "findings": [
+        [
+          1,
+          "Acme<!-- -->Widget"
+        ]
+      ]
+    },
+    {
+      "name": "JSX comment",
+      "text": "Acme{/* split */}Widget",
+      "findings": [
+        [
+          1,
+          "Acme{/* split */}Widget"
+        ]
+      ]
+    },
+    {
+      "name": "hyphen character",
+      "text": "Acme\u2010Widget",
+      "findings": [
+        [
+          1,
+          "Acme\u2010Widget"
+        ]
+      ]
+    },
+    {
+      "name": "non-breaking hyphen",
+      "text": "Acme\u2011Widget",
+      "findings": [
+        [
+          1,
+          "Acme\u2011Widget"
+        ]
+      ]
+    },
+    {
+      "name": "en dash",
+      "text": "Acme\u2013Widget",
+      "findings": [
+        [
+          1,
+          "Acme\u2013Widget"
+        ]
+      ]
+    },
+    {
+      "name": "inside a camelCase identifier",
+      "text": "useAcmeWidget",
+      "findings": [
+        [
+          1,
+          "AcmeWidget"
+        ]
+      ]
+    },
+    {
+      "name": "followed by a capital",
+      "text": "AcmeWidgetClient",
+      "findings": [
+        [
+          1,
+          "AcmeWidget"
+        ]
+      ]
+    },
+    {
+      "name": "camelCase form",
+      "text": "acmewidgetSdk",
+      "findings": [
+        [
+          1,
+          "acmewidget"
+        ]
+      ]
+    },
+    {
+      "name": "second line",
+      "text": "first line\nAcmeWidget",
+      "findings": [
+        [
+          2,
+          "AcmeWidget"
+        ]
+      ]
+    },
+    {
+      "name": "two matches",
+      "text": "AcmeWidget and acme-widget",
+      "findings": [
+        [
+          1,
+          "AcmeWidget"
+        ],
+        [
+          1,
+          "acme-widget"
+        ]
+      ]
+    },
+    {
+      "name": "longer word",
+      "text": "AcmeWidgets",
+      "findings": []
+    },
+    {
+      "name": "lower case after a letter",
+      "text": "myacmewidget",
+      "findings": []
+    },
+    {
+      "name": "other words",
+      "text": "acme widgetry",
+      "findings": []
+    },
+    {
+      "name": "unrelated",
+      "text": "webhook relay",
+      "findings": []
+    },
+    {
+      "name": "text between two comments",
+      "text": "Acme<!-- a -->text<!-- -->Widget",
+      "findings": []
+    },
+    {
+      "name": "word between two elements",
+      "text": "<b>Acme</b> and <b>Widget</b>",
+      "findings": []
+    }
+  ]
+}

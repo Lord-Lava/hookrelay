@@ -78,6 +78,16 @@ class ClassifyChangesTest(unittest.TestCase):
                 # Then
                 self.assertFalse(documentation_only, lines)
 
+    def test_givenBrandRegistryChange_whenClassified_thenFullRunWithTheBrandReason(self):
+        for path in ('brand/brand.json', 'brand/README.md', 'brand/tokens/theme.dark.tokens.json'):
+            with self.subTest(path=path):
+                # When
+                documentation_only, reason = classify_changes.classify(path)
+
+                # Then: every surface's generated outputs, the brand check and the rehearsal read it
+                self.assertFalse(documentation_only)
+                self.assertIn('brand registry', reason)
+
     def test_givenMixedChange_whenDecided_thenEveryPathExplained(self):
         # When
         _, lines = classify_changes.decide(['docs/testing.md', 'docs/openapi.yaml'])

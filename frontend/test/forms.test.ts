@@ -11,6 +11,7 @@ import {
   problemState,
   unexpectedState,
 } from '#server/forms.ts';
+import { brand } from '#lib/brand.ts';
 
 // Server-side validation of the F.4 forms (docs/FRONTEND_PLAN.md F.4 H.1) and the sentences of
 // docs/design/dashboard.md section F.5 for console problems in forms.
@@ -158,7 +159,7 @@ describe('problem sentences', () => {
       problem(429, 'urn:hookrelay:problem:console-rate-limited', { retryAfterSeconds: 40 }),
       'Too many requests. Try again in 40 seconds.',
     ],
-    ['givenServiceUnavailable_whenShownInForm_thenWaitSentence', problem(503, 'about:blank', { retryAfterSeconds: 5 }), 'HookRelay is temporarily unavailable. Try again in 5 seconds.'],
+    ['givenServiceUnavailable_whenShownInForm_thenWaitSentence', problem(503, 'about:blank', { retryAfterSeconds: 5 }), `${brand.productName} is temporarily unavailable. Try again in 5 seconds.`],
     [
       'givenRateLimitedForOneSecond_whenShownInForm_thenSingularSecond',
       problem(429, 'urn:hookrelay:problem:console-rate-limited', { retryAfterSeconds: 1 }),
@@ -290,7 +291,7 @@ describe('endpoint form problems', () => {
     assert.deepEqual(state, {
       status: 'error',
       message: 'Check the highlighted fields.',
-      fieldErrors: { url: 'Enter an HTTPS URL that HookRelay may call.' },
+      fieldErrors: { url: `Enter an HTTPS URL that ${brand.productName} may call.` },
       values: { url: 'https://10.0.0.1/hook' },
     });
   });
@@ -300,7 +301,7 @@ describe('endpoint form problems', () => {
     const state = problemState(problem(503, 'about:blank', { detail: 'Signing service is temporarily unavailable', retryAfterSeconds: 5 }), 'endpoint-rotate', 'req-1');
 
     // Then: apart from a database 503
-    assert.equal(state.message, 'HookRelay cannot create signing secrets right now. Try again in 5 seconds.');
+    assert.equal(state.message, `${brand.productName} cannot create signing secrets right now. Try again in 5 seconds.`);
   });
 
   test('givenEnableWithoutSecret_whenShownForEndpointState_thenTheApiSentence', () => {

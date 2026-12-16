@@ -15,7 +15,7 @@ import type { ConsoleCaller } from '#server/dal/render.ts';
 
 /**
  * Invitations (docs/AUTH_PLAN.md A.4): the open invitations of an organization as a keyset list
- * with the state of each one's email, creation (HookRelay emails the accept link to the invited
+ * with the state of each one's email, creation (the backend emails the accept link to the invited
  * address; no response holds it, docs/EMAIL_PLAN.md E3), revocation and acceptance. The token is
  * never logged and never part of a URL the BFF requests.
  */
@@ -90,7 +90,7 @@ export async function listInvitations(
 }
 
 /**
- * `POST …/invitations`: a new invitation, whose email HookRelay sends to the address; an open one
+ * `POST …/invitations`: a new invitation, whose email the backend sends to the address; an open one
  * to the same address is replaced (its link stops working), which is also how the page resends.
  */
 export async function createInvitation(

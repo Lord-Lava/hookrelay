@@ -39,6 +39,13 @@ is false, and for a documentation-only change when it touches the site's content
 other repository file the site publishes or its checks read (the published and checkOnly lists of
 docs-site/public-sources.json, for example SECURITY.md and docs/design/dashboard.md).
 
+A path under brand/ (the brand registry, brand/README.md) is its own class: every surface's generated
+outputs, the repository-wide brand check and the rebrand rehearsal read it, so it needs the full run,
+its README included (scripts/build-brand.py, scripts/check-brand.py). The class is explanatory: it
+changes no decision today, since every brand/ path is either non-Markdown or Markdown outside docs/
+and so already needs the full run, and none is under frontend/ or docs-site/. It names the reason
+and keeps brand/ a full run if those rules change.
+
 Everything else (Markdown under backend/, scripts/, deploy/, postman/, config/ or .github/, and
 every non-Markdown file) needs the full run, and so does an empty list.
 
@@ -82,6 +89,7 @@ GRADLE_TEST_INPUT_DIRECTORIES = ('docs/runbooks/',)
 DOCS_SITE_CONTENT_DIRECTORIES = ('docs-site/src/content/', 'docs-site/samples/')
 DASHBOARD_DIRECTORY = 'frontend/'
 DOCS_SITE_DIRECTORY = 'docs-site/'
+BRAND_DIRECTORY = 'brand/'
 QUICKSTART_INPUTS = (
     'docs-site/src/content/docs/quickstart.mdx', 'docs-site/samples/', 'docs/openapi.yaml', 'docs/receiving-webhooks.md',
     'docs-site/src/brand.ts', 'docs-site/src/reference/', 'docs-site/src/components/', 'docs-site/astro.config.mjs',
@@ -104,6 +112,8 @@ def classify(path):
     """Returns (documentation_only, reason) for one changed path."""
     if path.startswith(DOCS_SITE_CONTENT_DIRECTORIES):
         return True, 'documentation site content: the docs-site gates only'
+    if path.startswith(BRAND_DIRECTORY):
+        return False, 'the brand registry: every generated output, the brand check and the rehearsal read it'
     if not path.endswith('.md'):
         return False, 'not a Markdown file'
     if path in GRADLE_TEST_INPUTS or path.startswith(GRADLE_TEST_INPUT_DIRECTORIES):

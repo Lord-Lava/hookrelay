@@ -20,6 +20,7 @@ import {
   uniqueName,
   userFor,
 } from './support.ts';
+import { brand } from '../src/lib/brand.ts';
 
 /**
  * The audit log of step F.7 (docs/FRONTEND_PLAN.md F.7 J and M; design E.19) against the real
@@ -190,7 +191,7 @@ test('givenSeededAuditLog_whenPagingWithAndWithoutTheProjectFilter_thenPagesOfFi
   await expect(page.getByRole('navigation', { name: 'Pagination' }).getByRole('link', { name: 'First page' })).toHaveCount(0);
   expect(await pagerTarget(page, 'Next page')).toEqual([path, '50', true, null, '#audit-events']);
   // the system and operator actors, which the stack has no console path for (review T4)
-  await expect(rowOf(page, 'Removed a member')).toContainText('HookRelay');
+  await expect(rowOf(page, 'Removed a member')).toContainText(brand.productName);
   await expect(rowOf(page, 'Renamed the organization')).toContainText('Operator');
   // and the widest row of the contract (a 320-character email, a 48-character unknown action, seven
   // 200-character detail values) cut inside its columns: the table stays within its width (F.6's check)

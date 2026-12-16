@@ -1,0 +1,231 @@
+# Brand registry
+
+The single source of every brand-bearing value of the repository: the product name, the wordmark
+text, the domain and hosts, the repository, the documentation site's title and description, the
+marketing site's origin and description, the indexing flags, the sender name and sending subdomain,
+and the design tokens (colour and typography first). The name, the domain and the mark are
+**provisional** (maintainer decision 72); a rebrand is one change to this directory and one command,
+plus the few asserted defaults outside it that the brand check then names (Rebrand procedure). The maintainer decided on 2026-12-15 that `brand/brand.json` is the single source (MW-Q04,
+reading #73 together with #75; ADR-039's amendment of 2026-12-16).
+
+Nothing here changes a wire identifier. The identifiers that keep their spelling, and the ones that
+change later in their own approved product pull requests, are listed in `frozen-identifiers.json`.
+
+## Files
+
+| File | What it holds |
+|---|---|
+| `brand.json` | The brand values. Validated against `brand.schema.json` (JSON Schema 2020-12; `scripts/brand_registry.py` implements exactly the keywords the schema uses and refuses any other). |
+| `frozen-identifiers.json` | Wire contracts, authentication identifiers, persisted and cryptographic bindings and internal identifiers that keep their spelling, each with its status, defining file, reason and rename plan (below). |
+| `check-scope.json` | What the repository-wide brand check scans: the customer-visible roots, the generated outputs and the skipped paths, each skip with its reason. |
+| `tokens/primitives.tokens.json` | Colour scales, font families, the type scale, weights, leading, tracking, space, radii, focus ring, durations, easings and breakpoints. Names are hue and step names, never brand names. |
+| `tokens/theme.dark.tokens.json`, `tokens/theme.light.tokens.json` | The semantic colour roles of each theme as references to primitives. Dark is the default. |
+| `tokens/contrast-pairs.json` | Every foreground and background pair a component may produce, with its WCAG 2.2 minimum (text 4.5:1, non-text 3:1). |
+| `templates/` | The templates of the generated source modules. |
+| `generated/tokens.css`, `generated/tokens.json` | Generated: the tokens as `--hr-*` custom properties, and resolved per theme with every contrast ratio. |
+| `test-fixtures/brand-matcher.json` | Matcher cases with a fictitious brand, run by both matchers (below). |
+
+## Generated outputs
+
+`python3 scripts/build-brand.py` writes every output; `--check` writes nothing and fails when a
+committed output differs from a fresh build. CI runs `--check` in the Verify workflow's `checks`
+job, so an edited output, or a registry change without its outputs, fails the pull request.
+
+| Output | Consumer |
+|---|---|
+| `docs-site/src/brand.ts` | The documentation site's only brand module (D-DD29). Same exports as before the registry: `brand`, `origins`, `repositoryLinks`, `contacts`, `wireContract`, `applyBrandTokens`, `applyBrand`. The `wireContract` values come from `frozen-identifiers.json`. |
+| `frontend/src/lib/brand.ts` | The dashboard's only brand module: titles, the sidebar and public-shell wordmark, copy, the audit log's system actor and the third-party notices heading. |
+| `backend/src/main/java/com/hookrelay/common/Brand.java` | `PRODUCT_NAME`: the webhook `User-Agent` (`<name>-Webhooks/1`), the email provider client's `User-Agent` and the default email product and sender name. The build refuses a `productName` that is not an RFC 9110 token (a name with a space), since it is the product token of both `User-Agent`s. |
+| `config/keycloak/hookrelay-realm.local.json` | The local realm: the beta template rendered by `render()` of `deploy/keycloak/bin/render-realm.py` with the registry's name, `http://localhost:3001` and `verifyEmail` false. |
+| `brand/generated/tokens.css`, `brand/generated/tokens.json` | The design tokens (below). |
+
+Values that live outside the generated files are **asserted** equal to the registry by
+`scripts/check-brand.py`: the backend's `hookrelay.notification.email.product-name` and the
+`from-name` default in `backend/src/main/resources/application.yml`, the `from-name` default of
+`deploy/compose.email.yml` and the example in `deploy/.env.prod.example` (all `senders.fromName` or
+`productName`); the documentation site's `launched` flag in `docs-site/src/launch.ts`
+(`indexing.docs`); and the sending subdomain in all three rules of `check_notify_sender` in
+`deploy/bin/deploy.sh`, including the subdomain production refuses under beta and staging
+(`senders.subdomain`). They are edited by hand after a rebrand; the check names each one.
+
+## Metadata values
+
+| Field | Use | Consumer today |
+|---|---|---|
+| `domain`, `hosts.*` | The product's public hosts (`docs`, `api`, `app`, `auth` under the domain) | `docs-site/src/brand.ts` (`origins`) |
+| `docs.siteTitle`, `docs.siteDescription` | The documentation site's title and default description | `docs-site/src/brand.ts` |
+| `marketing.origin` | The marketing site's origin for canonical links, Open Graph, JSON-LD and `security.txt`. Never the product's domain or a subdomain of it (plan SEC-15; `registry_problems()` in `scripts/brand_registry.py` refuses one); a reserved `.invalid` name until the site's own domain is decided (MW.6) | The marketing site's generated module, when it lands (below) |
+| `marketing.description` | The marketing site's default description where a page has none (meta, Open Graph, JSON-LD) | The same |
+| `indexing.docs`, `indexing.marketing` | Whether each site may be indexed. Both `false` until the naming decision; each is flipped once, in its own reviewed change (DD.6; MW-D22 at MW.9) | `indexing.docs` is asserted equal to `docs-site/src/launch.ts`, so the DD.6 change flips both (`launch.ts` itself is left untouched here: the docs deploy guard accepts a launch erratum only as that file's one-line change against the release tag); `indexing.marketing` is read by the marketing site's module when it lands |
+| `senders.fromName`, `senders.subdomain` | Every sender's display name; the first label of every sending domain (`notify.<domain>` in production, `notify.<environment>.<domain>` on the beta and staging hosts) | Asserted (above); Keycloak's SMTP sender name |
+| `contacts.supportMailbox`, `github.*` | The support address's local part on the domain; the public repository | `docs-site/src/brand.ts` |
+
+Open Graph and JSON-LD need no fields of their own: the site name and the organisation name are
+`productName`, the URL is the site's origin and the description is the site's description.
+
+Keycloak reads the registry at deploy time: `deploy/keycloak/realm/hookrelay-realm.json` carries the
+token `@BRAND_PRODUCT_NAME@` in the realm's `displayName` and in the client names of
+`hookrelay-dashboard` and `hookrelay-backend-admin`, which `render-realm.py` replaces with
+`productName`; `deploy/keycloak/bin/configure-realm.sh` sets the SMTP sender's display name
+(`fromDisplayName`) to `senders.fromName`. Keycloak SMTP stays off unless an operator enables it
+(`KEYCLOAK_SMTP_ENABLED`, default `false`); nothing here enables it. `scripts/check-keycloak-realm.py`
+checks the token in the template and the registry's name in the local file (rule `brand-names`).
+
+## Frozen and migrating identifiers
+
+Each entry of `frozen-identifiers.json` has a status:
+
+- **frozen**: never renamed without its compatibility plan (`renamePlan`). The API key prefix
+  `hr_live_` (MW-Q03.5: the stored hash covers the whole key), the Standard Webhooks headers and
+  `whsec_`, and every persisted or cryptographic binding (the AES-GCM associated-data labels, the
+  email budget's advisory-lock label, the audit GUC and trigger functions, the backup stanza,
+  container and dump names, the broker topology, the database and Compose names; MW-Q03.7). The
+  invitation prefix `hri_` and the `__Host-hr_` cookie family are frozen as recommended and marked
+  `pending` until the maintainer decides MW-Q03.6.
+- **migrating**: decided to change, in separate product pull requests that this registry does not
+  perform: the problem-type namespace `urn:hookrelay:problem:` (MW-Q03.1: a `code` member, then
+  `about:blank`), both challenge realms (MW-Q03.2), the Keycloak realm id and client, mapper and
+  policy names (MW-Q03.3: first de-hard-code the realm path, rename at the auth-host move) and the
+  webhook `User-Agent` `HookRelay-Webhooks/1` (MW-Q03.4: kept for v0.4.0, changes with
+  `productName` in the rebrand release, with advance notice to customers). Until each lands, the
+  brand check accepts the current spelling by exact token. Removing an entry is part of the pull
+  request that migrates it.
+- **internal**: never leaves the system (dashboard-internal keys, Keycloak's default role).
+
+`internalPatterns` names three internal namespaces as patterns: the `HOOKRELAY_*` environment
+variables, the `com.hookrelay` Java package and the backend's `hookrelay.*` configuration tree.
+
+An exact spelling is accepted only as a whole token: `hookrelay-dashboard` is accepted,
+`hookrelay-dashboardsuite` is not, and the realm id is accepted only as `/realms/hookrelay` and
+`"realm": "hookrelay"`, never bare. `scripts/check-brand.py` also fails when an entry's
+`definedIn` file no longer contains its value as a whole token (the same rule), so the list
+cannot go stale silently.
+
+## The repository-wide brand check
+
+`python3 scripts/check-brand.py` (Verify, `checks` job) fails on the product name or its domain in
+any spelling (any letter case; split by separators, Unicode hyphens and dashes, entities, invisible
+characters, opening or closing tags, HTML or JSX comments or a line break; the joined forms inside
+identifiers) in a root of `check-scope.json`, outside the generated
+outputs, the reasoned skips and the accepted identifiers. The names come from the registry (the
+product name, the short name, the wordmark and the contract sources' spelling, and both domains), so
+the check follows a rebrand. The matcher is the documentation site's (`docs-site/scripts/check-brand.ts`,
+D-DD29), ported to `scripts/brand_registry.py`; both run `test-fixtures/brand-matcher.json` in their
+unit tests. Both decode HTML entities and Java or JavaScript source escapes (`\u200b`, `\u{57}`)
+before matching.
+
+Accepted gaps, by D-DD29's design: a name that runs on into a lower-case letter is a longer word,
+not the name (a plural such as `AcmeWidgets` in the fixture, or `AcmeWidgeted`), and a joined form
+that is not canonical (PascalCase, camelCase, all lower or all upper case) inside an identifier,
+such as `fooAcmewidget`, is not caught. Review catches these; the fixture records the first. A
+split by visible text (a word between two tags or comments) is not a spelling of the name and is
+not reported.
+
+Roots: `docs-site/`, `frontend/src/`, `frontend/public/`, `frontend/scripts/`, `marketing-site/`
+(reported and skipped while it does not exist), the email templates
+(`backend/src/main/java/com/hookrelay/notification/template/`), `deploy/keycloak/realm/` and
+`config/keycloak/`. Not checked: the engineering documentation under `docs/`, backend internals,
+deployment scripts and tests, which name the product as an internal identifier or in prose that no
+customer sees; binary files (images and fonts carry no copy the check can read; a screenshot is
+regenerated after a rebrand).
+
+To add a customer-visible string that names the product, read it from the generated module of that
+surface. A new skip needs a path inside a root and a reason; a new wire identifier needs an entry in
+`frozen-identifiers.json` with its status, defining file, reason and rename plan.
+
+## The rebrand rehearsal
+
+`python3 scripts/build-brand.py --rehearse` (Verify, `checks` job, so it runs on every pull request,
+every push to `main` and the weekly schedule, and therefore on every change to `brand/`) swaps every
+brand value for a sentinel, builds every output and renders the beta realm, and fails on any
+spelling of the current brand outside the accepted identifiers, on a registry field the swap misses,
+and on any token output the brand changes. The documentation site's own rebrand test
+(`docs-site/scripts/rebrand-test.ts`) builds the whole site with a sentinel brand in its gates.
+
+The email templates are rehearsed in the backend's unit tests: `EmailTemplatesTest` renders every
+template with the sentinel as the email `product-name` and fails on any spelling of the current
+name in the subject, the text or the HTML.
+
+Not covered yet (a deviation from MW.1's acceptance criterion 3, for the maintainer to confirm): a
+full build of the dashboard under a sentinel brand. The dashboard's source holds no brand string
+outside its generated module (the brand check) and the module follows the registry (the rehearsal);
+its unit and end-to-end tests read the module.
+
+## Design tokens
+
+Format: a minimal subset of the Design Tokens Community Group format (`$value`, `$type`,
+`$description` and `{alias}` references; the published version of the format was not checked when
+this was written, and colours and dimensions are CSS strings). Types: `color` (lower-case
+`#rrggbb`), `fontFamily`, `dimension` (`px`, `rem`, `em` or `clamp()`), `number`, `fontWeight`,
+`duration` (`ms`) and `cubicBezier`.
+
+CSS names: a colour scale drops its category (`color.neutral.950` is `--hr-neutral-950`), every
+other token is its path with hyphens (`--hr-font-sans`, `--hr-color-surface-page`). `--hr-` is the
+dashboard's internal namespace. `generated/tokens.css` puts the primitives on `:root`, the dark
+theme on `:root` and `:root[data-theme='dark']`, the light theme under `:root[data-theme='light']`
+and, for `:root[data-theme='system']`, under `prefers-color-scheme: light`; durations are `0ms` under
+`prefers-reduced-motion: reduce`. Breakpoints are in the JSON only.
+
+Gates (the build stops on any): a known type and a valid value for every token, every alias naming
+a primitive, both themes defining the same roles, every role a colour, every pair of
+`contrast-pairs.json` at or above its minimum in both themes, and no brand string in a token file.
+
+The values are those of the marketing site's Datasheet direction, which the dashboard's dark-first
+palette shares: the same primitives and the dashboard's full status sets (success, warning, danger,
+info and neutral, each with `-bg`, `-border` and `-banner-bg` under `color.status`; `info` is the
+dashboard's Queued state and its banners). The dashboard's other roles (current navigation item,
+tooltip, disabled controls, error text, invalid border, danger fill, the link inside a banner,
+backdrop and shadows) have no registry counterpart yet; the dashboard token step adds them here
+first. Adoption, each in its own reviewed change: the marketing site when it lands (below); the
+dashboard in its token step (MW-Q24), which replaces `frontend/src/styles/tokens.css` and its
+byte-equality test; the documentation site's colours first, its typefaces after a measured budget
+check. This change alters no dashboard colour.
+
+## The marketing site (when it lands)
+
+`marketing-site/` is not on `main` yet. Its brand values match this registry's shape: `productName`,
+`wordmark` (`wordmark.text` here), `provisional` and `domain`, and its interim `tokens.css` holds the
+same primitives and roles as `generated/tokens.css` (which adds `--hr-radius-dialog`, plan 5.4's
+dialog radius, for the dashboard's token step), which also keeps the block layout its contrast
+reader parses. Whichever of the two changes merges second does the following:
+
+1. `scripts/build-brand.py` gains an output for the marketing site's brand module with the site's
+   current export shape, generated from `brand.json` (its `siteOrigin` from `marketing.origin`), plus
+   `indexing.marketing` for its robots header and sitemap (MW-D22), and `check-scope.json` lists it
+   under `generated`.
+2. The site replaces its interim token file with `brand/generated/tokens.css` (copied by the build
+   step or imported), keeping in its own CSS only what a surface owns: layout widths, section gaps,
+   control heights, shadows, the backdrop and the motion pause control. Its contrast test reads the
+   generated file or `generated/tokens.json`.
+3. `check-scope.json` gains the site's reasoned skips (installed packages, build output, and the
+   verbatim copies of the contract sources, which keep the contract spelling).
+4. The marketing rebrand test joins the rehearsal.
+
+The registry holds what an `llms.txt` index (MW-Q30, decided 2026-12-16: generated at build time and
+published on each site at its public launch, only while that site's indexing flag is true) needs: the product name, each
+site's description (`docs.siteDescription`, `marketing.description`), the origins (the docs host
+and `marketing.origin`) and the indexing flags, so a file is published only while its site's flag is
+`true`. Today the documentation module exports the name, the description and the origins; the
+marketing site reads its values once step 1 above generates its module. Neither site has an
+`llms.txt` yet.
+
+## Rebrand procedure
+
+1. Edit `brand.json` (never `contractSources`, which follows `docs/openapi.yaml` and
+   `docs/receiving-webhooks.md`).
+2. `python3 scripts/build-brand.py`, then `python3 scripts/check-brand.py` and
+   `python3 scripts/build-brand.py --rehearse`.
+3. Update the asserted values that `check-brand.py` reports (`asserted-value` lines): the
+   `product-name` and the `from-name` default in `backend/src/main/resources/application.yml`, the
+   `from-name` default in `deploy/compose.email.yml` and `HOOKRELAY_EMAIL_FROM_NAME` in
+   `deploy/.env.prod.example`, and, if `senders.subdomain` changed, `check_notify_sender` in
+   `deploy/bin/deploy.sh`. Rerun the check until it passes, then run every surface's tests and the
+   documentation site's rebrand test.
+4. The backend's documentation tests then fail until the contract texts that quote the
+   `User-Agent` follow: announce the new `User-Agent` to customers first (MW-Q03.4).
+5. An existing Keycloak realm is not re-imported: change its `displayName` and client names with a
+   change script (`deploy/keycloak/changes/README.md`).
+6. Regenerate the screenshots that show the name.
+
+Domains, sender domains, the issuer host and the repository name move in the rebrand release with
+their own compatibility plans; they are not a registry edit alone.

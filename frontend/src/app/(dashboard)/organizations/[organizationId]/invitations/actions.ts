@@ -12,7 +12,7 @@ import { parseId, parseInvitation, problemState, unexpectedState } from '#server
 
 /**
  * The invitation changes of the invitations page (docs/FRONTEND_PLAN.md section 6, design E.7).
- * HookRelay emails the accept link to the invited address; neither the backend's answer nor this
+ * The backend emails the accept link to the invited address; neither the backend's answer nor this
  * action's result holds it (docs/EMAIL_PLAN.md E3). Resending is a new creation for the same
  * address and role. The organization comes from the request path.
  */
