@@ -16,7 +16,15 @@
     "backend/src/main/java/com/hookrelay/common/Brand.java",
     "config/keycloak/hookrelay-realm.local.json",
     "brand/generated/tokens.css",
-    "brand/generated/tokens.json"
+    "brand/generated/tokens.json",
+    "brand/generated/contrast.md",
+    "frontend/src/styles/tokens.generated.css",
+    "frontend/src/styles/fonts/atkinson-hyperlegible-next-latin-wght.woff2",
+    "frontend/src/styles/fonts/jetbrains-mono-latin-wght.woff2",
+    "frontend/src/styles/fonts/AtkinsonHyperlegibleNext-OFL.txt",
+    "frontend/src/styles/fonts/JetBrainsMono-OFL.txt",
+    "frontend/src/styles/fonts/SHA256SUMS",
+    "docs-site/src/styles/brand-tokens.css"
   ],
   "skip": [
     { "path": "docs-site/node_modules/", "reason": "installed packages" },
@@ -26,7 +34,6 @@
     { "path": "docs-site/test-results/", "reason": "Playwright output" },
     { "path": "docs-site/playwright-report/", "reason": "Playwright output" },
     { "path": "docs-site/package-lock.json", "reason": "lock file: package names and integrity hashes" },
-    { "path": "frontend/src/server/backend/types.gen.ts", "reason": "generated from docs/openapi.yaml, a contract source that keeps the contract spelling (brand.contractSources) until it changes; the dashboard never renders its comments" },
-    { "path": "frontend/src/styles/tokens.css", "reason": "byte-equal copy of docs/design/dashboard.md section C.1 (frontend/test/tokens.test.ts); its one brand word is the file's heading comment, never rendered; the dashboard token step replaces the file with registry output" }
+    { "path": "frontend/src/server/backend/types.gen.ts", "reason": "generated from docs/openapi.yaml, a contract source that keeps the contract spelling (brand.contractSources) until it changes; the dashboard never renders its comments" }
   ]
 }

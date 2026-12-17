@@ -6,7 +6,9 @@ import copy
 import importlib.util
 import json
 import re
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -300,6 +302,76 @@ class BuildBrandTest(unittest.TestCase):
         # Then
         self.assertEqual([], missing)
 
+    def test_givenRepositoryThemes_whenLoaded_thenEveryDashboardOnlyRoleDefinedInBoth(self):
+        # Given: the dashboard roles that had no registry counterpart before its token step (MW-Q24)
+        expected = {('color', 'text', 'error'), ('color', 'text', 'on-danger'), ('color', 'border', 'invalid'),
+                    ('color', 'danger', 'fill'), ('color', 'danger', 'fill-hover'),
+                    ('color', 'disabled', 'bg'), ('color', 'disabled', 'text'), ('color', 'disabled', 'border'),
+                    ('color', 'nav', 'current-bg'), ('color', 'nav', 'current-text'), ('color', 'nav', 'current-bar'),
+                    ('color', 'tooltip', 'bg'), ('color', 'tooltip', 'text'), ('color', 'status', 'banner-link')}
+
+        for theme in ('dark', 'light'):
+            # Then
+            self.assertEqual(set(), expected - set(TOKENS[theme]), theme)
+
+    def test_givenDarkOverlay_whenResolved_thenRaisedAboveThePageAndDistinctFromTheHoverFill(self):
+        # Given: dialogs and popovers hold hovered items (the dashboard's switcher and menus)
+        def hex_of(*path):
+            return brand_registry.resolve(path, TOKENS['primitives'], TOKENS['dark'])
+
+        # When
+        overlay = hex_of('color', 'surface', 'overlay')
+
+        # Then
+        self.assertGreater(brand_registry.luminance(overlay), brand_registry.luminance(hex_of('color', 'surface', 'page')))
+        self.assertNotEqual(hex_of('color', 'surface', 'hover'), overlay)
+
+    def test_givenRepositoryLegacyAliases_whenGated_thenEveryAliasNamesARoleOfBothThemes(self):
+        # Given
+        aliases = TOKENS['aliases']
+
+        # Then: the dashboard's names that differ from the registry's (MW-D19 keeps them)
+        self.assertEqual('color.surface.page', aliases['color-page'])
+        self.assertEqual('color.status.success', aliases['status-success-text'])
+        self.assertGreaterEqual(len(aliases), 30)
+        for target in aliases.values():
+            self.assertIn(tuple(target.split('.')), TOKENS['dark'], target)
+
+    def test_givenLegacyAliasToAnUnknownRole_whenTokensBuilt_thenFails(self):
+        # Given
+        tokens = copy.deepcopy(TOKENS)
+        tokens['aliases']['color-page'] = 'color.surface.paper'
+
+        # When
+        problems = build_brand.token_problems(tokens)
+
+        # Then
+        self.assertEqual(1, len(problems))
+        self.assertIn('color.surface.paper', problems[0])
+
+    def test_givenLegacyAliasThatShadowsARegistryProperty_whenTokensBuilt_thenFails(self):
+        # Given: an alias named like a registry custom property would point the property at itself
+        tokens = copy.deepcopy(TOKENS)
+        tokens['aliases']['color-surface-page'] = 'color.surface.page'
+
+        # When
+        problems = build_brand.token_problems(tokens)
+
+        # Then
+        self.assertEqual(1, len(problems))
+        self.assertIn('--hr-color-surface-page', problems[0])
+
+    def test_givenContrastRecord_whenGenerated_thenEveryPairWithBothThemesAndItsMinimum(self):
+        # When
+        record = build_brand.outputs(BRAND, FROZEN, TOKENS)['brand/generated/contrast.md']
+
+        # Then: one table row per pair, each ratio at or above its minimum
+        rows = re.findall(r'^\| (\d+) \| `([a-z0-9.-]+)` \| `([a-z0-9.-]+)` \| ([\d.]+):1 \| ([\d.]+):1 \| ([\d.]+):1 \| ', record, re.M)
+        self.assertEqual(len(TOKENS['pairs']), len(rows))
+        for number, foreground, background, dark, light, minimum in rows:
+            self.assertGreaterEqual(min(float(dark), float(light)), float(minimum), number)
+        self.assertIn('Lowest ratio', record)
+
     def test_givenBrandStringInTokenFile_whenChecked_thenFails(self):
         # Given
         texts = {'primitives.tokens.json': json.dumps({'font': {'sans': {'$description': f'{BRAND["productName"]} face'}}})}
@@ -329,6 +401,208 @@ class BuildBrandTest(unittest.TestCase):
         self.assertIn('--hr-font-sans: "Atkinson Hyperlegible Next",', css)
         self.assertIn('--hr-easing-standard: cubic-bezier(0.2, 0, 0, 1);', css)
         self.assertNotIn('breakpoint', css)
+
+    # ==================== DASHBOARD OUTPUT TESTS ====================
+
+    def test_givenDashboardStylesheet_whenGenerated_thenColoursTypefacesThemesAndAliasesOnly(self):
+        # When
+        css = build_brand.outputs(BRAND, FROZEN, TOKENS)['frontend/src/styles/tokens.generated.css']
+
+        # Then: the registry's colours and font stacks in the theme blocks of brand/generated/tokens.css
+        self.assertRegex(css, r"(?m)^:root \{\n  --hr-neutral-0: #ffffff;")
+        self.assertRegex(css, r"(?m)^:root,\n:root\[data-theme='dark'\] \{\n  color-scheme: dark;")
+        self.assertRegex(css, r"(?m)^:root\[data-theme='light'\] \{\n  color-scheme: light;")
+        self.assertRegex(css, r"(?m)^@media \(prefers-color-scheme: light\) \{\n  :root\[data-theme='system'\] \{")
+        self.assertIn('--hr-font-sans: "Atkinson Hyperlegible Next", "Atkinson Fallback",', css)
+        self.assertIn('--hr-font-mono: "JetBrains Mono", "JetBrains Mono Fallback",', css)
+        self.assertIn('--hr-color-nav-current-bg: var(--hr-cyan-950);', css)
+        # the dashboard's names, after the themes, read the roles
+        self.assertRegex(css, r"(?ms)^:root \{\n  --hr-color-page: var\(--hr-color-surface-page\);.*\n\}\n\Z")
+        self.assertIn('--hr-status-success-text: var(--hr-color-status-success);', css)
+        # the dashboard's density stays its own: no space, type scale, radius, weight or motion token
+        for absent in ('--hr-space-', '--hr-text-', '--hr-radius-', '--hr-weight-', '--hr-duration-', '--hr-measure'):
+            self.assertNotIn(absent, css)
+
+    def test_givenDashboardStylesheet_whenGenerated_thenEveryAliasDeclaredOnce(self):
+        # When
+        css = build_brand.outputs(BRAND, FROZEN, TOKENS)['frontend/src/styles/tokens.generated.css']
+
+        # Then
+        for name, role in TOKENS['aliases'].items():
+            expected = f'  --hr-{name}: var(--hr-{role.replace(".", "-")});'
+            self.assertEqual(1, css.count(f'--hr-{name}:'), name)
+            self.assertIn(expected, css)
+
+    def test_givenDashboardTypefaces_whenGenerated_thenByteCopiesOfTheRegistryFiles(self):
+        # When
+        built = build_brand.outputs(BRAND, FROZEN, TOKENS)
+
+        # Then: the fonts, their licences and SHA256SUMS, unchanged
+        copies = {relative for relative in built if relative.startswith('frontend/src/styles/fonts/')}
+        expected = {f'frontend/src/styles/fonts/{name}' for name in [*brand_registry.font_sums(), 'SHA256SUMS']}
+        self.assertEqual(expected, copies)
+        for relative in copies:
+            name = relative.rsplit('/', 1)[1]
+            self.assertEqual((brand_registry.FONTS_DIR / name).read_bytes(), built[relative], name)
+            self.assertIsInstance(built[relative], bytes)
+
+    def test_givenEditedFontCopy_whenChecked_thenReportedStale(self):
+        # Given
+        built = build_brand.outputs(BRAND, FROZEN, TOKENS)
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            for relative, content in built.items():
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if isinstance(content, bytes):
+                    path.write_bytes(content)
+                else:
+                    path.write_text(content, encoding='utf-8')
+            font = root / 'frontend/src/styles/fonts/atkinson-hyperlegible-next-latin-wght.woff2'
+            font.write_bytes(font.read_bytes()[:-1])
+
+            # When
+            stale = build_brand.stale_outputs(root, built)
+
+        # Then
+        self.assertEqual(['frontend/src/styles/fonts/atkinson-hyperlegible-next-latin-wght.woff2'], stale)
+
+    # ==================== DOCUMENTATION SITE OUTPUT TESTS ====================
+
+    def test_givenDocsStylesheet_whenGenerated_thenStarlightColoursOfBothThemesFromTheRegistry(self):
+        # When
+        css = build_brand.outputs(BRAND, FROZEN, TOKENS)['docs-site/src/styles/brand-tokens.css']
+
+        # Then: Starlight's own selectors, unlayered (so they override its base layer), resolved values
+        self.assertRegex(css, r"(?m)^:root,\n::backdrop \{\n  --sl-color-white: #[0-9a-f]{6};")
+        self.assertRegex(css, r"(?m)^:root\[data-theme='light'\],\n\[data-theme='light'\] ::backdrop \{")
+        self.assertNotIn('@layer', css)
+        dark, light = css.split(":root[data-theme='light']", 1)
+        page = {theme: brand_registry.resolve(('color', 'surface', 'page'), TOKENS['primitives'], TOKENS[theme]) for theme in ('dark', 'light')}
+        link = {theme: brand_registry.resolve(('color', 'text', 'link'), TOKENS['primitives'], TOKENS[theme]) for theme in ('dark', 'light')}
+        self.assertIn(f'--sl-color-black: {page["dark"]};', dark)
+        self.assertIn(f'--sl-color-black: {page["light"]};', light)
+        self.assertIn(f'--sl-color-accent-high: {link["dark"]};', dark)  # Starlight's link colour on dark
+        self.assertIn(f'--sl-color-accent: {link["light"]};', light)  # and on light
+        self.assertNotIn('purple', css)  # the tip colour stays Starlight's: the registry has no such hue
+
+    def test_givenDocsColourPairs_whenGated_thenEveryPairPassesInBothThemes(self):
+        # When
+        problems = build_brand.docs_problems(TOKENS)
+
+        # Then
+        self.assertEqual([], problems)
+        self.assertGreaterEqual(len(TOKENS['docs']['pairs']), 15)
+
+    def test_givenDocsPairBelowRequirement_whenGated_thenFails(self):
+        # Given
+        tokens = copy.deepcopy(TOKENS)
+        tokens['docs']['pairs'].append({'foreground': '--sl-color-gray-4', 'background': '--sl-color-bg', 'minimum': 4.5,
+                                        'use': 'impossible'})
+
+        # When
+        problems = build_brand.docs_problems(tokens)
+
+        # Then: gray-4 is decorative in both themes
+        self.assertEqual(2, len(problems))
+        self.assertTrue(all('impossible' in problem for problem in problems))
+
+    def test_givenDocsVariableMappedToAnUnknownRole_whenGated_thenFails(self):
+        # Given
+        tokens = copy.deepcopy(TOKENS)
+        tokens['docs']['themes']['dark']['--sl-color-white'] = 'color.text.headline'
+
+        # When
+        problems = build_brand.docs_problems(tokens)
+
+        # Then
+        self.assertTrue(any('color.text.headline' in problem for problem in problems), problems)
+
+    def test_givenDocsVariableDerivedFromAnUnmappedOne_whenGated_thenFails(self):
+        # Given: Starlight's derived variables must lead to a mapped scale variable
+        tokens = copy.deepcopy(TOKENS)
+        tokens['docs']['derived']['light']['--sl-color-bg-nav'] = '--sl-color-gray-9'
+
+        # When
+        problems = build_brand.docs_problems(tokens)
+
+        # Then
+        self.assertTrue(any('--sl-color-gray-9' in problem for problem in problems), problems)
+
+    def test_givenDocsPairNamingAnUnknownVariable_whenGated_thenFails(self):
+        # Given
+        tokens = copy.deepcopy(TOKENS)
+        tokens['docs']['pairs'].append({'foreground': '--sl-color-white', 'background': '--sl-color-pink-low 12% over --sl-color-bg',
+                                        'minimum': 4.5, 'use': 'unknown tint'})
+
+        # When
+        problems = build_brand.docs_problems(tokens)
+
+        # Then
+        self.assertEqual(2, len(problems))
+        self.assertTrue(all('--sl-color-pink-low' in problem for problem in problems))
+
+    def test_givenDocsTintedBackground_whenResolved_thenMixedOverItsBase(self):
+        # Given: an aside's background, 12 % of its accent over the page (Starlight's color-mix)
+        tokens = copy.deepcopy(TOKENS)
+        resolved = build_brand.docs_colours(tokens, 'dark')
+
+        # When
+        tint = build_brand.docs_colour('--sl-color-red-high 12% over --sl-color-bg', resolved)
+
+        # Then: between the page and the accent, nearer the page
+        page, accent = resolved['--sl-color-bg'], resolved['--sl-color-red-high']
+        self.assertGreater(brand_registry.luminance(tint), brand_registry.luminance(page))
+        self.assertLess(brand_registry.luminance(tint), brand_registry.luminance(accent))
+
+    # ==================== TYPEFACE TESTS ====================
+
+    def test_givenRegistryTypefaces_whenHashed_thenEveryFileMatchesSha256Sums(self):
+        # When
+        problems = brand_registry.font_problems()
+
+        # Then
+        self.assertEqual([], problems)
+        self.assertEqual(['AtkinsonHyperlegibleNext-OFL.txt', 'JetBrainsMono-OFL.txt',
+                          'atkinson-hyperlegible-next-latin-wght.woff2', 'jetbrains-mono-latin-wght.woff2'],
+                         sorted(brand_registry.font_sums()))
+
+    def test_givenChangedOrUnrecordedTypefaceFile_whenChecked_thenEachReported(self):
+        # Given: a copy of the typefaces with one byte of a font changed and an unrecorded file
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch) / 'fonts'
+            shutil.copytree(brand_registry.FONTS_DIR, directory)
+            font = directory / 'jetbrains-mono-latin-wght.woff2'
+            data = bytearray(font.read_bytes())
+            data[-1] ^= 0x01
+            font.write_bytes(bytes(data))
+            (directory / 'Extra-Italic.woff2').write_bytes(b'unrecorded')
+
+            # When
+            problems = brand_registry.font_problems(directory)
+
+        # Then
+        self.assertEqual(2, len(problems))
+        self.assertTrue(any('jetbrains-mono-latin-wght.woff2' in problem for problem in problems))
+        self.assertTrue(any('Extra-Italic.woff2' in problem for problem in problems))
+
+    def test_givenTypefaceLicences_whenRead_thenSilOpenFontLicence11WithoutReservedFontName(self):
+        for name in ('AtkinsonHyperlegibleNext-OFL.txt', 'JetBrainsMono-OFL.txt'):
+            # When
+            licence = (brand_registry.FONTS_DIR / name).read_text(encoding='utf-8')
+
+            # Then
+            self.assertIn('SIL Open Font License, Version 1.1', licence, name)
+            self.assertNotIn('Reserved Font Name', licence.split('\n')[0], name)
+
+    def test_givenRegistryFontFamilies_whenRead_thenSelfHostedFaceAndItsMetricFallbackFirst(self):
+        # When
+        sans = TOKENS['primitives'][('font', 'sans')]['$value']
+        mono = TOKENS['primitives'][('font', 'mono')]['$value']
+
+        # Then: the faces the subsets are, each followed by its size-adjusted fallback face
+        self.assertEqual(['Atkinson Hyperlegible Next', 'Atkinson Fallback'], sans[:2])
+        self.assertEqual(['JetBrains Mono', 'JetBrains Mono Fallback'], mono[:2])
 
     # ==================== REHEARSAL TESTS ====================
 
@@ -374,8 +648,8 @@ class BuildBrandTest(unittest.TestCase):
         rebranded = build_brand.outputs(build_brand.sentinel_brand(BRAND), FROZEN, TOKENS)
 
         # Then
-        self.assertEqual(current['brand/generated/tokens.css'], rebranded['brand/generated/tokens.css'])
-        self.assertEqual(current['brand/generated/tokens.json'], rebranded['brand/generated/tokens.json'])
+        for relative in [*build_brand.TOKEN_OUTPUTS, *(path for path in current if path.startswith(build_brand.DASHBOARD_FONTS))]:
+            self.assertEqual(current[relative], rebranded[relative], relative)
 
     def test_givenSentinelBrand_whenSwapped_thenMarketingOriginReplacedAndIndexingKept(self):
         # When

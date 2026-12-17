@@ -53,7 +53,7 @@
 }
 
 .secondary:hover:not(:disabled, [aria-disabled='true']) {
-  background: var(--hr-color-surface-sunken);
+  background: var(--hr-color-surface-hover);
   color: var(--hr-color-text);
 }
 
@@ -75,7 +75,7 @@
 }
 
 .ghost:hover:not(:disabled, [aria-disabled='true']) {
-  background: var(--hr-color-surface-sunken);
+  background: var(--hr-color-surface-hover);
   color: var(--hr-color-text);
 }
 

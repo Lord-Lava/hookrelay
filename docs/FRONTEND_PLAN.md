@@ -147,7 +147,7 @@ frontend/
       (dashboard)/...         authenticated pages, one folder per Section 6 row (the group name is not part of any URL)
       (dashboard)/onboarding/page.tsx  first organization; the protected page of the standalone-server check and F.3's e2e journeys since F.4 deleted F.2's `/auth-check` placeholder
     components/               presentational components (no data access; one folder per component with its CSS Module; F.4)
-    styles/                   tokens.css (docs/design/dashboard.md C.1), globals.css, fonts.ts (next/font/local) and fonts/ (InterVariable.woff2, OFL.txt, SHA256SUMS; F.4)
+    styles/                   tokens.generated.css (the brand registry's colours and font stacks, generated), tokens.css (docs/design/dashboard.md C.1), fonts.css, globals.css and fonts/ (the registry's typefaces, their licences and SHA256SUMS; MW-Q24, 2026-12-16)
     server/                   'server-only' modules
       config.ts               loadConfig(): environment and secret files, zod-validated, memoised (never at import time)
       log.ts                  structured JSON logger with a redaction list (F.2 H.10)

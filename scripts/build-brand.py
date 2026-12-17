@@ -12,11 +12,19 @@ Outputs (brand/check-scope.json lists the same set under "generated"):
                                                   verifyEmail false
   brand/generated/tokens.css                      the design tokens as --hr-* custom properties
   brand/generated/tokens.json                     the same tokens resolved, with every contrast ratio
+  brand/generated/contrast.md                     the contrast record: every pair in both themes
+  frontend/src/styles/tokens.generated.css        the dashboard's colours, font stacks and legacy names
+  frontend/src/styles/fonts/                      byte copies of brand/assets/fonts/ (the dashboard's
+                                                  Docker build context is frontend/)
+  docs-site/src/styles/brand-tokens.css           the documentation site's Starlight colours
 
 Token gates (any failure stops the build): every token has a known type and a valid value, every
-alias resolves to a primitive, both themes define the same roles, every role is a colour, every pair
-of brand/tokens/contrast-pairs.json meets its minimum in both themes, and no token file names the
-brand.
+alias resolves to a primitive, both themes define the same roles, every role is a colour, every
+legacy alias of brand/tokens/legacy-aliases.json names a role of both themes, every pair
+of brand/tokens/contrast-pairs.json meets its minimum in both themes, no token file names the
+brand, every pair of the documentation site's Starlight mapping (brand/tokens/docs-starlight.json)
+meets its minimum in both themes, and every file of the shared typefaces (brand/assets/fonts/) has the SHA-256 that its
+SHA256SUMS records, with no unrecorded file beside them.
 
 Usage:
   scripts/build-brand.py             write every output that changed
@@ -231,6 +239,7 @@ def token_problems(tokens):
             reference = brand_registry.ALIAS.match(token['$value'])
             if reference and tuple(reference[1].split('.')) not in primitives:
                 problems.append(f'theme {theme}: role {dotted(path)} must name a primitive')
+    problems += alias_problems(tokens)
     if problems:
         return problems
     for pair in tokens['pairs']:
@@ -245,6 +254,29 @@ def token_problems(tokens):
             if ratio < pair['minimum']:
                 problems.append(f'contrast {theme}: {pair["use"]}: {pair["foreground"]} on {pair["background"]} is'
                                 f' {ratio:.2f}:1, below {pair["minimum"]}:1')
+    return problems
+
+
+def registry_css_names(tokens):
+    """Every custom property the registry itself defines (primitives and theme roles)."""
+    return ({css_name(path, True) for path in tokens['primitives'] if path[0] != 'breakpoint'}
+            | {css_name(path, False) for theme in ('dark', 'light') for path in tokens[theme]})
+
+
+def alias_problems(tokens):
+    """The legacy aliases' violations: each names a role of both themes, and none is named like a
+    registry custom property (it would shadow that property or point it at itself)."""
+    problems = []
+    defined = registry_css_names(tokens)
+    for name, target in tokens['aliases'].items():
+        if not isinstance(name, str) or not brand_registry.SEGMENT.match(name):
+            problems.append(f'legacy alias {name!r}: not a lower-case hyphenated name')
+            continue
+        if CSS_PREFIX + name in defined:
+            problems.append(f'legacy alias {name}: {CSS_PREFIX}{name} is already a registry custom property')
+        path = tuple(target.split('.')) if isinstance(target, str) else ()
+        if any(path not in tokens[theme] for theme in ('dark', 'light')):
+            problems.append(f'legacy alias {name}: {target!r} is not a role of both themes')
     return problems
 
 
@@ -268,19 +300,29 @@ def css_block(declarations, indent):
     return lines
 
 
+def role_lines(tokens, theme):
+    """(path, declaration) of every role of a theme, each naming its primitive's custom property."""
+    lines = []
+    for path, token in tokens[theme].items():
+        reference = brand_registry.ALIAS.match(token['$value'])
+        value = f'var({css_name(tuple(reference[1].split(".")), True)})' if reference else token['$value']
+        lines.append((path, f'{css_name(path, False)}: {value};'))
+    return lines
+
+
+def theme_blocks(tokens):
+    """The dark (default), light and system-on-a-light-device rule sets of the theme roles."""
+    return [':root,', ":root[data-theme='dark'] {", '  color-scheme: dark;', '', *css_block(role_lines(tokens, 'dark'), '  '),
+            '}', '', ":root[data-theme='light'] {", '  color-scheme: light;', '', *css_block(role_lines(tokens, 'light'), '  '),
+            '}', '', '@media (prefers-color-scheme: light) {', "  :root[data-theme='system'] {", '    color-scheme: light;', '',
+            *css_block(role_lines(tokens, 'light'), '    '), '  }', '}']
+
+
 def tokens_css(tokens):
     primitives = tokens['primitives']
     primitive_lines = [(path, f'{css_name(path, True)}: {literal_text(token)};') for path, token in primitives.items()
                        if path[0] != 'breakpoint']
     durations = [(path, f'{css_name(path, True)}: 0ms;') for path in primitives if path[0] == 'duration']
-
-    def role_lines(theme):
-        lines = []
-        for path, token in tokens[theme].items():
-            reference = brand_registry.ALIAS.match(token['$value'])
-            value = f'var({css_name(tuple(reference[1].split(".")), True)})' if reference else token['$value']
-            lines.append((path, f'{css_name(path, False)}: {value};'))
-        return lines
 
     note = ' * ' + '\n * '.join(wrap(GENERATED_NOTE, 97))
     out = ['/* ' + note[3:], ' *',
@@ -290,11 +332,133 @@ def tokens_css(tokens):
            ' * surface owns (layout widths, shadows, a motion pause control) stay in that surface\'s own CSS.',
            ' */', ':root {', *css_block(primitive_lines, '  '), '}', '',
            '@media (prefers-reduced-motion: reduce) {', '  :root {', *css_block(durations, '    '), '  }', '}', '',
-           ':root,', ":root[data-theme='dark'] {", '  color-scheme: dark;', '', *css_block(role_lines('dark'), '  '), '}', '',
-           ":root[data-theme='light'] {", '  color-scheme: light;', '', *css_block(role_lines('light'), '  '), '}', '',
-           '@media (prefers-color-scheme: light) {', "  :root[data-theme='system'] {", '    color-scheme: light;', '',
-           *css_block(role_lines('light'), '    '), '  }', '}']
+           *theme_blocks(tokens)]
     return '\n'.join(out) + '\n'
+
+
+DASHBOARD_NOTE = (
+    "The dashboard's colours and typefaces from the brand registry (maintainer decision MW-Q24): the"
+    " colour primitives and the two font stacks on :root; the dark theme (the default, also for a document"
+    " without data-theme) on :root and [data-theme='dark']; the light theme under [data-theme='light'] and,"
+    " for [data-theme='system'], under prefers-color-scheme: light; last, on :root, the dashboard's own names"
+    " that differ from the registry's (brand/tokens/legacy-aliases.json), each reading its role. Everything"
+    " else the dashboard uses (space, sizes, type scale, weights, radii, motion, the backdrop and the"
+    " shadows) is its own, in tokens.css beside this file. @font-face rules: fonts.css.")
+
+
+def dashboard_tokens_css(tokens):
+    """frontend/src/styles/tokens.generated.css: what the dashboard takes from the registry."""
+    primitives = tokens['primitives']
+    primitive_lines = [(path, f'{css_name(path, True)}: {literal_text(token)};') for path, token in primitives.items()
+                       if path[0] == 'color' or path[:2] in (('font', 'sans'), ('font', 'mono'))]
+    alias_lines = [f'  {CSS_PREFIX}{name}: var({css_name(tuple(role.split(".")), False)});'
+                   for name, role in tokens['aliases'].items()]
+    note = ' * ' + '\n * '.join(wrap(GENERATED_NOTE, 97) + [''] + wrap(DASHBOARD_NOTE, 97))
+    out = ['/* ' + note[3:].replace('\n * \n', '\n *\n'), ' */', ':root {', *css_block(primitive_lines, '  '), '}', '',
+           *theme_blocks(tokens), '', ':root {', *alias_lines, '}']
+    return '\n'.join(out) + '\n'
+
+
+DASHBOARD_FONTS = 'frontend/src/styles/fonts/'
+# The outputs built from the token files and typefaces alone: a rebrand must not change them.
+TOKEN_OUTPUTS = ['brand/generated/tokens.css', 'brand/generated/tokens.json', 'brand/generated/contrast.md',
+                 'frontend/src/styles/tokens.generated.css', 'docs-site/src/styles/brand-tokens.css']
+
+# Starlight's selectors for its dark (default) and light colour scales (@astrojs/starlight/style/props.css).
+DOCS_SELECTORS = {'dark': [':root,', '::backdrop {'], 'light': [":root[data-theme='light'],", "[data-theme='light'] ::backdrop {"]}
+TINT = re.compile(r'^(--sl-[a-z0-9-]+) (\d+)% over (--sl-[a-z0-9-]+)$')
+
+
+def docs_colours(tokens, theme):
+    """{Starlight variable: #rrggbb} of a theme: the mapped scale resolved through the registry, then
+    Starlight's derived variables. Raises BrandError for a role the registry does not have."""
+    colours = {}
+    for name, role in tokens['docs']['themes'][theme].items():
+        value = brand_registry.resolve(tuple(role.split('.')), tokens['primitives'], tokens[theme])
+        if not isinstance(value, str) or not brand_registry.HEX.match(value):
+            raise BrandError(f'{name} -> {role} is not a colour')
+        colours[name] = value
+    derived = tokens['docs']['derived'][theme]
+    for name in derived:
+        source, seen = derived[name], {name}
+        while source in derived and source not in colours:  # one derived from another (bg-sidebar is bg on light)
+            if source in seen:
+                raise BrandError(f'{name}: derived variables form a cycle')
+            seen.add(source)
+            source = derived[source]
+        if source not in colours:
+            raise BrandError(f'{name} derives from {source}, which is not mapped')
+        colours[name] = colours[source]
+    return colours
+
+
+def docs_colour(spec, colours):
+    """The colour of a pair member: a variable, or 'A N% over B' (Starlight's color-mix tint)."""
+    tint = TINT.match(spec)
+    names = (tint[1], tint[3]) if tint else (spec,)
+    unknown = [name for name in names if name not in colours]
+    if unknown:
+        raise BrandError(f'unknown Starlight colour {unknown[0]}')
+    if not tint:
+        return colours[spec]
+    top, share, base = colours[tint[1]], int(tint[2]) / 100, colours[tint[3]]
+    mixed = [round(int(top[index:index + 2], 16) * share + int(base[index:index + 2], 16) * (1 - share))
+             for index in (1, 3, 5)]
+    return '#' + ''.join(f'{channel:02x}' for channel in mixed)
+
+
+def docs_problems(tokens):
+    """The documentation site's colour gates: every mapped role resolves in its theme, both themes map
+    the same scale (light may add gray-7, which Starlight defines in light only), and every pair meets
+    its minimum in both themes."""
+    problems, colours = [], {}
+    for theme in ('dark', 'light'):
+        try:
+            colours[theme] = docs_colours(tokens, theme)
+        except BrandError as error:
+            problems.append(f'docs {theme}: {error}')
+    missing = set(tokens['docs']['themes']['dark']) - set(tokens['docs']['themes']['light'])
+    problems += [f'docs light: {name} is mapped in dark only' for name in sorted(missing)]
+    if problems:
+        return problems
+    for pair in tokens['docs']['pairs']:
+        for theme in ('dark', 'light'):
+            try:
+                ratio = brand_registry.contrast(docs_colour(pair['foreground'], colours[theme]),
+                                                docs_colour(pair['background'], colours[theme]))
+            except BrandError as error:
+                problems.append(f'docs contrast {theme}: {pair["use"]}: {error}')
+                continue
+            if ratio < pair['minimum']:
+                problems.append(f'docs contrast {theme}: {pair["use"]}: {pair["foreground"]} on {pair["background"]} is'
+                                f' {ratio:.2f}:1, below {pair["minimum"]}:1')
+    return problems
+
+
+DOCS_NOTE = (
+    "The documentation site's colours from the brand registry (maintainer decision MW-Q24; mapping in"
+    " brand/tokens/docs-starlight.json): Starlight's colour scale under its own selectors, unlayered, so these"
+    " values override its base layer; Starlight derives its other colour variables from them. The typefaces stay"
+    " the system stacks until the documentation performance budget admits web fonts (brand/README.md).")
+
+
+def docs_tokens_css(tokens):
+    """docs-site/src/styles/brand-tokens.css."""
+    note = ' * ' + '\n * '.join(wrap(GENERATED_NOTE, 97) + [''] + wrap(DOCS_NOTE, 97))
+    out = ['/* ' + note[3:].replace('\n * \n', '\n *\n'), ' */']
+    for theme in ('dark', 'light'):
+        colours = docs_colours(tokens, theme)
+        out += [*DOCS_SELECTORS[theme], *(f'  {name}: {colours[name]};' for name in tokens['docs']['themes'][theme]), '}']
+        if theme == 'dark':
+            out.append('')
+    return '\n'.join(out) + '\n'
+
+
+def dashboard_fonts():
+    """{repository path: bytes} of the typefaces the dashboard serves: byte copies of brand/assets/fonts/
+    (its Docker build context is frontend/, so it cannot read the registry's files)."""
+    names = [*brand_registry.font_sums(), 'SHA256SUMS']
+    return {DASHBOARD_FONTS + name: (brand_registry.FONTS_DIR / name).read_bytes() for name in names}
 
 
 def wrap(text, width):
@@ -323,12 +487,43 @@ def tokens_json(tokens):
     return json.dumps(resolved, indent=2) + '\n'
 
 
+def contrast_record(tokens):
+    """brand/generated/contrast.md: every pair of contrast-pairs.json with its ratio in both themes."""
+    primitives = tokens['primitives']
+    rows, lowest = [], {}
+    for number, pair in enumerate(tokens['pairs'], start=1):
+        ratios = {}
+        for theme in ('dark', 'light'):
+            ratios[theme] = brand_registry.contrast(
+                brand_registry.resolve(tuple(pair['foreground'].split('.')), primitives, tokens[theme]),
+                brand_registry.resolve(tuple(pair['background'].split('.')), primitives, tokens[theme]))
+            kind = 'text' if pair['minimum'] >= 4.5 else 'non-text'
+            if (theme, kind) not in lowest or ratios[theme] < lowest[(theme, kind)][0]:
+                lowest[(theme, kind)] = (ratios[theme], number, pair['use'])
+        rows.append(f'| {number} | `{pair["foreground"]}` | `{pair["background"]}` | {ratios["dark"]:.2f}:1 |'
+                    f' {ratios["light"]:.2f}:1 | {number_text(pair["minimum"])}:1 | {pair["use"]} |')
+    summary = [f'- **{theme.capitalize()}, {kind}:** {ratio:.2f}:1 (row {number}, {use})'
+               for theme in ('dark', 'light') for kind in ('text', 'non-text')
+               for ratio, number, use in [lowest[(theme, kind)]]]
+    return '\n'.join([
+        '# Contrast of the design tokens', '',
+        f'<!-- {GENERATED_NOTE} -->', '',
+        'Every foreground and background pair of `brand/tokens/contrast-pairs.json`, resolved in both themes',
+        'and measured with the WCAG 2.x relative-luminance formula (`contrast()` in `scripts/brand_registry.py`).',
+        'Requirements (WCAG 2.2 AA): text 4.5:1, non-text 3:1 (WCAG 1.4.3 and 1.4.11). The build stops when a',
+        'pair is below its minimum in either theme, so every row below meets it. System follows the dark',
+        'column, or the light column on a device that prefers light.', '',
+        '| # | Foreground | Background | Dark | Light | Minimum | Use |',
+        '|---|---|---|---|---|---|---|', *rows, '',
+        'Lowest ratio per theme and kind:', '', *summary, ''])
+
+
 # ---------------------------------------------------------------------------------------------------
 # Build, check and rehearsal.
 
 def outputs(brand, frozen, tokens):
-    """{repository path: text} of every generated output."""
-    problems = token_problems(tokens)
+    """{repository path: text, or bytes for a typeface copy} of every generated output."""
+    problems = token_problems(tokens) + docs_problems(tokens) + brand_registry.font_problems()
     if problems:
         raise BrandError('token gates failed:\n  ' + '\n  '.join(problems))
     return {
@@ -338,15 +533,24 @@ def outputs(brand, frozen, tokens):
         'config/keycloak/hookrelay-realm.local.json': local_realm(brand),
         'brand/generated/tokens.css': tokens_css(tokens),
         'brand/generated/tokens.json': tokens_json(tokens),
+        'brand/generated/contrast.md': contrast_record(tokens),
+        'frontend/src/styles/tokens.generated.css': dashboard_tokens_css(tokens),
+        'docs-site/src/styles/brand-tokens.css': docs_tokens_css(tokens),
+        **dashboard_fonts(),
     }
 
 
 def stale_outputs(root, built):
-    """The outputs whose committed file is missing or differs from the build."""
+    """The outputs whose committed file is missing or differs from the build (bytes for a binary one)."""
     stale = []
-    for relative, text in built.items():
+    for relative, content in built.items():
         path = root / relative
-        if not path.is_file() or path.read_text(encoding='utf-8') != text:
+        if not path.is_file():
+            stale.append(relative)
+        elif isinstance(content, bytes):
+            if path.read_bytes() != content:
+                stale.append(relative)
+        elif path.read_text(encoding='utf-8') != content:
             stale.append(relative)
     return stale
 
@@ -395,14 +599,17 @@ def rehearse(brand, frozen, tokens):
     except (BrandError, render_realm.RenderError) as error:
         return problems + [f'sentinel build: {error}']
     for relative, text in built.items():
+        if isinstance(text, bytes):
+            continue  # the typeface copies, compared with the current build below
         scanned = contract_block_removed(text) if relative == 'docs-site/src/brand.ts' else text
         problems += [f'rehearsal: {relative}:{line}: "{match}" is still the current brand'
                      for line, match in brand_registry.findings(scanned, names, spellings, allowed)]
     current = outputs(brand, frozen, tokens)
-    for relative in ('brand/generated/tokens.css', 'brand/generated/tokens.json'):
+    for relative in TOKEN_OUTPUTS + [path for path in current if path.startswith(DASHBOARD_FONTS)]:
         if built[relative] != current[relative]:
             problems.append(f'rehearsal: {relative} changes with the brand; tokens must not carry it')
     return problems
+
 
 
 def main(argv=None):
@@ -443,7 +650,10 @@ def main(argv=None):
     for relative in stale:
         path = ROOT / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(built[relative], encoding='utf-8')
+        if isinstance(built[relative], bytes):
+            path.write_bytes(built[relative])
+        else:
+            path.write_text(built[relative], encoding='utf-8')
         print(f'build-brand: wrote {relative}')
     print(f'build-brand: {len(built)} outputs, {len(stale)} changed')
     return 0

@@ -266,8 +266,11 @@ which the backend answers 401; until then another tab may still show pages from 
 router cache (Back and Forward), but nothing new is fetched, because every render and action makes
 a console call (review S3). Timestamps show the exact UTC time from the server and switch to relative text with
 a local-time tooltip in the browser (`src/components/RelativeTime`). Styles are CSS Modules over
-the tokens of `src/styles/tokens.css` (design section C) and the self-hosted Inter font
-(`src/styles/fonts/`, checksums in `SHA256SUMS`); icons are `lucide-react`. There is no inline
+the design tokens (design section C): the brand registry's colours and font stacks in the
+generated `src/styles/tokens.generated.css` (`python3 scripts/build-brand.py` writes it; never edit
+it) and the dashboard's own density, radii, motion and shadows in `src/styles/tokens.css`; the
+typefaces are the registry's self-hosted Atkinson Hyperlegible Next and JetBrains Mono
+(`src/styles/fonts.css`, files and checksums in `src/styles/fonts/`); icons are `lucide-react`. There is no inline
 style anywhere: the production CSP refuses them, and ESLint forbids `style` props and `<style>`.
 Links never prefetch (`src/components/Link`): a prefetch from a public page would follow the
 proxy's redirect into `/auth/login`.
@@ -345,7 +348,7 @@ docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}
   only the standalone server, `.next/static`, `public/` and `THIRD-PARTY-NOTICES.txt`, without the
   npm CLI, and raises the Alpine packages Trivy reported to their fixed versions.
 - `scripts/third-party-notices.mjs` writes `THIRD-PARTY-NOTICES.txt` in the build stage: the full
-  licence text of every runtime package and of the Inter font, served at the public route
+  licence text of every runtime package and of both typefaces, served at the public route
   `/third-party-notices` and linked as "Third-party notices" at the foot of every page. The build
   fails when a shipped package has no licence file (and no reviewed source in the script);
   `../scripts/check-frontend.py` rule 11 checks that it covers every runtime lock entry (run it
@@ -370,13 +373,14 @@ docker image inspect --format '{{.Config.User}} {{json .Config.Healthcheck.Test}
 
 ## End-to-end tests
 
-`e2e/` holds the Playwright suite (110 tests, each in Chromium and Firefox). `auth.spec.ts` and
+`e2e/` holds the Playwright suite (111 tests, each in Chromium and Firefox). `auth.spec.ts` and
 `security-headers.spec.ts` (step F.3, moved to the real pages in F.4): sign-in through Keycloak's
 own pages to `/organizations` or `/onboarding`, sign-out with and without
 JavaScript, the session cookie's attributes, no token in browser storage, session fixation, the
 Origin check on sign-out from a same-site origin (`https://app.localhost:8443`, whose forged POST
 carries the session cookie) and from a cross-site one (`https://evil.localhost`), the back button,
-the CSP blocking an injected script, the response headers, the API host's 404 for the console path, the loop breaker
+the CSP blocking an injected script, the response headers, the API host's 404 for the console path, both of the
+brand registry's typefaces served from the dashboard's origin and loaded (MW-Q24), the loop breaker
 with a backend that answers 401, and Caddy's access log without the callback's code and state.
 `organizations.spec.ts` and `invitations.spec.ts` (step F.4): onboarding, a viewer without role
 controls, an admin's crafted "owner" refused by the backend, sixty members paged in order, the
@@ -565,7 +569,7 @@ null-Origin frame test grants Chromium's `local-network-access` permission to it
 (Chromium keeps a public page's frame from reaching the local stack; in production both sites are
 public). A second phase recreates the backend with a mismatched audience and runs only the tests tagged
 `@backend-401`. A phase passes only when every selected browser project ran every test of the phase
-(the count of test declarations in `e2e/*.spec.ts`: 109 and 1 per browser) without a failure, error or
+(the count of test declarations in `e2e/*.spec.ts`: 110 and 1 per browser) without a failure, error or
 skip. It captures the log of every container, the R7.3 receiver's and the fault proxy's included, before the backend is
 recreated (the recreate discards the main phase's backend log) and again at the end, plus the
 receiver's request log files, and scans them for the generated secrets, passwords and tokens and
@@ -718,7 +722,8 @@ See FRONTEND_PLAN section 5.2. After step F.9:
   project's `endpoints/`, `deliveries/` and `events/` pages and the overview's `overview-panels.tsx`
   of F.6; `account/` with its own layout, which picks the shell, from F.7), `healthz/route.ts`;
 - `src/components/` — one folder per component of design section D, with its CSS Module;
-- `src/styles/` — `tokens.css`, `globals.css`, `fonts.ts` and `fonts/` (Inter, OFL, checksums);
+- `src/styles/` — `tokens.generated.css` (generated from the brand registry), `tokens.css`,
+  `fonts.css`, `globals.css` and `fonts/` (the registry's typefaces, OFL licences, checksums);
 - `src/server/` — `config.ts`, `log.ts`, `bff.ts` (the process's stores and clients),
   `errors.ts` (error kinds that survive separate module instances),
   `session/` (store, cookies, verification and refresh, and `idle.ts`, the idle warning's read and

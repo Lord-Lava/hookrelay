@@ -8,6 +8,7 @@ scripts/check-keycloak-realm.py. The matcher is a port of docs-site/scripts/chec
 D-DD29); both read the cases of brand/test-fixtures/brand-matcher.json in their tests, so the two
 cannot drift apart. Standard library only.
 """
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -22,7 +23,13 @@ TOKENS_DIR = BRAND_DIR / 'tokens'
 PRIMITIVES_FILE = TOKENS_DIR / 'primitives.tokens.json'
 THEME_FILES = {'dark': TOKENS_DIR / 'theme.dark.tokens.json', 'light': TOKENS_DIR / 'theme.light.tokens.json'}
 CONTRAST_FILE = TOKENS_DIR / 'contrast-pairs.json'
+ALIASES_FILE = TOKENS_DIR / 'legacy-aliases.json'
+DOCS_FILE = TOKENS_DIR / 'docs-starlight.json'
 MATCHER_FIXTURE = BRAND_DIR / 'test-fixtures' / 'brand-matcher.json'
+FONTS_DIR = BRAND_DIR / 'assets' / 'fonts'
+# Files of FONTS_DIR besides the recorded ones: the checksum list itself and the code points each
+# subset maps (written by brand/tools/fonts/build-fonts.sh, read by the dashboard's coverage test).
+FONT_UNRECORDED = frozenset({'SHA256SUMS', 'coverage.txt'})
 
 
 class BrandError(Exception):
@@ -308,10 +315,14 @@ def flatten(tree, prefix=(), where='tokens'):
 
 
 def load_tokens():
-    """{'primitives': {...}, 'dark': {...}, 'light': {...}, 'pairs': [...]}: the parsed token files."""
+    """{'primitives': {...}, 'dark': {...}, 'light': {...}, 'pairs': [...], 'aliases': {...}, 'docs': {...}}:
+    the parsed token files; 'aliases' maps a dashboard custom-property name (without --hr-) to the role it
+    reads, and 'docs' is the documentation site's Starlight mapping (themes, derived, pairs)."""
     return {'primitives': flatten(read_json(PRIMITIVES_FILE), where=PRIMITIVES_FILE.name),
             **{theme: flatten(read_json(path), where=path.name) for theme, path in THEME_FILES.items()},
-            'pairs': read_json(CONTRAST_FILE)['pairs']}
+            'pairs': read_json(CONTRAST_FILE)['pairs'],
+            'aliases': read_json(ALIASES_FILE)['aliases'],
+            'docs': {key: value for key, value in read_json(DOCS_FILE).items() if key in ('themes', 'derived', 'pairs')}}
 
 
 def resolve(path, primitives, theme=None):
@@ -338,3 +349,38 @@ def contrast(first, second):
     """The WCAG 2.x contrast ratio of two #rrggbb colours."""
     high, low = sorted((luminance(first), luminance(second)), reverse=True)
     return (high + 0.05) / (low + 0.05)
+
+
+# ---------------------------------------------------------------------------------------------------
+# The shared typefaces (brand/assets/fonts/, written by brand/tools/fonts/build-fonts.sh).
+
+def font_sums(directory=FONTS_DIR):
+    """{file name: SHA-256} of the directory's SHA256SUMS ('#' lines are comments)."""
+    sums = {}
+    for line in (Path(directory) / 'SHA256SUMS').read_text(encoding='utf-8').splitlines():
+        if not line.strip() or line.startswith('#'):
+            continue
+        match = re.fullmatch(r'([0-9a-f]{64})  ([A-Za-z0-9._-]+)', line)
+        if not match:
+            raise BrandError(f'{directory}/SHA256SUMS: malformed line {line!r}')
+        sums[match[2]] = match[1]
+    return sums
+
+
+def font_problems(directory=FONTS_DIR):
+    """The typefaces' integrity problems: a recorded file that is missing or has another SHA-256, and a
+    file that SHA256SUMS does not record (another weight or subset would ship unchecked)."""
+    directory = Path(directory)
+    sums = font_sums(directory)
+    problems = []
+    for name, recorded in sums.items():
+        path = directory / name
+        if not path.is_file():
+            problems.append(f'brand/assets/fonts/{name}: recorded in SHA256SUMS but missing')
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != recorded:
+            problems.append(f'brand/assets/fonts/{name}: SHA-256 differs from SHA256SUMS (rebuild with'
+                            ' brand/tools/fonts/build-fonts.sh and review)')
+    for path in sorted(directory.iterdir()):
+        if path.name not in sums and path.name not in FONT_UNRECORDED:
+            problems.append(f'brand/assets/fonts/{path.name}: not recorded in SHA256SUMS')
+    return problems
