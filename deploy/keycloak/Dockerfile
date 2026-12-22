@@ -16,7 +16,7 @@
 # re-pinned on 2026-12-11 to Keycloak's rebuild of the same release; docs/stack-versions.md). Both stages
 # use the same reference (scripts/check-image-pins.py, rule keycloak-same-base): the runtime stage copies
 # /opt/keycloak from the builder and edits its own trust store.
-FROM quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43 AS builder
+FROM quay.io/keycloak/keycloak:26.8.4-1@sha256:2fb894a2f22d48cecaf538fa7c552e6cbd8958dbd4f39f5c2718fbdf37778b17 AS builder
 ENV KC_DB=postgres \
     KC_HEALTH_ENABLED=true \
     KC_METRICS_ENABLED=true \
@@ -24,7 +24,7 @@ ENV KC_DB=postgres \
     KC_VAULT=file
 RUN /opt/keycloak/bin/kc.sh build
 
-FROM quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43
+FROM quay.io/keycloak/keycloak:26.8.4-1@sha256:2fb894a2f22d48cecaf538fa7c552e6cbd8958dbd4f39f5c2718fbdf37778b17
 COPY --from=builder /opt/keycloak/ /opt/keycloak/
 # Java trust without eMudhra (AUTH_PLAN decision D-A21; CVE-2026-91403 in deploy/keycloak/trivyignore.yaml:
 # the JDK still trusts eMudhra intermediates that should be distrusted, and Red Hat will not fix it).
