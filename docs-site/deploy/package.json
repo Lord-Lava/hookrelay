@@ -10,6 +10,6 @@
   },
   "packageManager": "npm@11.21.3",
   "dependencies": {
-    "wrangler": "4.173.1"
+    "wrangler": "4.176.0"
   }
 }
