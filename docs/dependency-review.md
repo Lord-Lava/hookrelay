@@ -1655,6 +1655,11 @@ all 28 entries (AGENTS.md section 4.5). Owner: the maintainer.
 | `eclipse-temurin:25.0.5_8-jdk-noble` | CVE-2026-136270 (USN-9730-1, glibc `gettext()` `OUTPUT_CHARSET` handling in privileged AT_SECURE programs; fixed in 2.39-0ubuntu8.13) | `pkg:deb/ubuntu/libc-bin@2.39-0ubuntu8.12`, `libc6@2.39-0ubuntu8.12`, `locales@2.39-0ubuntu8.12` | Exploitation needs a setuid program run with attacker-chosen environment; the samples run `javac`, `java` and `openssl` as the caller and never run a setuid program, and `no-new-privileges` with no capabilities means none could gain privileges. | A Temurin image with glibc 2.39-0ubuntu8.13 or later. |
 | `golang:1.27.5-alpine3.25` | none (the Go toolchain binaries and Alpine 3.25 packages have no HIGH or CRITICAL finding) | | | |
 
+**Added on 2026-12-26, until 2027-01-09** (approved by the maintainer, decision 432; reasons and controls in
+"Image and npm advisories of 2026-12-26"): CVE-2026-124747 (BusyBox; Node.js, Python and Go images, so Go
+has a finding now), CVE-2026-119586 (`sqlite-libs`; Python), CVE-2026-127109 (`promzard`; Node.js) and
+CVE-2026-150246 (`login`, `passwd`; Temurin).
+
 **Evidence (2026-12-12, macOS arm64, Docker Engine 29.9.3).** `scripts/scan-docs-sample-images.sh`
 with the ignore file: Node.js 0 unsuppressed and 22 suppressed findings, Python 0 and 5, Go 0 and
 0. Temurin: the full scan stopped locally because Trivy's Java database cannot be downloaded through
@@ -2757,3 +2762,77 @@ refuses any other, and any override of the deploy project.
 Verification (2026-12-26): the audit gate exits 0 (2 HIGH before); `npm audit signatures` and `npm ls
 --all` exit 0; lint and 345 unit tests pass in `scripts/run-in-container.sh`; the type check, projection,
 build, gates, rebrand test and internal link check pass in the same pinned image without network.
+
+### Exceptions
+
+**Approved by the maintainer on 2026-12-26:** the Caddy x/net entry by decision 431, every other entry of
+this table by decision 432. A new or widened entry needs a new approval. Owner: the maintainer. Decision 386 covered the Go and x/net entries
+of 2026-12-16 only until 2026-12-30. Each entry names one advisory and exact package versions, and is
+limited to the exact paths where the component is a file in the image.
+
+| File | Image | Advisories | Reachable | Expires |
+|---|---|---|---|---|
+| `deploy/trivyignore.yaml` | Caddy 2.11.9 | CVE-2026-97044 in `golang.org/x/net@v0.60.0` | **yes**, availability only | 2027-01-05 |
+| the same | Caddy 2.11.9 | CVE-2026-97044, -97048, -97049, -97050, -97053 in Go 1.27.3 | no | 2027-01-09 |
+| the same | Caddy 2.11.9 | CVE-2026-116591 (`klauspost/compress`; renewal from 2026-12-30) | no | 2027-01-09 |
+| the same | Caddy 2.11.9, Grafana 13.3.4 | CVE-2026-124747, CVE-2026-38754 (BusyBox 1.37.0-r31) | no | 2027-01-09 |
+| the same | Prometheus v3.16.0, Alertmanager v0.35.1 | the five Go advisories in Go 1.27.3 and 1.27.4; CVE-2026-97044 also in x/net v0.61.0 | not by an untrusted party | 2027-01-09 |
+| the same | Grafana 13.3.4, 13 bundled plugins | the five in Go 1.27.3 (12 plugins) and 1.27.4 (one); CVE-2026-97044 also in x/net v0.62.0 (seven) and v0.63.0 (six) | no | 2027-01-09 |
+| the same | RabbitMQ 4.4.1-management | the five in `usr/bin/pebble`; CVE-2026-150246 (`login.defs`, `passwd`) | no | 2027-01-09 |
+| the same | `python:3.13.18-alpine` | CVE-2026-124747 (BusyBox 1.38.0-r9), CVE-2026-119586 (`sqlite-libs`) | no | 2027-01-09 |
+| `deploy/postgres/trivyignore.yaml` | `hookrelay-postgres` | CVE-2026-146838 (glibc), CVE-2026-137717, -144713, -144715 (krb5), CVE-2026-154739, -154740 (sqlite3) | no | 2027-01-09 |
+| the same | `hookrelay-postgres` | CVE-2026-91094 (dpkg), CVE-2026-119586 (sqlite3): renewals; approved until 2026-12-30 (decision 366) | no | 2027-01-09 |
+| `docs-site/sample-images.trivyignore.yaml` | Node.js, Python, Go and Temurin sample images | CVE-2026-124747, CVE-2026-119586, CVE-2026-127109 (`promzard`), CVE-2026-150246 | no | 2027-01-09 |
+
+### Reachability
+
+All of it is read from source, configuration, package lists and advisories. Nothing was reproduced.
+
+- **Caddy, x/net CVE-2026-97044: reachable.** The risk is availability only. The control is unchanged from
+  2026-12-16: Caddy's CPU limit (0.5 CPU on the app edge, 0.25 CPU on the staging receiver) keeps the
+  backend, the database, the broker and the alerts running while the edge itself can be saturated. It
+  applies only where a release that carries it is deployed. That is v0.4.2, which is not released yet
+  (the newest is v0.4.1), so until then every edge depends on the interim `docker update` command of
+  "Image advisories of 2026-12-16". The maintainer confirmed on 2026-12-26 that this limit is set on the
+  beta and staging Caddy containers and on the staging receiver (decision 431). HookRelay does not build its own Caddy (decision 397), so only an
+  upstream release removes the flaw. The previous entry lapsed on 2026-12-23, and `main` has had no valid
+  exception since.
+- **Caddy, encoding/json CVE-2026-97050: not reachable.** Every `json.Unmarshal` and `NewDecoder` call of
+  the v2.11.9 source reads Caddy's own configuration, its storage volume, the admin API (`admin off`),
+  a command-line helper, the front matter of a template (handler not configured) or a reply of an ACME CA
+  over verified TLS. No configured handler decodes a
+  request or a proxied response.
+- **Content-Type parsing (CVE-2026-97048).** Caddy parses the header of each proxied response, and
+  Prometheus that of each scrape. Both come only from HookRelay's own services.
+- **Prometheus and Alertmanager.** The decoding code exists (Alertmanager's v2 API; Prometheus's
+  relabel-steps parameter), so the argument is exposure: no published port, and the host policy
+  (`deploy/egress/hookrelay-egress.nft`) admits only Prometheus to Alertmanager and Grafana to Prometheus,
+  besides an operator's SSH tunnel. The webhook and email notifiers decode no reply.
+- **Grafana.** The server binary has no Go or x/net finding any more. Of the 13 plugins with findings only
+  the Prometheus data source is enabled; it talks to HookRelay's Prometheus and to Grafana.
+- **BusyBox.** CVE-2026-124747 needs an FTP download that `wget` resumes; the health checks fetch loopback
+  HTTP addresses only. CVE-2026-38754 is in the shell; Caddy starts none, and Grafana's start script reads
+  only the operator's environment and secret file.
+- **shadow (CVE-2026-150246).** It needs a privileged caller of an account tool. RabbitMQ and the samples
+  run without privileges, with `no-new-privileges`, and call none.
+- **hookrelay-postgres.** The krb5 flaws are in the KDC, `kadmind` and `auth_to_local` rules: the image has
+  only the client libraries, no `krb5.conf` and no `gss` authentication, and no PostgreSQL or pgBackRest
+  binary refers to the name-mapping functions. The glibc flaw needs a CP1255 or CP1258 locale; the image has
+  only C, POSIX and UTF-8 ones. No process opens a SQLite database.
+- **Sample images.** They run in CI and on developer machines only, without network, capabilities or a
+  writable root file system, and never start npm, `wget`, `sqlite3` or an account tool.
+
+Removal conditions are in each entry. Entries of the same files that are not in the table keep their
+approval and dates; several expire on 2027-01-04 and need a review before then.
+
+### Verification of the exceptions (2026-12-26)
+
+| Command | Result |
+|---|---|
+| the gate on every image of `scripts/scan-deploy-images.sh --list` with `deploy/trivyignore.yaml`, linux/amd64 and linux/arm64 | exit 0 each: Caddy 0 (22 suppressed), Grafana 0 (93), Prometheus 0 (14), Alertmanager 0 (14), Python 0 (9), RabbitMQ 0 (10) |
+| the gate on every sample image with `docs-site/sample-images.trivyignore.yaml`, both platforms | exit 0 each: Node.js 0 (26), Python 0 (9), Go 0 (3), Temurin 0 (5) |
+| the gate on `hookrelay-postgres` built from this branch with `deploy/postgres/trivyignore.yaml` | exit 0: 0 (79 suppressed) |
+| every entry of the three files compared with the reports of its images | each matches at least one finding |
+
+The images were scanned by the digest of each platform's member, as on 2026-12-16. The process list of a
+running RabbitMQ was not repeated: the pinned digest has not changed since it was read.
