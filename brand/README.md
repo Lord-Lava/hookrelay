@@ -243,8 +243,10 @@ fails the build before any surface copies it.
 
 1. `scripts/build-brand.py` writes `marketing-site/src/config/brand.ts`, the site's only brand module,
    with the export shape the site had (`siteOrigin` from `marketing.origin`) and `indexing.marketing`,
-   which ties its robots meta, its robots header and its `llms.txt` (MW-D22). `check-scope.json` lists
-   it under `generated`.
+   which ties its robots meta, its robots header and its `llms.txt` (MW-D22). The site generates that
+   index (`marketing-site/scripts/llms-txt.ts`) with the home page's description as the summary, which
+   must equal `marketing.description` (its `test/brand.test.ts`), and publishes it only while its flag is
+   `true`. `check-scope.json` lists the module under `generated`.
 2. **Open:** the site replaces its interim token file with `brand/generated/tokens.css` (copied by the
    build step or imported), keeping in its own CSS only what a surface owns: layout widths, section
    gaps, control heights, shadows, the backdrop and the motion pause control. Its contrast test then
@@ -258,13 +260,13 @@ fails the build before any surface copies it.
    (`marketing-site/scripts/rebrand-test.ts`) builds the whole site under it in its gates.
 
 The registry holds what an `llms.txt` index (MW-Q30, decided 2026-12-16: generated at build time and
-published on each site at its public launch, only while that site's indexing flag is true) needs: the product name, each
-site's description (`docs.siteDescription`, `marketing.description`), the origins (the docs host
-and `marketing.origin`) and the indexing flags, so a file is published only while its site's flag is
-`true`. The marketing site generates its index (`marketing-site/scripts/llms-txt.ts`) with the home
-page's description as the summary, which must equal `marketing.description` (its `test/brand.test.ts`), and publishes it only
-while its flag is `true`. The documentation module exports the name, the description and the origins;
-the documentation site has no `llms.txt` yet.
+published on each site at its public launch, only while that site's indexing flag is true) needs: the
+product name, each site's description (`docs.siteDescription`, `marketing.description`), the origins
+(the docs host and `marketing.origin`) and the indexing flags. The documentation site generates its
+index from `docs.siteTitle`, `docs.siteDescription` and the docs host through its brand module
+(`docs-site/scripts/llms-txt.ts`) and publishes it only in an indexable build (`docs-site/src/launch.ts`
+and the build's `release.json`; `indexing.docs` records the same launch for the registry). The
+marketing site reads its values once step 1 above generates its module.
 
 ## Rebrand procedure
 

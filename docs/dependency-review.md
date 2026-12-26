@@ -2839,7 +2839,7 @@ refuses any other, and any override of the deploy project.
   the style inliner, which selects elements through `css-select`.
 - **Removal:** delete the override, the constant and the test when `svgo` resolves a fixed version itself.
 - **Marketing site:** `marketing-site/` has the same override for the same path (its lock must equal this
-  one). Decision 433 does not cover it: it is **PROPOSED** (decision 435), recorded in
+  one), approved by the maintainer on 2026-12-26 (decision 458) and recorded in
   `marketing-site/docs/dependency-review.md`.
 
 Verification (2026-12-26): the audit gate exits 0 (2 HIGH before); `npm audit signatures` and `npm ls

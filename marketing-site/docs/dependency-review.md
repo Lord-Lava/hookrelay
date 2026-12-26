@@ -27,14 +27,14 @@ provenance attestations; `npm audit`: 0 critical, 0 high, 4 moderate (the `svgo`
 `css-what` advisories already recorded for docs-site, build-time only, reached through Astro);
 `node ../frontend/scripts/audit-gate.mjs`: OK with `audit-exceptions.json` `[]`.
 
-## npm override (2026-12-26, PROPOSED)
+## npm override (2026-12-26)
 
 `docs-site` got one npm override on 2026-12-26, `"svgo@4.1.0": {"css-select": "7.0.0"}`, because
 `domutils` 3.2.2 has two HIGH advisories (GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr) with no 3.x fix
 (central register, "npm override: `svgo` 4.1.0 with `css-select` 7.0.0"). This site reaches the same
 package the same way, through `astro` 7.5.1 and `svgo` 4.1.0, and its lock must equal docs-site's, so
 `package.json` has the same override and the lock takes docs-site's entries of that subtree.
-**The maintainer's approval (decision 433) covers docs-site only; this one is PROPOSED (decision 435).**
+**Approved by the maintainer on 2026-12-26 (decision 458),** as decision 433 approved docs-site's.
 
 - `scripts/check-lock.ts` now fails when the `overrides` of the two sites differ, so this one cannot
   grow, and it goes when docs-site's goes (with the first `svgo` that resolves a fixed version itself).
