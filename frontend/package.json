@@ -26,7 +26,7 @@
     "gen:api": "openapi-typescript ../docs/openapi.yaml -o src/server/backend/types.gen.ts"
   },
   "dependencies": {
-    "lucide-react": "1.89.0",
+    "lucide-react": "1.96.0",
     "next": "16.5.0",
     "openid-client": "6.9.1",
     "react": "19.3.1",
@@ -36,9 +36,9 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
-    "@playwright/test": "1.65.2",
-    "@types/node": "26.6.11",
-    "@types/react": "19.3.3",
+    "@playwright/test": "1.66.1",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "eslint": "9.39.5",
     "eslint-config-next": "16.5.0",
