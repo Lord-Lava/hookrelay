@@ -87,7 +87,7 @@ public final class DatabaseUnavailability {
    * Connection-exception SQLSTATEs (class {@code 08}) that mean the connection was lost or could
    * not be opened: {@code 08000} connection exception, {@code 08001} unable to connect, {@code
    * 08003} connection does not exist, {@code 08004} connection rejected, {@code 08006} connection
-   * failure (pgjdbc's I/O errors, including an expired {@code socketTimeout}). pgjdbc 42.7.14's
+   * failure (pgjdbc's I/O errors, including an expired {@code socketTimeout}). pgjdbc 42.7.15's
    * {@code 08S01} is not one: it reports a result larger than {@code maxResultBuffer}, an
    * unexpected end-of-stream message or a failed network-timeout change, which a retry repeats.
    */

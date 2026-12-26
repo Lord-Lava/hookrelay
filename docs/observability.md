@@ -328,19 +328,19 @@ D-11):
 | `logging.structured.format.console` (`LOGGING_STRUCTURED_FORMAT_CONSOLE`) | `ecs` | The console format. An empty value prints Spring Boot's human-readable pattern instead; the `local` profile (Compose, IDE runs) sets it empty. Never empty in production (R8.1 enforces it). |
 | `logging.structured.ecs.service.name` | `hookrelay-api` | `service.name` |
 | `logging.structured.ecs.service.environment` (`HOOKRELAY_ENVIRONMENT`) | `local` | `service.environment`: the deployment (`local`, `staging`, `production`) |
-| `logging.structured.ecs.service.node-name` | `${HOSTNAME}` | `service.node.name`: the container's hostname. Outside a container `HOSTNAME` is usually unset and Boot 4.1.2 still writes an empty `"service":{"node":{}}` object (it always writes `node` and omits only the empty `name`); this is harmless and expected |
+| `logging.structured.ecs.service.node-name` | `${HOSTNAME}` | `service.node.name`: the container's hostname. Outside a container `HOSTNAME` is usually unset and Boot omits `node` (since 4.1.3; earlier versions wrote an empty `node` object) |
 | `logging.structured.json.stacktrace.max-length`, `.root` | `8192`, `last` | `error.stack_trace` is cut after 8,192 characters and prints the root cause last |
 
 `service.version` is the jar manifest's `Implementation-Version` (Spring Boot's
 `spring.application.version`); it is absent when the application runs from classes, as in tests.
 
-A line looks like this (an accepted event, captured by `StructuredLoggingIntegrationTest`; wrapped here):
+A line looks like this (an accepted event, captured by `StructuredLoggingIntegrationTest`; wrapped here, without the empty `node` object that Boot wrote before 4.1.3):
 
 ```json
 {"@timestamp":"2026-12-02T17:30:26.034146Z","log":{"level":"INFO",
  "logger":"com.hookrelay.event.application.EventIngestionService"},
  "process":{"pid":79633,"thread":{"name":"http-nio-auto-5-exec-5"}},
- "service":{"name":"hookrelay-api","environment":"local","node":{}},"message":"Event accepted",
+ "service":{"name":"hookrelay-api","environment":"local"},"message":"Event accepted",
  "projectId":"489c39d4-ff28-47ca-adfb-14caae6e4d09","requestId":"test-req-001",
  "eventId":"fb920752-591d-4736-9092-7938c7152ab9","duplicate":false,"payloadBytes":14,
  "ecs":{"version":"8.11"}}

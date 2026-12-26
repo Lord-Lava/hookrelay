@@ -688,7 +688,8 @@ The explicit `com.rabbitmq:amqp-client` 5.34.0 override is justified in "Securit
 above (four High advisories fixed by 5.33.0 to 5.34.0; the Boot 4.1.2 BOM manages 5.31.0) and by the
 comment in `backend/build.gradle.kts`. State on 2026-12-04: three newer MODERATE advisories apply to
 5.34.0 (see "Software-composition scanning without an NVD key"); removal condition: a Boot release
-that manages a fixed `amqp-client`, or the next reviewed upgrade to 5.36.1 or later.
+that manages a fixed `amqp-client`, or the next reviewed upgrade to 5.36.1 or later. Removed on
+2026-12-26 with Spring Boot 4.1.4 (section "Spring Boot 4.1.4" below).
 
 ### Netty decision
 
@@ -735,6 +736,7 @@ test report were kept on the workstation and are not committed), and no `NettyAb
 exists. Tracking obligation: the eleven jars stay in the SBOM and in every scan; `scripts/check-dependency-records.py`
 requires this section. Revisit when `amqp-client` no longer touches Netty classes in its constructor
 or Netty becomes optional upstream; re-run the experiment in the amqp-client upgrade step.
+Update 2026-12-26: 5.37.1 meets this condition; see "Spring Boot 4.1.4" below for the follow-up.
 
 ### Provenance re-review of the verification metadata
 
@@ -2412,3 +2414,191 @@ MW.2 (decision 133; its record is in `marketing-site/docs/dependency-review.md` 
 | Owner | The maintainer. |
 | Review date | 2027-03-16 (90 days), and whenever Google Fonts changes or removes the family. |
 | Removal condition and fallback | Remove the face if Google Fonts withdraws or replaces the family, if an advisory names this file, or if the maintainer declines this exception; the fallback is IBM Plex Sans (OFL), one change to `font.sans` and `brand/tools/fonts/SOURCES` plus a rebuild. |
+
+## Spring Boot 4.1.4 - 2026-12-26 (Spring Boot, Tomcat and Spring Security advisories)
+
+Security upgrade of the backend from Spring Boot 4.1.2 to 4.1.4 (AGENTS.md sections 2.1, 2.2 and
+4.2 to 4.5). It supersedes "Fixed: RabbitMQ AMQP client" and "Override record - amqp-client 5.34.0"
+above: the override is gone.
+
+### Advisories and reason
+
+OSV `querybatch` over the 164 coordinates of `backend/gradle.lockfile`, 2026-12-26:
+
+| Component | Advisory | Severity (OSV) | Fixed in | Before | After |
+|---|---|---|---|---|---|
+| `spring-boot-security` | CVE-2026-59414, GHSA-qrf8-rpgm-gx6r | Critical | 4.1.3 | 4.1.2 | 4.1.4 |
+| `tomcat-embed-core` | CVE-2026-118028, GHSA-hjgg-fgrg-v37h | Critical | 11.0.29 | 11.0.27 | 11.0.30 |
+| `spring-security-web` | CVE-2026-59273, GHSA-jvvm-h938-83p5 | Moderate | 7.1.3 | 7.1.2 | 7.1.4 |
+| `amqp-client` | CVE-2026-106123, GHSA-h6w7-qmcm-q6xr | Moderate | 5.35.0 | 5.34.0 | 5.37.1 |
+| `amqp-client` | CVE-2026-106122, GHSA-7822-rcf6-97fx | Moderate | 5.36.0 | 5.34.0 | 5.37.1 |
+| `amqp-client` | CVE-2026-106121, GHSA-cqgh-8p3p-mx4m | Moderate | 5.36.1 | 5.34.0 | 5.37.1 |
+
+Six OSV findings before, none after. Spring Boot 4.1.3 is not enough: its BOM still manages Tomcat
+11.0.27. 4.1.4 (2026-12-18) is the latest 4.1.x patch; the 4.2 line is a separate decision.
+
+The vendors' release notes name further fixes that OSV did not match to these coordinates on
+2026-12-26 (it had no record under these CVE numbers). The upgrade takes all of them. The last column
+is a search of `backend/src/main` for the affected feature, not an exploitability analysis:
+
+| Release | CVEs | Feature and use in HookRelay |
+|---|---|---|
+| Spring Framework 7.0.11 | CVE-2026-59389, -59393, -59418 | WebFlux: not used. |
+| | CVE-2026-59390, -59391, -59392 | WebSocket and STOMP: not used. |
+| | CVE-2026-59430, -59431 | User-supplied SpEL: none found. |
+| | CVE-2026-59394 | `UrlHandlerFilter`: not used. |
+| | CVE-2026-59374 | `DataBinder` allowed or disallowed fields: none configured. |
+| | CVE-2026-59398 | Media type from a query parameter: not configured. |
+| | CVE-2026-59429 | `PathPattern` with a `{name:regex}` variable: no mapping uses one. |
+| | CVE-2026-59419 | Observations of HTTP client requests whose method comes from untrusted input: HookRelay uses `RestClient` with methods fixed in code, as far as this search shows. |
+| Spring Security 7.1.3 | CVE-2026-59330, -59331, -59333 | WebAuthn, RSocket, `IpAddressMatcher`: not used. |
+| | CVE-2026-59329 | No description found on 2026-12-26: not assessed. |
+| Spring AMQP 4.1.3 | CVE-2026-59404 | Conversion of nested message headers: the fan-out consumer's listener container converts message properties. Possibly relevant; publishing needs broker credentials. |
+| | CVE-2026-59395, -59403 | Mapping to Spring Messaging headers, `@AmqpListener`: not used. |
+| Spring AMQP 4.1.4 | CVE-2026-59474 | State cache of the stateful retry interceptor: not used. |
+| | CVE-2026-59476, -59477 | Fatal messages and conversion failures in consumers; no advisory text found: not assessed, treat as possibly relevant. |
+| pgJDBC 42.7.15 | A "Security" section without CVE numbers | The driver is used for every query, with parameterized SQL. Not assessed item by item. |
+
+### Versions
+
+| Component | Previous | New |
+|---|---|---|
+| Spring Boot (BOM, starters, Gradle plugin) | 4.1.2 | 4.1.4 |
+| Spring Framework | 7.0.10 | 7.0.12 |
+| Spring Security | 7.1.2 | 7.1.4 |
+| Spring AMQP | 4.1.2 | 4.1.4 |
+| Tomcat (embed core, el, websocket) | 11.0.27 | 11.0.30 |
+| Jackson | 3.1.7 | 3.1.9 |
+| Micrometer | 1.17.2 | 1.17.4 |
+| PostgreSQL JDBC | 42.7.14 | 42.7.15 |
+| RabbitMQ `amqp-client` | 5.34.0 (override) | 5.37.1 (BOM) |
+| Netty (eleven jars) | 4.2.19.Final | 4.2.22.Final |
+| Hibernate Validator | 9.1.5.Final | 9.1.6.Final |
+| Log4j API and `log4j-to-slf4j` | 2.25.5 | 2.25.6 |
+| Byte Buddy, json-smart and accessors-smart, ASM (test only) | 1.18.15, 2.6.0, 9.7.1 | 1.18.17, 2.6.1, 9.11.1 |
+
+Unchanged: Flyway 12.4.0, HikariCP 7.0.2, nimbus-jose-jwt 10.9.1, Testcontainers 2.0.5, Apache
+HttpClient 5.6.5.
+
+Release notes: Spring Boot [4.1.3](https://github.com/spring-projects/spring-boot/releases/tag/v4.1.3)
+and [4.1.4](https://github.com/spring-projects/spring-boot/releases/tag/v4.1.4); Spring Framework
+[7.0.11](https://github.com/spring-projects/spring-framework/releases/tag/v7.0.11) and
+[7.0.12](https://github.com/spring-projects/spring-framework/releases/tag/v7.0.12); Spring Security
+[7.1.3](https://github.com/spring-projects/spring-security/releases/tag/7.1.3) and
+[7.1.4](https://github.com/spring-projects/spring-security/releases/tag/7.1.4); Spring AMQP
+[4.1.3](https://github.com/spring-projects/spring-amqp/releases/tag/v4.1.3) and
+[4.1.4](https://github.com/spring-projects/spring-amqp/releases/tag/v4.1.4);
+[pgJDBC 42.7.15](https://github.com/pgjdbc/pgjdbc/releases/tag/REL42.7.15);
+[RabbitMQ Java client 5.37.1](https://github.com/rabbitmq/rabbitmq-java-client/releases/tag/v5.37.1)
+(and 5.35.0, 5.36.0, 5.37.0); Tomcat 11.0.30 changelog (`webapps/docs/changelog.xml` of the
+`apache/tomcat` tag). Compatibility: the
+[Spring Boot 4.1 system requirements](https://docs.spring.io/spring-boot/4.1/system-requirements.html)
+state Java 17 to 27 and Gradle 8.14 or later and 9.x; Java 25 and Gradle 9.9.3 are unchanged.
+
+### Reachability of the three framework advisories in 4.1.2
+
+A static reading of the source, the published library sources and the advisories. Nothing was
+reproduced or probed, and no test sends input shaped for these advisories.
+
+- **CVE-2026-59414** (`EndpointRequest`, `PathRequest`): no use in `backend/src`. Spring Boot itself
+  uses `EndpointRequest` in one servlet auto-configuration, `ManagementWebSecurityAutoConfiguration`,
+  which `@ConditionalOnDefaultServletWebSecurity` switches off when the application declares a
+  `SecurityFilterChain` bean. `SecurityConfiguration.defaultSecurityFilterChain` always declares
+  one, with `AnyRequestMatcher`; the console chain matches with `HttpSecurity.securityMatcher` path
+  patterns. Read as not reachable.
+- **CVE-2026-118028** (`RewriteValve`): no valve is added in `backend/src`, and no class of the
+  resolved Spring Boot 4.1.4 jars refers to `RewriteValve`. Read as not reachable.
+- **CVE-2026-59273** (`ELRequestMatcher`): no use in `backend/src`; in the resolved Spring Security
+  7.1.4 jars only the class itself, its context and `RequestMatcherEditor` (a property editor for
+  string values) refer to it. Read as not reachable.
+
+The upgrade does not depend on this reading: a later configuration change could make any of them
+reachable.
+
+### Overrides re-checked
+
+- **`amqp-client`: override removed.** It was added on 2026-11-20 because the 4.1.2 BOM managed a
+  client with four High advisories (fixed by 5.33.0 to 5.34.0). The 4.1.2 BOM manages 5.30.0, and
+  `spring-rabbit` 4.1.2 raised the resolved version to 5.31.0, which the older records name. The
+  4.1.4 BOM manages 5.37.1, above every fixed version. Removed with it: the catalog key
+  `rabbitmqAmqpClient`, the three exceptions of
+  `backend/osv-scanner.toml`, and the key's entries in `scripts/check-dependency-records.py` and
+  `scripts/check-stack-versions.py`. The client is still a compile dependency through
+  `spring-boot-starter-amqp`, and its row in `docs/stack-versions.md` is still compared with the lockfile.
+- **`httpclient5` 5.6.5: kept.** The 4.1.4 BOM manages the same 5.6.5, so the pin changes nothing and
+  keeps its recorded purpose, a floor for the SSRF-critical client ("Admission review - httpclient5
+  5.6.5").
+- **Lombok 1.18.48: kept.** Not managed by the BOM.
+- **Netty: still on the classpath.** "Netty decision" above rests on the 5.34.0 `ConnectionFactory`
+  constructor loading a Netty class. 5.35.0 added the possibility to exclude Netty, and the 5.37.1
+  source creates `NettyConfiguration` lazily, so the condition for revisiting that decision is met.
+  The exclusion experiment was not repeated in this security upgrade, which changes versions only.
+  Follow-up owner: platform engineering; proposed review date 2027-01-31 (the date the removed
+  `amqp-client` exceptions carried).
+- **Dependency-Check suppression for `spring-boot-loader-tools`: moved, not widened.** The entry for
+  the confirmed false positive CVE-2022-31691 matches one SHA-1, so 4.1.4 would have escaped it. It
+  now names the SHA-1 published for 4.1.4 (`14dd4b60…27fb`); CVE, owner and expiry (2027-02-20) are
+  unchanged. The other suppressed components did not change.
+
+### Behaviour changes reviewed
+
+| Change | Effect on HookRelay |
+|---|---|
+| Boot 4.1.4: gRPC reflection is off by default (the only "Attention Required" item) | None: no gRPC. |
+| Boot 4.1.3: ECS logs omit empty `service` and `service.node` objects | A process without `HOSTNAME` no longer writes `"node":{}`. Containers set `HOSTNAME`, so deployed logs keep `service.node.name`. `docs/observability.md` updated. |
+| Boot 4.1.3: new `server.tomcat.max-locale-count`, default 10 | Same limit as Tomcat 11.0.27; since 11.0.28 further locales are ignored instead of raising an exception. No HookRelay code reads the locale. It is the only `server.tomcat.*` key added since 4.1.2, so `hookrelay.http.tomcat.*` stays necessary. |
+| Boot 4.1.3: RabbitMQ address parsing, TLS default port and SSL-bundle handling | None: HookRelay sets `host` and `port`, not `addresses`, and uses no TLS to the broker in the packaged configuration. |
+| Boot 4.1.3 and 4.1.4: config-tree values are decoded with a fixed charset, and hidden paths are judged relative to the imported directory | None expected: `application-prod.yml` imports `/run/secrets/`, and Java 25 already defaults to UTF-8. |
+| Tomcat 11.0.30: a request target too long for the request-line buffer is answered 414 instead of 400 | Visible to such a client only. Tomcat answers before the application; no HookRelay document or test names the old status. |
+| pgJDBC 42.7.15: an `ssl` value other than `true`, `false` or empty is refused | None: the packaged URLs set no `ssl` parameter. The code that reads `socketTimeout` is unchanged. |
+| `amqp-client` 5.35.0 to 5.37.1: a channel is closed after an RPC timeout; TLS 1.3 preferred | No code change. Channels are managed by Spring AMQP; the broker tests cover publishing, confirms and consumption. |
+| Spring AMQP 4.1.3 and 4.1.4: limits on header nesting, consumers survive conversion failures, connection-limit fixes | No code change; covered by the broker tests. |
+| Jackson 3.1.8 and 3.1.9: number-length limits when a string node is coerced to a number | None found: float handling (`USE_BIG_DECIMAL_FOR_FLOATS`) is unchanged and `CanonicalNumberFormTest` passes. |
+
+Deprecations: compilation with `-Xlint:all` reports none in a Spring Boot, Spring Framework, Spring
+Security, Spring AMQP or `amqp-client` API. The `[deprecation]` warnings in the transport are Apache
+HttpClient's, whose version did not change.
+
+### Lock state and verification metadata
+
+- `./gradlew dependencies --write-locks`: the coordinates and their configurations are the same as
+  before in `gradle.lockfile` (164) and `buildscript-gradle.lockfile` (147); only versions differ,
+  and each new version is the BOM's or comes from a managed library's own metadata (ASM from
+  `accessors-smart` 2.6.1). `settings-gradle.lockfile` is unchanged.
+- `--write-verification-metadata sha256`: 122 components (370 artifacts) added, the 121 components
+  they replace removed, no checksum of a kept entry changed; 1,315 artifacts in total. Gradle does
+  not record the POMs of modules that publish Gradle metadata, nor source jars, although the
+  previous entries had them and `dependencyCheckAnalyze` resolves the POMs; 66 POMs and 82 source jars
+  were therefore resolved through Gradle with a local init script. The additional BOM and parent
+  POMs (`groovy-bom` 4.0.33, `jackson-bom` 2.19.4, `jackson-parent` 2.19.3, `com.fasterxml:oss-parent`
+  69) come from the Log4j 2.25.6 parent POM.
+- Provenance: before the replaced entries were removed, `scripts/verify-dependency-provenance.py`
+  matched **1,684 of 1,684** artifacts with the official repositories: 1,198 against the published
+  `.sha256`, 486 by hashing the official download (no `.sha256` is published for them). As in the earlier
+  reviews, `fetch` was routed through `curl` with certificate verification on, because Python's TLS
+  store does not trust the workstation's inspection proxy; CI runs the script as is.
+- An independent generation from empty metadata and an empty Gradle cache produced no component or
+  hash that the committed file lacks, and a build with the committed file, an empty cache and
+  strict verification passed.
+
+### Verification (2026-12-26, macOS arm64, Temurin 25.0.5+8, Docker Engine 29.9.3)
+
+| Command | Result |
+|---|---|
+| `./gradlew --no-daemon --no-build-cache clean check bootJar` | Passed: `test` 5,405 tests, `e2eTest` 51 tests, zero failures, errors and skips (PostgreSQL 18.7, RabbitMQ 4.4.1 and Keycloak containers) |
+| `./gradlew cyclonedxBom resolveDependencies` | Passed |
+| `bootJar` content | Contains `tomcat-embed-core` 11.0.30, `spring-boot-security` 4.1.4, `spring-security-web` 7.1.4, `amqp-client` 5.37.1 and `postgresql` 42.7.15 |
+| OSV API `querybatch` over `backend/gradle.lockfile` | 0 findings (6 before) |
+| The `scripts/check-*.py` gates of the `verify.yml` step list | Passed |
+| `python3 -m unittest discover -s scripts -p 'test_*.py'` | 1,985 tests, 283 failures or errors on this macOS workstation, all in the deploy and game-day script tests, which this change does not touch. Each of them also fails on the unchanged base commit there. The tests of the changed checkers pass; CI (Linux) is the authority for the rest |
+
+Not verified locally: `dependencyCheckAnalyze` (no NVD database or key on the workstation), the
+OSV-Scanner action (the OSV API was queried instead), the application image build, its Trivy scan
+and the Compose smoke tests. CI runs all of them.
+
+Remaining findings: none for the application lockfile. The OSV query over the build-plugin
+classpath (`backend/buildscript-gradle.lockfile`, which the CI `osv-lockfile` job does not scan)
+reports three, the same before and after this upgrade: `guava` 33.7.1-jre (CVE-2026-102554, High),
+`jsoup` 1.23.1 (CVE-2026-75140, High) and `org.json` 20260522 (CVE-2026-59171, Moderate). They come from
+Gradle plugins, not from Spring Boot, and are not in the application or its image. Their handling is a
+separate change.
