@@ -59,6 +59,14 @@ waitlist utility pages `/waitlist/check-email/`, `/confirm/` and `/manage/`, `/4
   widths (320 to 1440 px) at the default size, with 200 % text and with Firefox's reader text size
   doubled, and browser zoom of 200 and 400 %. They fail on page overflow, on content clipped on
   either axis and on scrolling regions that are not named and focusable.
+- **What the e2e suite fixes** (`playwright.config.ts`). Its server sends the headers of
+  `public/_headers`, with two exceptions: the CSP without `upgrade-insecure-requests` (plain HTTP), and,
+  for WebKit only, no `Cross-Origin-Opener-Policy`. With that header WebKit moves the first navigation of
+  every new page to another process, and now and then Playwright 1.65.2's WebKit
+  cancels it and `page.goto` waits for its whole timeout on a blank page. The option is
+  `--webkit-without-opener-policy` of `scripts/serve.ts`; when Playwright is upgraded, try the suite
+  without it. The hero autoplays only on a machine that draws smooth frames, so the tests of its
+  playback give it a fixed core count and frame clock (`e2e/autoplay.ts`).
 - **Deployment.** Local builds and CI use the placeholder origin `https://marketing-site.invalid`.
   Any preview or production deployment (MW.5) must run `npm run check:deployment` before it uploads
   `dist/`. That gate fails on a placeholder or reserved origin or contact, and while

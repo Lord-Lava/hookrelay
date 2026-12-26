@@ -7,7 +7,11 @@
 // Text responses are gzip-compressed when the client accepts it, as the static host compresses
 // them, so budgets are measured on the bytes a reader receives.
 //
-// Usage (from marketing-site/, after the build): node scripts/serve.ts [--port 4322] [--dist DIR]
+// For the end-to-end tests only, --webkit-without-opener-policy leaves Cross-Origin-Opener-Policy out
+// of the responses to WebKit (OPENER_POLICY below says why); every other browser gets it.
+//
+// Usage (from marketing-site/, after the build):
+//   node scripts/serve.ts [--port 4322] [--dist DIR] [--webkit-without-opener-policy]
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { gzipSync } from 'node:zlib';
@@ -81,8 +85,26 @@ export function loopbackPolicy(policy: string): string {
   return policy.split(';').map((directive) => directive.trim()).filter((directive) => directive !== LOOPBACK_DROPPED_DIRECTIVE && directive !== '').join('; ');
 }
 
+/**
+ * The header the end-to-end server leaves out for WebKit. A new page is about:blank, so with this
+ * header its first navigation moves to a new browsing context group, which WebKit does by handing the
+ * response to a second web process. Now and then the WebKit build of Playwright 1.65.2 cancels the load
+ * during that hand-over, before Playwright has seen the request, and Playwright drops the cancellation:
+ * page.goto then waits for its whole timeout on a blank page. Without the header there is no hand-over.
+ */
+export const OPENER_POLICY = 'Cross-Origin-Opener-Policy';
+
+/** Whether a User-Agent is WebKit's own (Chromium's also names AppleWebKit). */
+export function isWebKit(userAgent: string): boolean {
+  return userAgent.includes('AppleWebKit/') && !/Chrom(?:e|ium)\//.test(userAgent);
+}
+
+export interface ServeOptions {
+  webkitWithoutOpenerPolicy?: boolean;
+}
+
 /** Serves a built directory on 127.0.0.1 (port 0: any free port). */
-export function serve(dist: string, port: number): Server {
+export function serve(dist: string, port: number, { webkitWithoutOpenerPolicy = false }: ServeOptions = {}): Server {
   const root = path.resolve(dist);
   const rules = parseHeaders(readFileSync(path.join(root, '_headers'), 'utf8'));
   const server = createServer((request, response) => {
@@ -113,6 +135,7 @@ export function serve(dist: string, port: number): Server {
     // _headers unchanged over HTTPS (test/serve.test.ts checks the committed file keeps it).
     const policy = headers.get('Content-Security-Policy');
     if (policy !== undefined) headers.set('Content-Security-Policy', loopbackPolicy(policy));
+    if (webkitWithoutOpenerPolicy && isWebKit(request.headers['user-agent'] ?? '')) headers.delete(OPENER_POLICY);
     let body = existsSync(file) ? readFileSync(file) : Buffer.from('Not found\n');
     headers.set('Content-Type', TYPES[path.extname(file)] ?? 'application/octet-stream');
     if (COMPRESSIBLE.has(path.extname(file)) && /\bgzip\b/.test(String(request.headers['accept-encoding'] ?? ''))) {
@@ -128,11 +151,19 @@ export function serve(dist: string, port: number): Server {
 }
 
 function main(): void {
-  const { values } = parseArgs({ options: { port: { type: 'string', default: '4322' }, dist: { type: 'string', default: 'dist' } } });
-  const server = serve(values.dist, Number(values.port));
+  const { values } = parseArgs({
+    options: {
+      port: { type: 'string', default: '4322' },
+      dist: { type: 'string', default: 'dist' },
+      'webkit-without-opener-policy': { type: 'boolean', default: false },
+    },
+  });
+  const webkitWithoutOpenerPolicy = values['webkit-without-opener-policy'];
+  const server = serve(values.dist, Number(values.port), { webkitWithoutOpenerPolicy });
   server.on('listening', () => {
     console.log(`serving ${path.resolve(values.dist)} on http://127.0.0.1:${values.port}/`);
     console.log(`local preview only: the CSP of _headers is served without ${LOOPBACK_DROPPED_DIRECTIVE} (plain HTTP on loopback); the host serves it unchanged`);
+    if (webkitWithoutOpenerPolicy) console.log(`end-to-end tests only: WebKit is served without ${OPENER_POLICY}`);
   });
 }
 
