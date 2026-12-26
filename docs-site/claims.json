@@ -836,7 +836,8 @@
         ]
       },
       "pages": [
-        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx",
+        "docs-site/src/content/docs/changelog/v0.4.2.mdx"
       ],
       "since": "0.4.2"
     },
