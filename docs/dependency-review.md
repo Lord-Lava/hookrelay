@@ -2602,3 +2602,129 @@ reports three, the same before and after this upgrade: `guava` 33.7.1-jre (CVE-2
 `jsoup` 1.23.1 (CVE-2026-75140, High) and `org.json` 20260522 (CVE-2026-59171, Moderate). They come from
 Gradle plugins, not from Spring Boot, and are not in the application or its image. Their handling is a
 separate change.
+
+## Image and npm advisories of 2026-12-26
+
+Triggered by the `image-scans` and documentation-site jobs of `Verify`, red on `main` since 2026-12-21
+(runs 50794762077 and 51169877323). Upgrades come first; a finding without a fixed image needs
+an expiring exception that the maintainer approves. Owner: the maintainer.
+
+**CI showed only part of the problem.** After the first failing scan the `image-scans` job skips the
+PostgreSQL, Keycloak and dashboard scans. Run on images built from `main`, the PostgreSQL scan has 18
+unsuppressed findings and the Keycloak scan 11. This section covers them too.
+
+The section of 2026-12-16 lists the two Debian entries of `hookrelay-postgres` (CVE-2026-91094 and
+CVE-2026-119586) as proposed. The maintainer approved them that day, until 2026-12-30 (decision 366).
+
+### Findings on `main` (Trivy database of 2026-12-26 01:21 UTC)
+
+| Image | Unsuppressed | Components |
+|---|---:|---|
+| backend (`hookrelay-review`) | 2, plus Tomcat | `login`, `passwd` 1:4.13+dfsg1-4ubuntu3.2 (CVE-2026-150246). The Tomcat finding belongs to the separate Spring Boot upgrade |
+| `hookrelay-postgres` | 18 | glibc (CVE-2026-146838), krb5 (CVE-2026-137717, -144713, -144715), `libsqlite3-0` (CVE-2026-154739, -154740) |
+| `hookrelay-keycloak` 26.8.2 | 11 | glibc (CVE-2026-146838), NSS and NSPR (CVE-2026-149235), `sqlite-libs` (CVE-2026-154739, -154740) |
+| Caddy 2.11.9 | 8 | BusyBox (CVE-2026-124747, -38754), Go 1.27.3 (CVE-2026-97050), x/net (CVE-2026-97044, exception lapsed on 2026-12-23) |
+| Grafana 13.3.3 | 21 | BusyBox (the same two), Go in the server and 14 plugins (CVE-2026-97050) |
+| Prometheus v3.16.0, Alertmanager v0.35.1 | 2 each | Go (CVE-2026-97050) |
+| RabbitMQ 4.4.1-management | 3 | `pebble`'s Go (CVE-2026-97050), `login.defs` and `passwd` (CVE-2026-150246) |
+| `python:3.13.18-alpine` | 4 | BusyBox (CVE-2026-124747), `sqlite-libs` (CVE-2026-119586) |
+| sample images Node.js, Go, Temurin JDK | 4, 3, 2 | BusyBox (CVE-2026-124747); npm's bundled `promzard` (CVE-2026-127109, Node.js only); `login` and `passwd` (CVE-2026-150246) |
+| documentation-site npm tree | 2 | `domutils` 3.2.2 (GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr) |
+
+CVE-2026-127109 is a flaw of `promzard`, a package that the npm command line bundles, not of the Node.js
+runtime. The dashboard and Newman images delete npm, so neither has the finding, and the Node.js
+baseline (26.15.0) stays: 26.15.1 bundles the same `promzard` 3.0.1.
+
+### Fix availability (read on 2026-12-26)
+
+Each candidate was pulled by the digest of its linux/amd64 member and scanned with the repository's gate.
+
+| Image | Candidates | Result |
+|---|---|---|
+| Keycloak | 26.8.2 rebuild `sha256:8671e6d0…`; 26.8.4-1 `sha256:2fb894a2…` (Dependabot #191); 26.8.4 `sha256:d6fa62cd…` (rebuild 26.8.4-2, 2026-12-23) | 11; 6; **0: adopted** |
+| Grafana | 13.3.4 `sha256:c6919b5b…`; 13.4.1 `sha256:57335446…` | 93 findings in all against 106 for 13.3.3: **adopted**; 98 |
+| Caddy | none: v2.11.9 is the newest release and its tag is not rebuilt | unchanged |
+| Prometheus | v3.17.0 `sha256:a6f2ddb4…` (Dependabot #129, #130) | 12 findings with Go 1.27.4 and x/net 0.63.0: no gain |
+| Alertmanager | none: v0.35.1 is the newest release, tag not rebuilt | unchanged |
+| RabbitMQ | 4.4.1-management rebuild `sha256:73dca939…`; 4.4.2-management `sha256:55a4d0c7…` (Dependabot #187, #189) | the same 3 and 7 suppressed: no gain |
+| Python | rebuild `sha256:2dafa4c9…` (Alpine 3.25.1); 3.15.3-alpine (Dependabot #194); 3.13.18-alpine3.24 | the same 4; 4; 10: no gain |
+| Node.js sample | rebuild `sha256:df75aada…`; 26.15.1-alpine3.25 | the same 4 each: no gain |
+| Go sample | rebuild `sha256:8a75a689…` | the same 3: no gain |
+| Temurin JDK sample | tag not rebuilt; 25.0.5.1_2-jdk-noble; 25.0.5_8-jdk-resolute | `login` and `passwd` unfixed in all three |
+| `postgres:18.7` | rebuild `sha256:5bf055c7…` (Dependabot #193), not scanned | Debian's tracker lists no trixie fix for the six advisories, so no rebuild can carry one |
+
+### Upgrade evidence (AGENTS.md section 2.2)
+
+**Keycloak 26.8.2 to 26.8.4** (`deploy/keycloak/Dockerfile`, both stages).
+
+- Release notes: [26.8.3](https://github.com/keycloak/keycloak/releases/tag/26.8.3) (2026-12-15),
+  [26.8.4](https://github.com/keycloak/keycloak/releases/tag/26.8.4) (2026-12-21); compatibility:
+  [upgrading guide](https://www.keycloak.org/docs/latest/upgrading/index.html).
+- Reason: a security upgrade. Beyond the 11 findings of the base packages, the two releases fix flaws of
+  Keycloak itself that Trivy does not list, among them account takeovers (CVE-2026-114461,
+  CVE-2026-127227), an unauthenticated heap exhaustion (CVE-2026-112206) and bypasses of required actions.
+- Changes that touch HookRelay: the "Forgot password" form sends at most one email per user every 30
+  seconds; event log lines escape backslashes; an email address with a non-ASCII domain is refused
+  while the realm's "Allow UTF-8" is off. Every client update now validates all protocol mappers and URI
+  fields of the client, and `configure-realm.sh` updates three clients. The realm file has one ordinary
+  audience mapper and plain HTTPS URIs, and its import passes, but the update of an existing realm was
+  not tested: watch the first `configure-realm.sh` run after the upgrade. New default length limits apply
+  to authorization and logout parameters; the end-to-end sign-in tests pass with them.
+- The other breaking changes concern features that the realm does not use: pushed authorization requests,
+  CIBA, the device grant, SAML, SCIM, organizations, identity brokering, LDAP, fine-grained admin
+  permissions and the `auth-flow-enforcer` and `secure-redirect-uris-enforcer` executors.
+- The guide also recommends a limit on the total size of a pushed authorization request
+  (`add-req-params-max-overall-size`), which has none by default. The realm's paths are public and
+  HookRelay does not use that endpoint; setting it is a follow-up, not part of this change.
+- **Keycloak migrates its database at the first start, and an older version cannot run on it
+  afterwards.** Take the dump of the [runbook](runbooks/keycloak-operations.md#upgrade), step 3, first.
+- The JDK package has the same version, so the CVE-2026-91403 exception, approved for 26.8.2, still
+  matches. The CCADB check behind that approval was not repeated. The trust-store stage removed the one
+  eMudhra root and blocked the seven intermediates, as before.
+
+**Grafana 13.3.3 to 13.3.4** (`deploy/compose.prod.yml` and `docker-compose.yml`).
+
+- [Release notes](https://github.com/grafana/grafana/releases/tag/v13.3.4) (2026-12-22): a patch release
+  with seven security fixes, among them CVE-2026-142621 (critical, memory corruption in SQL expressions)
+  and CVE-2026-130389 (high, script execution through a crafted Explore link). No migration step or
+  removed option that HookRelay uses; the bundled plugins are the same 15.
+- The approved Alpine and Tempo exceptions name 13.3.3 and match 13.3.4 too, with the same versions.
+- 13.4.1, a minor release of the same day, has more findings and brings no advantage here.
+
+**Package upgrades in HookRelay's own images.**
+
+- `backend/Dockerfile`: `login` and `passwd` to 1:4.13+dfsg1-4ubuntu3.4
+  ([USN-9867-1](https://ubuntu.com/security/CVE-2026-150246)), through the existing `--only-upgrade`
+  step with version floors. No account tool runs in the container after the build.
+- `frontend/Dockerfile` and `postman/newman/Dockerfile`: the BusyBox floors rise from 1.37.0-r32 to
+  1.37.0-r35. CI's builds already install r35; the floor makes a build with an older package fail.
+
+### Deleted exceptions
+
+They match nothing any more: every CVE-2026-97047 entry (Trivy's database now rates it MEDIUM, below
+the gate), CVE-2026-137181 (OpenFGA; Grafana 13.3.4 no longer reports it), all Go and x/net entries of
+Grafana 13.3.3, and Keycloak's CVE-2026-102554 (Guava) and CVE-2026-136270 (glibc).
+
+### Verification of the upgrades (2026-12-26, macOS arm64, Docker Engine 29.9.3, Trivy 0.76.2)
+
+The Trivy databases came from the configured source, `mirror.gcr.io/aquasec/trivy-db:2` (`UpdatedAt`
+2026-12-26 01:21 UTC, layer `sha256:8725406d…`) and `trivy-java-db:1` (01:02 UTC, layer
+`sha256:1b0bde3f…`). They were fetched on the host, because containers do not trust this network's TLS
+proxy, and used only after their SHA-256 matched the manifest. HookRelay's images were built for
+linux/arm64; CI builds linux/amd64.
+
+| Command | Result |
+|---|---|
+| `scripts/scan-containers.sh` on `hookrelay-keycloak` built from this branch, with its ignore file | exit 0: 0 findings, 1 suppressed (11 before) |
+| `scripts/check-keycloak-trust.py` on that image | exit 0: no eMudhra root among 117; 7 intermediates blocked |
+| `./gradlew e2eTest` for `KeycloakRealmImportE2ETest` and `ConsoleKeycloakE2ETest`, on the 26.8.4 image | 20 tests, 0 failed |
+| the gate on the runtime stage of `backend/Dockerfile` without the application jar, no ignore file | exit 0: 0 findings (`login` and `passwd` before) |
+| the gate on the dashboard and Newman images built without their Alpine step | only the BusyBox and OpenSSL findings that the step fixes, and Newman's `@faker-js/faker`, which has an approved exception; no `promzard` |
+| the script tests, `scripts/test_*.py` | 1,819 tests on macOS without `test_deploy_staging`: 15 failures. Four were in `test_scan_docs_sample_images`, since fixed and rerun; the other 11 are in the `test_game_day_*` modules `mailbox`, `values` and `quiet`. Those three modules (32 tests), `test_deploy_staging` (169) and `test_verify_compose_prod` (235) pass on Linux (`python:3.13.18-slim-trixie`) |
+| `scripts/verify-compose-prod.py` (static) | 34 of 34 rules pass |
+| `check-stack-versions.py`, `check-image-pins.py`, `check-dependency-records.py`, `check-docs-placeholders.py`, `check-suppression-expiry.py`, `check-docs-site.py` | exit 0 each |
+
+Not verified here: the complete backend image with its jar (the Spring Boot upgrade is a separate
+change); the Alpine step of the dashboard and Newman images, because containers here do not trust the TLS
+proxy in front of Alpine's package index (the log of CI run 51169877323 shows that it installs BusyBox 1.37.0-r35 and OpenSSL
+3.5.10-r0 in both); and the live Compose smoke. CI covers all three.

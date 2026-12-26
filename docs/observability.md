@@ -495,7 +495,7 @@ not HookRelay artefacts, but since ADR-040 they run on every deployment host wit
 |---|---|---|
 | `prom/prometheus:v3.16.0` | [v3.16.0](https://github.com/prometheus/prometheus/releases/tag/v3.16.0), 2026-11-05; v3.17.0 (2026-12-11, a minor release) is newer and not adopted yet | `sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06` |
 | `prom/alertmanager:v0.35.1` | [v0.35.1](https://github.com/prometheus/alertmanager/releases/tag/v0.35.1), 2026-11-24; latest stable | `sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36` |
-| `grafana/grafana:13.3.3` | [v13.3.3](https://github.com/grafana/grafana/releases/tag/v13.3.3), 2026-12-08; latest 13.3 patch, fixes CVE-2026-111006 and CVE-2026-88965 of 13.3.2 | `sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64` |
+| `grafana/grafana:13.3.4` | [v13.3.4](https://github.com/grafana/grafana/releases/tag/v13.3.4), 2026-12-22; latest 13.3 patch, a security release (seven CVEs of 13.3.3) | `sha256:c6919b5b2ffb5faddc76c9080460a7048ae24b88978458248756841e510121b5` |
 
 The same Prometheus and Alertmanager images supply `promtool` (3.16.0) and `amtool` (0.35.1) to CI;
 `python3 scripts/verify-observability.py --print-image prometheus` prints the pinned reference.

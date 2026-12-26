@@ -103,13 +103,13 @@ Not HookRelay artefacts, but deployed: since ADR-040 they run on every deploymen
 (remediation step R6.3, [observability.md](observability.md)), each pinned by tag and multi-platform
 index digest in both files, with the same digests (`scripts/check-stack-versions.py` and its tests),
 and scanned on every `Verify` run by `scripts/scan-deploy-images.sh`. Release pages and digests
-checked on 2026-12-02 and re-checked on 2026-12-12 (Grafana moved to the 13.3.3 security patch).
+checked on 2026-12-02 and re-checked on 2026-12-26 (Grafana moved to the 13.3.4 security patch).
 
 | Tool | Version | Control |
 |---|---:|---|
 | Prometheus | v3.16.0 | `prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06`; v3.17.0 (a minor release, 2026-12-11) is newer and not adopted yet (ADR-040, docs/dependency-review.md). Also supplies `promtool` to CI. |
-| Grafana | 13.3.3 | `grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64`; latest 13.3 patch (2026-12-08), fixes CVE-2026-111006 and CVE-2026-88965 of 13.3.2. Deployed on every host since ADR-040. |
-| Alertmanager | v0.35.1 | `prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36`; latest stable (re-checked 2026-12-12). Also supplies `amtool` to CI. |
+| Grafana | 13.3.4 | `grafana/grafana:13.3.4@sha256:c6919b5b2ffb5faddc76c9080460a7048ae24b88978458248756841e510121b5`; latest 13.3 patch (2026-12-22), a security release (seven CVEs of 13.3.3). Deployed on every host since ADR-040. |
+| Alertmanager | v0.35.1 | `prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36`; latest stable (re-checked 2026-12-26). Also supplies `amtool` to CI. |
 
 ## CI test-harness tools (Compose end-to-end smoke)
 
@@ -152,19 +152,17 @@ The other deployment images, with the versions of the baseline table above:
 Keycloak runs as the `keycloak` service of `deploy/compose.prod.yml` (and of the local
 `docker-compose.yml`), built by `deploy/keycloak/Dockerfile` as an optimized image of the official
 image, pinned by tag and multi-platform index digest in both build stages (resolved with `docker
-buildx imagetools inspect quay.io/keycloak/keycloak:26.8.2` on 2026-12-05, re-pinned on 2026-12-11 to
-Keycloak's rebuild of the same release: index
-`sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43`, linux/amd64, linux/arm64
-and linux/ppc64le). 26.8.2 is the current release on https://www.keycloak.org/downloads (checked
-2026-12-04 for the plan); the image's `LICENSE.txt` is the Apache License 2.0 and
-`version.txt` reads "Keycloak - Version 26.8.2" (checked in the pulled image on 2026-12-05). The
+buildx imagetools inspect quay.io/keycloak/keycloak:26.8.4` on 2026-12-26: Keycloak's rebuild
+26.8.4-2 of 2026-12-23, linux/amd64, linux/arm64 and linux/ppc64le). 26.8.4 (2026-12-21) is the newest
+release (GitHub releases, 2026-12-26); it replaced 26.8.2 as a security upgrade
+([dependency-review.md](dependency-review.md), "Image and npm advisories of 2026-12-26"). The
 release workflow builds `hookrelay-keycloak`, gates it with Trivy and publishes its digest in
 `keycloak-image-digest.txt`. Read the release notes of every version between the pin and the
 candidate before a bump ([runbook](runbooks/keycloak-operations.md#upgrade)).
 
 | Tool | Version | Control |
 |---|---:|---|
-| Keycloak | 26.8.2 | `quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43` in both stages of `deploy/keycloak/Dockerfile`; runs its own bundled JVM (Java 21 of the Red Hat UBI 9 base), independent of the backend's Java 25. |
+| Keycloak | 26.8.4 | `quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165` in both stages of `deploy/keycloak/Dockerfile`; runs its own bundled JVM (Java 21 of the Red Hat UBI 9 base), independent of the backend's Java 25. |
 
 ## Azure host packages (remediation step R8.3a)
 

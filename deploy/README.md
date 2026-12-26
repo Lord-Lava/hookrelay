@@ -638,7 +638,7 @@ Never hibernate the VM: Azure's hibernation writes the memory, and with it the t
 
 ## Keycloak (dashboard identity, step A.1)
 
-Keycloak (26.8.2, [ADR-028](../docs/architecture.md#adr-028-dashboard-identity--keycloak-authenticates-hookrelay-authorizes))
+Keycloak (26.8.4, [ADR-028](../docs/architecture.md#adr-028-dashboard-identity--keycloak-authenticates-hookrelay-authorizes))
 serves the dashboard's sign-in on its own host, `HOOKRELAY_AUTH_HOST`. It authenticates users only;
 authorization stays in HookRelay's database. It has no published port and no Internet egress (SMTP
 only through the opt-in overlay), and the machine API neither waits for it nor needs it.
