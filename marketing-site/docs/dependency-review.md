@@ -14,7 +14,7 @@ the exact version, resolved URL and integrity of an entry already admitted in
 sha512-integrity, licence-allowlist and install-script rules (decision 134).
 
 Direct dependencies, all admitted for docs-site on 2026-12-11 and 2026-12-13 (records in the
-central `docs/dependency-review.md`, DD.1 and DD.2): `astro` 7.5.1; development: `@astrojs/check`
+central `docs/dependency-review.md`, DD.1, DD.2 and "Site dependencies of 2026-12-27"): `astro` 7.5.3; development: `@astrojs/check`
 0.9.12, `typescript` 5.9.3, `@types/node` 26.6.12, `@playwright/test` and `playwright-core` 1.65.2,
 `@axe-core/playwright` 4.14.1, `lighthouse` 13.8.0, `eslint` 10.17.0, `@eslint/js` 10.0.1,
 `typescript-eslint` 8.75.0, `eslint-plugin-astro` 3.2.3 and `globals` 17.15.0.

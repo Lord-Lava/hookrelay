@@ -78,7 +78,7 @@ site"). Checked against the npm registry and Docker Hub on 2026-12-11; the sampl
 
 | Tool | Version | Control |
 |---|---:|---|
-| Astro | 7.5.1 | Static site framework under Starlight; newest stable release (2026-12-11); `engines.node >=22.23.4`. Telemetry off in every run (`ASTRO_TELEMETRY_DISABLED=1`). |
+| Astro | 7.5.3 | Static site framework under Starlight; newest stable release (2026-12-21); `engines.node >=22.23.4`. Telemetry off in every run (`ASTRO_TELEMETRY_DISABLED=1`). |
 | Starlight | 0.43.3 | `@astrojs/starlight`, the documentation theme (D-DD01); newest release (2026-12-11), peers `astro ^7.2.10` and `@astrojs/markdown-remark ^7.3.0` (pinned at 7.4.0). Pre-1.0: every minor update is reviewed on its own. |
 | ESLint (docs site) | 10.17.0 | `eslint` with `@eslint/js` 10.0.1, `typescript-eslint` 8.75.0, `eslint-plugin-astro` 3.2.3 and `globals` 17.15.0 (step DD.2, `docs-site/eslint.config.mjs`); development only. The site's own line: the dashboard stays on ESLint 9.39.5 for `eslint-config-next`'s plugins. `engines.node ^20.19.0 \|\| ^22.13.0 \|\| >=24`. |
 | Lighthouse | 13.8.0 | `lighthouse` (step DD.2, `docs-site/scripts/lighthouse.ts`), run through its Node API against the Chromium of the Playwright image above, in the `docs-site-e2e` job without network; development only, no browser download, no upload. `engines.node >=22.19`. |
@@ -91,7 +91,7 @@ site"). Checked against the npm registry and Docker Hub on 2026-12-11; the sampl
 `marketing-site/package-lock.json` equals an entry `docs-site/package-lock.json` already admits
 (version, resolved URL and integrity; `marketing-site/scripts/check-lock.ts`). The site therefore
 uses the rows above and below: Node.js 26.15.0 and npm 11.21.3 (`marketing-site/.nvmrc`, `engines`,
-`packageManager`), Astro 7.5.1, TypeScript 5.9.3, ESLint 10.17.0 (the docs site's line), Lighthouse
+`packageManager`), Astro 7.5.3, TypeScript 5.9.3, ESLint 10.17.0 (the docs site's line), Lighthouse
 13.8.0 and Playwright 1.65.2 with the same Playwright image (`marketing-site/scripts/e2e-in-container.sh`).
 Its lock-file inventory (`scripts/marketing-site-sbom.sh`) and built-output secret scan
 (`scripts/marketing-site-secret-scan.sh`) use the pinned Trivy image. `scripts/check-stack-versions.py`

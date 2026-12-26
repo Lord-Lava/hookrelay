@@ -1570,7 +1570,7 @@ musl) have verified registry signatures, 141 of them verified provenance attesta
 
 | Package | Version | Scope | Licence | Source and publisher | Published | Use and notes |
 |---|---|---|---|---|---|---|
-| `astro` | 7.5.1 | build | MIT | github.com/withastro/astro, the Astro core team (`fredkschott`, `matthewp`) | 2026-12-11 | Static site framework (D-DD01). Newest stable; 7.5.1 is a patch of 7.5.0 (development-server `--background` and `astro add` fixes, release notes of the `astro@7.5.1` tag read on 2026-12-11). `engines.node >=22.23.4`, `engines.npm >=9.6.5`: Node.js 26.15.0 and npm 11.21.3 qualify, and the build passed on them. OSV: no advisory for 7.5.1. Telemetry disabled in every run (`ASTRO_TELEMETRY_DISABLED=1`). Optional dependency `sharp` resolves into the lock file; the passthrough image service never loads it, and nothing of it ships (third-party notices). |
+| `astro` | 7.5.3 | build | MIT | github.com/withastro/astro, the Astro core team (`fredkschott`, `matthewp`) | 2026-12-21 | Static site framework (D-DD01). Newest stable; admitted at 7.5.1 on 2026-12-11, updated on 2026-12-27 ("Site dependencies of 2026-12-27"). `engines.node >=22.23.4`, `engines.npm >=9.6.5`: Node.js 26.15.0 and npm 11.21.3 qualify, and the build passed on them. GitHub advisories: none for 7.5.3. Telemetry disabled in every run (`ASTRO_TELEMETRY_DISABLED=1`). Optional dependency `sharp` resolves into the lock file; the passthrough image service never loads it, and nothing of it ships (third-party notices). |
 | `@astrojs/starlight` | 0.43.3 | build and shipped | MIT | github.com/withastro/starlight, the Astro core team | 2026-12-11 | Documentation theme (D-DD01); its components' scripts and styles ship. Pre-1.0: every minor update is reviewed on its own (Dependabot keeps it out of the routine group). Peers `astro ^7.2.10`, `@astrojs/markdown-remark ^7.3.0`. Security policy: the `withastro` organisation's `SECURITY.md` covers "all of the open source code repositories managed through this GitHub organization" (read through the GitHub API on 2026-12-11; Starlight has no file of its own), so the plan's VERIFY item is closed. OSV: none. |
 | `@astrojs/markdown-remark` | 7.4.0 | build | MIT | github.com/withastro/astro | 2026-12-10 | The peer that Astro and Starlight share; pinned directly so the tree has one exact version. OSV: none. |
 | `yaml` | 2.9.1 | build | ISC | github.com/eemeli/yaml, Eemeli Aro | 2026-09-11 | Parses `docs/openapi.yaml` for the public projection (Section 6.3); Starlight already depends on it (`^2.9.1`), so it adds no package. No dependencies. OSV: none. |
@@ -2919,3 +2919,46 @@ approval and dates; several expire on 2027-01-04 and need a review before then.
 
 The images were scanned by the digest of each platform's member, as on 2026-12-16. The process list of a
 running RabbitMQ was not repeated: the pinned digest has not changed since it was read.
+
+## Site dependencies of 2026-12-27 (Astro, Lighthouse, ESLint tools, Wrangler)
+
+One update of the npm dependencies of the documentation site and the marketing site, both together because
+the marketing lock may hold only entries that docs-site has (decision 134). It replaces the Dependabot pull
+requests #202, #205, #213, #214, #215, #216 and #217. Playwright (#200, #203, #218) is not part of it: the
+dashboard and the operations scripts use the same version. Every new version was the newest stable release on
+2026-12-27 and had been public for more than three days.
+
+| Package | Where | Previous | New | Published |
+|---|---|---|---|---|
+| `astro` | both sites | 7.5.1 | 7.5.3 | 2026-12-21 |
+| `lighthouse` | both sites | 13.8.0 | 13.9.1 | 2026-12-19 |
+| `typescript-eslint` | both sites | 8.75.0 | 8.77.0 | 2026-12-21 |
+| `globals` | both sites | 17.15.0 | 17.15.1 | 2026-12-21 |
+| `wrangler` (with `workerd` and `miniflare`) | both deploy projects | 4.173.1 | 4.177.0 | 2026-12-22 |
+
+No update fixes an advisory. They are supported maintenance releases, taken so that the next security release
+is a small step.
+
+### Astro 7.5.3
+
+- **Release notes:** [7.5.2](https://github.com/withastro/astro/releases/tag/astro%407.5.2) and
+  [7.5.3](https://github.com/withastro/astro/releases/tag/astro%407.5.3), patch releases with almost only bug
+  fixes. Most concern features that the sites do not use (islands, `<ClientRouter />`, Astro's own CSP, image
+  optimization, incremental builds). One changes a script that docs-site ships: prefetching no longer fails in
+  browsers whose `navigator.connection` is `null`.
+- **Transitive changes:** `@astrojs/internal-helpers` 0.14.1, `@astrojs/runtime` 0.1.5,
+  `@astrojs/markdown-satteri` 0.5.1 and `@astrojs/vite-plugin-astro` 0.1.8, all of Astro's repository. `astro`
+  itself and the Vite plugin now ask for `rolldown ~1.5.0`, while `vite` 8.4.2, which builds the sites'
+  bundles, keeps `rolldown` 1.4.0. The tree therefore has two nested copies of `rolldown` 1.5.1 with
+  `@oxc-project/types` 0.163.0 and 16 optional platform binaries each. Also `@napi-rs/wasm-runtime` 1.3.1 with
+  a nested `@tybys/wasm-util` 0.11.3, for the WebAssembly fallback that no build installs. docs-site: 747 lock
+  entries (710 before); marketing site: 545 (508 before). All new entries are MIT and have provenance; none
+  has an install script.
+- **Lock metadata.** With npm's result as it stood, `npm ls --all` failed on Linux (`invalid:
+  @rolldown/binding-linux-*-musl@1.4.0`), and #216 fails in CI at that step. The older lock entries of the
+  Linux binaries of `rolldown` and `satteri` had no `libc` field, so npm installed the musl binary on glibc,
+  where the nested copies then resolved to the wrong version. Those entries (22 in docs-site, 10 in the
+  marketing site) now carry the registry's `libc` value, as was done on 2026-12-13 for others; their versions,
+  URLs and integrity did not change. `npm ls --all` passes for arm64 and x64 with glibc and musl.
+- **npm override:** unchanged. `svgo` 4.1.0 is still the newest release and still asks for `css-select
+  ^6.0.0`, so the removal condition of "npm override: `svgo` 4.1.0 with `css-select` 7.0.0" is not met.
