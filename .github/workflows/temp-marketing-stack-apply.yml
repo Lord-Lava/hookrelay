@@ -44,13 +44,15 @@ jobs:
           test "$resolved_tree" = "094157075ded17cef2f7dd946138c3891a49038a"
 
           git commit -m "Merge branch 'main' into marketing/mw5-preview-deploy" -m "Keeps both sides of the conflicts, and generates the marketing site's brand module from main's brand registry (brand/README.md, steps 1, 3 and 4)."
-          git am "$RUNNER_TEMP/marketing-stack/marketing-codeql-fixes.patch"
+          merge_commit="$(git rev-parse HEAD)"
+          test "$(git rev-parse "$merge_commit^1")" = "5783863609084de2396cf483b25e01ea7cf66785"
+          test "$(git rev-parse "$merge_commit^2")" = "581ac703c67e8e46dd64d745281d7e22dd3b071a"
+          echo "MERGE_COMMIT=$merge_commit"
 
+          git am "$RUNNER_TEMP/marketing-stack/marketing-codeql-fixes.patch"
           final_tree="$(git rev-parse 'HEAD^{tree}')"
           echo "FINAL_TREE=$final_tree"
           test "$final_tree" = "f97662883049a0ff40655408507751a07cbb322d"
-          test "$(git rev-parse HEAD^1)" = "5783863609084de2396cf483b25e01ea7cf66785"
-          test "$(git rev-parse HEAD^2)" = "581ac703c67e8e46dd64d745281d7e22dd3b071a"
 
           git push origin HEAD:refs/heads/marketing/mw5-preview-deploy
           echo "PUSHED_HEAD=$(git rev-parse HEAD)"
