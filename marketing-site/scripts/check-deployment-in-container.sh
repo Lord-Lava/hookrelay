@@ -4,9 +4,10 @@
 # Playwright image that e2e-in-container.sh uses (its Chromium, never `npx playwright install`), as the
 # caller's user, with a read-only root file system and checkout, no capabilities and no privilege gain.
 # Unlike the e2e suite it needs the network: it checks the deployed origin and loads the real Turnstile
-# script. Nothing it reads holds a secret (the check jobs have none). Its output goes to OUT_FILE only,
-# so marketing-deploy.yml can scan it (scripts/scan-deploy-output.ts) before it is printed; the exit
-# status is the check's.
+# script. The check imports helpers of docs-site/scripts/lib, so that directory is mounted beside the
+# site (test/deployment-container.test.ts). Nothing it reads holds a secret (the check jobs have none).
+# Its output goes to OUT_FILE only, so marketing-deploy.yml can scan it (scripts/scan-deploy-output.ts)
+# before it is printed; the exit status is the check's.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ "$#" -lt 1 ]; then
@@ -27,5 +28,6 @@ docker run --rm --shm-size=1g --read-only --tmpfs /tmp:exec \
   --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
   -e HOME=/tmp -e CI=true \
   -v "$PWD:/site:ro" -v "$modules:/site/node_modules:ro" -v "$work:/artefact:ro" -w /site \
+  -v "$PWD/../docs-site/scripts/lib:/docs-site/scripts/lib:ro" \
   "$image" node scripts/check-deployment.ts "$@" > "$out" 2>&1 || status=$?
 exit "$status"
