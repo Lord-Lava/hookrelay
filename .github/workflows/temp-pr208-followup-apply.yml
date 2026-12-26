@@ -13,12 +13,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Apply the supplied three-commit patch series
+      - name: Verify and apply the supplied three-commit patch series
         shell: bash
         run: |
           set -euo pipefail
-          cat .tmp/pr208-followup-*.b64 > "$RUNNER_TEMP/pr208-followup.gz.b64"
-          base64 --decode "$RUNNER_TEMP/pr208-followup.gz.b64" | gzip -dc > "$RUNNER_TEMP/pr208-followup.patch"
+          cat \
+            .tmp/pr208-fixed-01a.b64 \
+            .tmp/pr208-fixed-01b.b64 \
+            .tmp/pr208-fixed-02a.b64 \
+            .tmp/pr208-fixed-02b1.b64 \
+            .tmp/pr208-fixed-02b2.b64 \
+            .tmp/pr208-fixed-03a.b64 \
+            .tmp/pr208-fixed-03b1.b64 \
+            .tmp/pr208-fixed-03b2.b64 \
+            .tmp/pr208-fixed-04a.b64 > "$RUNNER_TEMP/pr208-followup.gz.b64"
+          base64 --decode "$RUNNER_TEMP/pr208-followup.gz.b64" > "$RUNNER_TEMP/pr208-followup.gz"
+          echo "ed8b89ae068d84a958005be74e6392d3e0fcf752ede0666147400e949cb84519  $RUNNER_TEMP/pr208-followup.gz" | sha256sum --check
+          gzip -t "$RUNNER_TEMP/pr208-followup.gz"
+          gzip -dc "$RUNNER_TEMP/pr208-followup.gz" > "$RUNNER_TEMP/pr208-followup.patch"
+          echo "38c1c925fe0742575fa7887abfa95c7c51e1c1c6ec4638e520c15fe25e4ce53e  $RUNNER_TEMP/pr208-followup.patch" | sha256sum --check
           git config user.name "Snehil Sinha"
           git config user.email "76536776+Lord-Lava@users.noreply.github.com"
           git fetch --no-tags origin marketing/mw5-preview-deploy
