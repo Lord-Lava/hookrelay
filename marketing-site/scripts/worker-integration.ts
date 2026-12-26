@@ -10,10 +10,12 @@
 //   6. the restore procedure around a stand-in for Time Travel (criterion 6, PRIV-9);
 // and for MW.5: the maintainer's preview migration commands (configurations rendered by
 // scripts/wrangler-config.ts, --local in place of --remote) and the D1 verification tool on D1 itself.
-// It generates fresh random keys in a temporary directory, never prints a key, a token or an address,
+// It generates fresh random keys in a private temporary directory of its own, which it removes at the
+// end, never prints a key, a token or an address,
 // and exits non-zero on any failure.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { dumpRows, dumpSchema } from '../worker/test/schema.ts';
@@ -21,7 +23,8 @@ import { randomBytes, toBase64Url, toHex } from '../worker/src/crypto.ts';
 
 const SITE = path.resolve(import.meta.dirname, '..');
 const WRANGLER = path.join(SITE, 'deploy', 'node_modules', '.bin', 'wrangler');
-const WORK = process.env.WORKER_INTEGRATION_DIR ?? '/tmp/worker-integration';
+/** Created here with an unpredictable name and mode 0700, so nobody else can place or read a file in it. */
+const WORK = mkdtempSync(path.join(tmpdir(), 'worker-integration-'));
 const PORT = 8787;
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const STATE = path.join(WORK, 'state');
@@ -104,6 +107,18 @@ const json = (body: unknown, headers: Record<string, string> = {}) => ({
 const submission = (email: string) => ({ email, challengeToken: `stub-pass-${toHex(randomBytes(8))}`, noticeVersion: 'n0-placeholder', formVersion: 'f1' });
 const submit = (email: string) => fetch(`${ORIGIN}/api/v1/waitlist`, json(submission(email), { 'Idempotency-Key': crypto.randomUUID() }));
 
+const TURNSTILE = 'https://challenges.cloudflare.com';
+
+/** The source list of every directive of a Content-Security-Policy, by directive name. */
+function directives(policy: string): Map<string, string> {
+  return new Map(policy.split(';').map((directive) => directive.trim().split(/\s+/)).map(([name, ...sources]) => [name ?? '', sources.join(' ')]));
+}
+
+/** Every source of the policy that names a host with its scheme, once each. */
+function externalSources(policy: string): string {
+  return [...new Set(policy.split(/[;\s]+/).filter((source) => source.includes('://')))].join(' ');
+}
+
 async function snapshot(response: Response): Promise<string> {
   const headers = [...response.headers.entries()].filter(([name]) => !['date', 'cf-ray', 'cf-cache-status'].includes(name)).map(([name, value]) => `${name}: ${value}`).sort();
   return `${response.status}\n${headers.join('\n')}\n\n${await response.text()}`;
@@ -141,8 +156,6 @@ const oneClick = (pathname: string) => fetch(`${ORIGIN}${pathname}`, { method: '
 async function main(): Promise<void> {
   if (!existsSync(path.join(SITE, 'dist', '_headers'))) throw new Error('build the site first (npm run build)');
   if (!existsSync(WRANGLER)) throw new Error('install marketing-site/deploy first (npm ci --ignore-scripts)');
-  rmSync(WORK, { recursive: true, force: true });
-  mkdirSync(WORK, { recursive: true });
 
   // Fresh keys (dev- prefix, local only), in the work directory only.
   const captureKey = toBase64Url(randomBytes(32));
@@ -231,8 +244,8 @@ async function main(): Promise<void> {
     const csp = response.headers.get('content-security-policy') ?? '';
     const form = page === '/early-access/';
     check(`givenStaticRoute_whenServedByWorkersAssets_thenOnePolicyAndTurnstileOnlyOnTheFormRoute (${page})`,
-      response.status === 200 && !csp.includes(',') && csp.includes("default-src 'none'") && csp.includes('challenges.cloudflare.com') === form
-        && csp.includes(form ? 'frame-src https://challenges.cloudflare.com' : "frame-src 'none'") && response.headers.get('x-robots-tag') === 'noindex, nofollow'
+      response.status === 200 && !csp.includes(',') && directives(csp).get('default-src') === "'none'" && externalSources(csp) === (form ? TURNSTILE : '')
+        && directives(csp).get('frame-src') === (form ? TURNSTILE : "'none'") && response.headers.get('x-robots-tag') === 'noindex, nofollow'
         && response.headers.get('set-cookie') === null, csp);
     await response.arrayBuffer();
   }
@@ -372,6 +385,7 @@ try {
   for (const line of log.filter((entry) => !/\/api\/|@|u1\.|m1\.|token/.test(entry)).slice(-25)) console.log(`dev.log: ${line}`);
 } finally {
   await stopDev();
+  rmSync(WORK, { recursive: true, force: true, maxRetries: 3 });
 }
 console.log(JSON.stringify({ failures }));
 process.exitCode = failures === 0 ? 0 : 1;
