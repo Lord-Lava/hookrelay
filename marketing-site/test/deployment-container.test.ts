@@ -1,4 +1,4 @@
-// The post-deploy check runs in a container that sees only what mounts
+// The post-deploy check runs in a container that sees only what check-deployment-in-container.sh mounts
 // (MW.5). A module that it imports from outside the mounts stops it with ERR_MODULE_NOT_FOUND before it
 // checks anything, and a failed production check starts the rollback.
 import assert from 'node:assert/strict';

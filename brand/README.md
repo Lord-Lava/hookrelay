@@ -266,7 +266,7 @@ product name, each site's description (`docs.siteDescription`, `marketing.descri
 index from `docs.siteTitle`, `docs.siteDescription` and the docs host through its brand module
 (`docs-site/scripts/llms-txt.ts`) and publishes it only in an indexable build (`docs-site/src/launch.ts`
 and the build's `release.json`; `indexing.docs` records the same launch for the registry). The
-marketing site reads its values once step 1 above generates its module.
+marketing site reads its values through its own generated module (step 1 above).
 
 ## Rebrand procedure
 
