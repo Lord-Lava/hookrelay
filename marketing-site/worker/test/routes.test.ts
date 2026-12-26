@@ -142,10 +142,11 @@ describe('content type, origin and body', () => {
   test('givenDuplicateKeyDeepNestingOrUnknownField_whenSubmitting_thenBadRequest', async () => {
     const h = new Harness();
     const valid = JSON.stringify(h.submission('strict@mail.example'));
+    const members = valid.slice(1, -1);
     for (const body of [
-      valid.replace('{', '{"email":"other@mail.example",'),
-      valid.replace('}', ',"extra":1}'),
-      valid.replace('}', ',"company":{"a":{"b":{"c":1}}}}'),
+      `{"email":"other@mail.example",${members}}`,
+      `{${members},"extra":1}`,
+      `{${members},"company":{"a":{"b":{"c":1}}}}`,
       '[]', 'null', '"text"', `${valid} trailing`, valid.slice(0, -1),
     ]) {
       const response = await h.post('/api/v1/waitlist', body, { 'Idempotency-Key': crypto.randomUUID() });
@@ -158,9 +159,9 @@ describe('content type, origin and body', () => {
   test('givenInheritedObjectNameAsField_whenSubmitting_thenBadRequestAsAnyUnknownField', async () => {
     // Names every object inherits are unknown fields too (security review): "x" in spec would accept them.
     const h = new Harness();
-    const valid = JSON.stringify(h.submission('inherited@mail.example'));
+    const members = JSON.stringify(h.submission('inherited@mail.example')).slice(1, -1);
     for (const name of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf']) {
-      const response = await h.post('/api/v1/waitlist', valid.replace('}', `,"${name}":"x"}`), { 'Idempotency-Key': crypto.randomUUID() });
+      const response = await h.post('/api/v1/waitlist', `{${members},"${name}":"x"}`, { 'Idempotency-Key': crypto.randomUUID() });
       assert.equal(response.status, 400, name);
       assert.equal((await bodyOf(response)).code, 'invalid-request');
     }
