@@ -5841,7 +5841,7 @@ and the release's contract, no secrets), `build` (which builds the upload from r
 their releases and checked against the served `versions.json`, Trivy's secret scan of the combined
 tree, the upload and the release artefact as this run's artifacts), `deploy-preview` and
 `deploy-production` (`docs-prod`, each behind the required reviewer: a sparse checkout of the
-workflow's own `docs-site/deploy/`, Wrangler 4.173.1 from its own lock file installed with
+workflow's own `docs-site/deploy/`, Wrangler 4.177.0 from its own lock file installed with
 `npm ci --ignore-scripts`, this run's upload checked against `build`'s SHA-256 and unpacked by the
 shell, and `wrangler pages deploy` from an empty working directory to the branch `release-check`,
 then to `main`), `check-preview` and `check-production` (the post-deploy check,

@@ -86,7 +86,7 @@ exception A). In short:
   and Node.js's built-in `node:sqlite` (MW-D11); the YAML subset of `worker/openapi.yaml` is read by a
   small reader in the tests, not a package.
 - **`deploy/`** is a second project with Wrangler only. Its lock equals `docs-site/deploy`'s entry for
-  entry (`scripts/check-lock.ts`, `deployProblems`), so DD.5's review of the 136 entries applies;
+  entry (`scripts/check-lock.ts`, `deployProblems`), so DD.5's review and its update of 2026-12-27 (101 entries) apply;
   MW.4's delta is that workerd, Miniflare and esbuild now run (locally and in CI, never against
   Cloudflare). workerd's platform binary works without its install script: measured offline in the
   pinned Playwright image (linux/arm64), `workerd --version` and a `wrangler dev --local` D1 query.
