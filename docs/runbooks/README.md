@@ -4,9 +4,8 @@ This directory holds the operator runbooks of HookRelay. Remediation step R6.3 c
 the alert-to-runbook mapping and first-response stubs; remediation step R8.6 completed every one
 (incident process, rollback procedures, alert routing), R8.4 wrote the two secrets runbooks
 (ruling X-17), step A.1 of [AUTH_PLAN.md](../AUTH_PLAN.md) wrote the two Keycloak runbooks, and R8.4b
-wrote the unlock runbook, step E5 of [EMAIL_PLAN.md](../EMAIL_PLAN.md) the email delivery runbook, step DD.5 of
-[DEVELOPER_DOCS_PLAN.md](../DEVELOPER_DOCS_PLAN.md) the developer documentation's deploy and rollback runbook and step
-MW.5 of the marketing website plan the marketing site's three runbooks. Every alert of [`deploy/alerts/hookrelay.rules.yml`](../../deploy/alerts/hookrelay.rules.yml)
+wrote the unlock runbook, step E5 of [EMAIL_PLAN.md](../EMAIL_PLAN.md) the email delivery runbook and step DD.5 of
+[DEVELOPER_DOCS_PLAN.md](../DEVELOPER_DOCS_PLAN.md) the developer documentation's deploy and rollback runbook. Every alert of [`deploy/alerts/hookrelay.rules.yml`](../../deploy/alerts/hookrelay.rules.yml)
 links one runbook here through its `runbook_url` annotation; the three console alerts of step A.9
 (dashboard identity) link the Keycloak runbooks and the authentication-failure runbook.
 
@@ -17,12 +16,11 @@ runbooks against a running Prometheus. The dashboards and alerts are described i
 
 ## Canonical runbook set
 
-The canonical set is 31 runbooks: 21 created by R6.3 and completed by R8.6, two
+The canonical set is 28 runbooks: 21 created by R6.3 and completed by R8.6, two
 written by R8.4, two written by step A.1 (Keycloak), one written by R8.4b (the unlock after a
-boot), one written by E5 (transactional email), one written by step DD.5 of
+boot), one written by E5 (transactional email) and one written by step DD.5 of
 [DEVELOPER_DOCS_PLAN.md](../DEVELOPER_DOCS_PLAN.md) (the developer documentation's deploy and
-rollback) and three written by step MW.5 of the marketing website plan (the marketing site's deploy
-and rollback, its Worker's secrets, its database's migrations and restore). No other runbook file is added without updating this list and the check.
+rollback). No other runbook file is added without updating this list and the check.
 
 | Runbook | Covers | Alerts | Status |
 |---|---|---|---|
@@ -54,9 +52,6 @@ and rollback, its Worker's secrets, its database's migrations and restore). No o
 | [`keycloak-outage.md`](keycloak-outage.md) | Keycloak down, unhealthy or unreachable through Caddy or from the backend; its database lost (restore) | yes (step A.9) | written by A.1 |
 | [`email-delivery.md`](email-delivery.md) | the backend's transactional email: provider authentication and key rotation, provider outage, the shared Resend team's quota and the environment's budget, queue age and growth, failed messages, domain verification, suppressed recipients, duplicates | yes | written by E5 |
 | [`docs-site-deploy-rollback.md`](docs-site-deploy-rollback.md) | the developer documentation on Cloudflare Pages: deploy, post-deploy check, rollback without a rebuild, deleting a leaked deployment, the first deployment, the custom domain and its Bulk Redirect, token rotation | no | written by DD.5 |
-| [`marketing-deploy-rollback.md`](marketing-deploy-rollback.md) | the marketing site and its waitlist Worker on Cloudflare Workers: deploy, post-deploy check, the first deployment, rollback by hand and automatically, schema compatibility, closing a broken Worker | no | written by MW.5 (rollback rehearsal pending, criterion 2) |
-| [`marketing-waitlist-secrets.md`](marketing-waitlist-secrets.md) | the waitlist Worker's secrets and key rings (generation, encrypted copy, rotation), the Turnstile secret, the deploy token and the account hardening (SEC-17) | no | written by MW.5 |
-| [`marketing-waitlist-restore.md`](marketing-waitlist-restore.md) | the waitlist database: migrations, the D1 verification, the Time Travel restore and its reconciliation, a failed reconciliation, the rehearsal | no | written by MW.5 (rehearsal pending, criterion 3) |
 
 ## Section schema
 

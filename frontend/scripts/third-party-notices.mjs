@@ -6,7 +6,7 @@
 // and writes THIRD-PARTY-NOTICES.txt: for every runtime lock entry (neither dev nor devOptional)
 // its name, version, licence and the full text of each licence file the package ships (LICENSE,
 // LICENCE, COPYING or NOTICE, in any letter case and with any extension; lucide-react's includes
-// the MIT licence of its Feather-derived icons), then both typefaces with their OFL texts, then the
+// the MIT licence of its Feather-derived icons), then the Inter font with its OFL.txt, then the
 // runtime lock entries that carry no text here and why: not shipped (next.config.ts keeps them out
 // of .next/standalone) or optional and not installed on this platform. --manifest prints the same
 // classification as JSON on standard output, which scripts/check-frontend.py (rule 11) compares
@@ -15,7 +15,7 @@
 //
 // Exit status 1, and no file written, when a runtime entry that ships is not installed, its
 // installed version differs from the lock file, it has no licence file and no reviewed source in
-// LICENCE_TEXT_FROM, or a font licence is missing. Standard library only.
+// LICENCE_TEXT_FROM, or the font licence is missing. Standard library only.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -36,22 +36,8 @@ const LICENCE_TEXT_FROM = {
     reason: 'published by the React team from facebook/react (its bugs URL) without a licence file; the MIT licence of that repository, as react ships it',
   },
 };
-// The brand registry's typefaces (brand/assets/fonts/, copied by scripts/build-brand.py).
 const FONTS = [
-  {
-    name: 'Atkinson Hyperlegible Next',
-    version: '2.001',
-    asset: 'src/styles/fonts/atkinson-hyperlegible-next-latin-wght.woff2',
-    license: 'OFL-1.1',
-    licenceFile: 'src/styles/fonts/AtkinsonHyperlegibleNext-OFL.txt',
-  },
-  {
-    name: 'JetBrains Mono',
-    version: '2.304',
-    asset: 'src/styles/fonts/jetbrains-mono-latin-wght.woff2',
-    license: 'OFL-1.1',
-    licenceFile: 'src/styles/fonts/JetBrainsMono-OFL.txt',
-  },
+  { name: 'Inter', version: '4.1', asset: 'src/styles/fonts/InterVariable.woff2', license: 'OFL-1.1', licenceFile: 'src/styles/fonts/OFL.txt' },
 ];
 const RULE = '-'.repeat(78);
 
@@ -120,12 +106,12 @@ function text(root, relative) {
   return readFileSync(path.join(root, relative), 'utf8').replace(/\r\n/g, '\n').trimEnd();
 }
 
-/** THIRD-PARTY-NOTICES.txt for a manifest without problems; productName from the brand module. */
-function render(root, manifest, productName) {
+/** THIRD-PARTY-NOTICES.txt for a manifest without problems. */
+function render(root, manifest) {
   const lines = [
-    `${productName} dashboard: third-party notices`,
+    'HookRelay dashboard: third-party notices',
     '',
-    `The ${productName} dashboard uses the open-source software and the fonts below. Each entry gives the`,
+    'The HookRelay dashboard uses the open-source software and the font below. Each entry gives the',
     'licence and the full licence text that the component is distributed with. Generated from',
     'package-lock.json and the installed packages when the image was built',
     '(frontend/scripts/third-party-notices.mjs).',
@@ -152,7 +138,7 @@ function render(root, manifest, productName) {
   return `${lines.join('\n')}\n`;
 }
 
-async function main() {
+function main() {
   const { values } = parseArgs({
     options: { out: { type: 'string' }, manifest: { type: 'boolean', default: false }, root: { type: 'string', default: '.' } },
   });
@@ -168,12 +154,9 @@ async function main() {
     process.exit(1);
   }
   if (values.out !== undefined) {
-    // The generated brand module (src/lib/brand.ts, from brand/brand.json), loaded only to write the
-    // notices: --manifest alone stays plain JavaScript for older Node.js versions (scripts/check-frontend.py).
-    const { brand } = await import('../src/lib/brand.ts');
-    writeFileSync(values.out, render(root, manifest, brand.productName));
-    process.stderr.write(`third-party-notices: ${manifest.included.length} packages and ${manifest.fonts.length} fonts in ${values.out}\n`);
+    writeFileSync(values.out, render(root, manifest));
+    process.stderr.write(`third-party-notices: ${manifest.included.length} packages and ${manifest.fonts.length} font in ${values.out}\n`);
   }
 }
 
-await main();
+main();

@@ -32,8 +32,8 @@
 # takes its TLS socket factory from Keycloak's trust store and verifies the server's host name unless
 # the server option tls-hostname-verifier is ANY, which HookRelay never sets (scripts/verify-compose-prod.py
 # refuses it). The script refuses SMTP while the running image still trusts eMudhra (decision D-A21).
-# The sender's display name is senders.fromName of the brand registry (brand/brand.json,
-# HOOKRELAY_BRAND_FILE), the same name the backend's email uses.
+# The sender's display name is the realm's displayName in deploy/keycloak/realm/hookrelay-realm.json,
+# the one place the product name lives for Keycloak.
 #
 # Every kcadm.sh call passes --config /tmp/kcadm.config: the container's root file system is read-only
 # and /tmp is its tmpfs. The file holds the administrator's tokens and is deleted on exit.
@@ -45,9 +45,7 @@
 # password on standard input without a console. It is never a command-line argument.
 #
 # Environment: HOOKRELAY_ENV_FILE (default deploy/.env.prod), HOOKRELAY_COMPOSE (default
-# "docker compose --env-file <env file> -f deploy/compose.prod.yml"), HOOKRELAY_BRAND_FILE (default
-# brand/brand.json of this checkout, the brand registry: its senders.fromName is the SMTP sender's
-# display name). Prints names, never values.
+# "docker compose --env-file <env file> -f deploy/compose.prod.yml"). Prints names, never values.
 set -euo pipefail
 set +o xtrace
 
@@ -56,8 +54,7 @@ env_file=${HOOKRELAY_ENV_FILE:-$deploy_dir/.env.prod}
 read -r -a compose <<<"${HOOKRELAY_COMPOSE:-docker compose --env-file $env_file -f $deploy_dir/compose.prod.yml}"
 config=/tmp/kcadm.config
 realm=hookrelay
-brand_file=${HOOKRELAY_BRAND_FILE:-$deploy_dir/../brand/brand.json}
-scripts_dir=$deploy_dir/../scripts
+realm_template=$deploy_dir/keycloak/realm/hookrelay-realm.json
 # The only SMTP relay Keycloak may use (AUTH_PLAN D-A23) and its implicit-TLS port, the only one the host
 # policy allows Keycloak (D-A25); deploy/bin/deploy.sh pins the same pair and
 # scripts/verify-compose-prod.py requires the two pins to agree.
@@ -216,17 +213,12 @@ if [ "$smtp_enabled" = true ]; then
 	fi
 	note "the running Keycloak trusts no eMudhra root"
 	# Port 465 is implicit TLS: TLS from the first byte, no STARTTLS step an on-path attacker could strip.
-	# The sender's display name is the brand registry's senders.fromName (validated against
-	# brand/brand.schema.json), the same name the backend's email uses.
-	python3 - "$scripts_dir" "$brand_file" "$smtp_host" "$smtp_port" "$smtp_from" "$smtp_user" "$smtp_reply_to" <<'PY' |
+	python3 - "$realm_template" "$smtp_host" "$smtp_port" "$smtp_from" "$smtp_user" "$smtp_reply_to" <<'PY' |
 import json, sys
-scripts, brand_file, host, port, sender, user, reply_to = sys.argv[1:]
-sys.path.insert(0, scripts)
-import brand_registry
-try:
-    display_name = brand_registry.load_brand(brand_file)['senders']['fromName']
-except brand_registry.BrandError as error:
-    sys.exit(f'configure-realm: the brand registry is invalid: {error}')
+template, host, port, sender, user, reply_to = sys.argv[1:]
+display_name = json.load(open(template, encoding='utf-8')).get('displayName') or ''
+if not display_name.strip():
+    sys.exit('configure-realm: the realm template has no displayName for the sender')
 server = {'host': host, 'port': port, 'from': sender, 'fromDisplayName': display_name, 'auth': 'true',
           'user': user, 'password': '${vault.smtp-password}', 'ssl': 'true', 'starttls': 'false'}
 if reply_to:

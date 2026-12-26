@@ -70,9 +70,8 @@ RUNBOOK_SECTIONS = ('Trigger', 'Severity', 'Diagnosis', 'Actions', 'Verification
 # The canonical runbook set (ruling X-17): 21 files created by R6.3 plus the two secrets runbooks
 # written by R8.4, the two Keycloak runbooks written by step A.1 of docs/AUTH_PLAN.md and the unlock
 # runbook written by R8.4b, the email delivery runbook of step E5 of docs/EMAIL_PLAN.md and the
-# developer documentation's deploy runbook of step DD.5 and the marketing site's three runbooks of step
-# MW.5, which the README index links and marks "written by R8.4", "written by A.1", "written by R8.4b",
-# "written by E5", "written by DD.5" and "written by MW.5".
+# developer documentation's deploy runbook of step DD.5, which the README index links and marks
+# "written by R8.4", "written by A.1", "written by R8.4b", "written by E5" and "written by DD.5".
 RUNBOOK_STUBS = (
     'backend-down.md', 'broker-outage.md', 'outbox-backlog.md', 'fanout-paused.md',
     'broker-dlq-growth.md', 'dispatcher-stalled.md', 'stuck-leases.md', 'worker-saturation.md',
@@ -89,10 +88,8 @@ RUNBOOKS_ADDED_BY_R84B = ('host-unlock.md',)
 RUNBOOKS_ADDED_BY_E5 = ('email-delivery.md',)
 # Step DD.5 of docs/DEVELOPER_DOCS_PLAN.md: the developer documentation's deploy and rollback.
 RUNBOOKS_ADDED_BY_DD5 = ('docs-site-deploy-rollback.md',)
-# Step MW.5 of the marketing website plan: the marketing site's deploy, its Worker's secrets, its database.
-RUNBOOKS_ADDED_BY_MW5 = ('marketing-deploy-rollback.md', 'marketing-waitlist-secrets.md', 'marketing-waitlist-restore.md')
 CANONICAL_RUNBOOKS = (RUNBOOK_STUBS + RUNBOOKS_ADDED_BY_R84 + RUNBOOKS_ADDED_BY_A1
-                      + RUNBOOKS_ADDED_BY_R84B + RUNBOOKS_ADDED_BY_E5 + RUNBOOKS_ADDED_BY_DD5 + RUNBOOKS_ADDED_BY_MW5)
+                      + RUNBOOKS_ADDED_BY_R84B + RUNBOOKS_ADDED_BY_E5 + RUNBOOKS_ADDED_BY_DD5)
 DIAGNOSIS_LANGUAGES = ('promql', 'sql', 'shell')
 # Dashboard variables, legends or alert labels must never be bound to tenant data (AGENTS.md 7.5).
 TENANT_WORDS = re.compile(r'tenant|project|organi[sz]ation|endpoint|event_?id|delivery_?id|'
@@ -636,7 +633,7 @@ def index_problems(readme, rules):
             problems.append(f'README: canonical runbook {name} not listed')
     for names, step in ((RUNBOOKS_ADDED_BY_R84, 'R8.4'), (RUNBOOKS_ADDED_BY_A1, 'A.1'),
                         (RUNBOOKS_ADDED_BY_R84B, 'R8.4b'), (RUNBOOKS_ADDED_BY_E5, 'E5'),
-                        (RUNBOOKS_ADDED_BY_DD5, 'DD.5'), (RUNBOOKS_ADDED_BY_MW5, 'MW.5')):
+                        (RUNBOOKS_ADDED_BY_DD5, 'DD.5')):
         for name in names:
             row = next((line for line in readme.splitlines() if name in line), '')
             if f']({name})' not in row or f'written by {step}' not in row:

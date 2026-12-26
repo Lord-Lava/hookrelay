@@ -17,12 +17,3 @@ test('givenForeignFont_whenChecked_thenReported', () => {
 test('givenExternalSameOriginScript_whenChecked_thenAccepted', () => {
   assert.deepEqual(cspProblems('<script src="/theme-init.js"></script><link rel="stylesheet" href="/_astro/a.css">'), []);
 });
-
-test('givenJsonLdDataBlock_whenChecked_thenAcceptedWhileOtherInlineScriptsFail', () => {
-  assert.deepEqual(cspProblems('<script type="application/ld+json">{"@type":"WebSite"}</script>'), []);
-  assert.deepEqual(cspProblems('<script type="module">alert(1)</script>'), ['inline <script>']);
-});
-
-test('givenScriptWithOnlyADataTypeAttribute_whenChecked_thenStillAnInlineScript', () => {
-  assert.deepEqual(cspProblems('<script data-type="application/ld+json">alert(1)</script>'), ['inline <script>']);
-});

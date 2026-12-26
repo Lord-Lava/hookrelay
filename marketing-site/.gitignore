@@ -3,8 +3,3 @@ node_modules/
 dist/
 build/
 .astro/
-# The waitlist Worker's local state and secrets (wrangler dev --local; never committed).
-.wrangler/
-.dev.vars
-.dev.vars.*
-worker/.wrangler/

@@ -1,16 +1,10 @@
 // A local static server for the preview, the renders and the end-to-end tests: serves dist/ on
-// 127.0.0.1 with the headers of dist/_headers applied as the static host applies them (path patterns
-// where * matches any characters; every matching rule in file order; a "! Name" line removes the
-// header that earlier rules set; a header that two rules set is joined with a comma, as Workers static
-// assets do). Directory paths serve their index.html; a missing file is 404.
-//
-// Text responses are gzip-compressed when the client accepts it, as the static host compresses
-// them, so budgets are measured on the bytes a reader receives.
+// 127.0.0.1 with the headers of dist/_headers applied (path patterns with a trailing *, rules in file
+// order), as the static host will. Directory paths serve their index.html; a missing file is 404.
 //
 // Usage (from marketing-site/, after the build): node scripts/serve.ts [--port 4322] [--dist DIR]
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
-import { gzipSync } from 'node:zlib';
+import { createServer } from 'node:http';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -23,24 +17,18 @@ const TYPES: Record<string, string> = {
 export interface HeaderRule {
   pattern: string;
   headers: [string, string][];
-  /** Header names this rule detaches ("! Name"), applied before its own headers. */
-  unset: string[];
 }
 
-/** Parses Cloudflare's _headers format: a path line, then indented "Name: value" or "! Name" lines. */
+/** Parses Cloudflare's _headers format: a path line, then indented "Name: value" lines. */
 export function parseHeaders(text: string): HeaderRule[] {
   const rules: HeaderRule[] = [];
   for (const raw of text.split('\n')) {
     if (raw.trim() === '' || raw.trimStart().startsWith('#')) continue;
     if (!/^\s/.test(raw)) {
-      rules.push({ pattern: raw.trim(), headers: [], unset: [] });
+      rules.push({ pattern: raw.trim(), headers: [] });
       continue;
     }
     const rule = rules.at(-1);
-    if (rule !== undefined && raw.trim().startsWith('! ')) {
-      rule.unset.push(raw.trim().slice(2).trim());
-      continue;
-    }
     const separator = raw.indexOf(':');
     if (rule === undefined || separator < 0) throw new Error(`_headers: unexpected line "${raw.trim()}"`);
     rule.headers.push([raw.slice(0, separator).trim(), raw.slice(separator + 1).trim()]);
@@ -55,48 +43,21 @@ function matches(pattern: string, pathname: string): boolean {
 
 export function headersFor(rules: HeaderRule[], pathname: string): Map<string, string> {
   const headers = new Map<string, string>();
-  const set = new Set<string>();
-  const key = (name: string) => [...headers.keys()].find((existing) => existing.toLowerCase() === name.toLowerCase());
   for (const rule of rules.filter((candidate) => matches(candidate.pattern, pathname))) {
-    for (const name of rule.unset) {
-      const existing = key(name);
-      if (existing !== undefined) headers.delete(existing);
-    }
-    for (const [name, value] of rule.headers) {
-      const existing = key(name);
-      if (set.has(name.toLowerCase()) && existing !== undefined) headers.set(existing, `${headers.get(existing)}, ${value}`);
-      else headers.set(existing ?? name, value);
-      set.add(name.toLowerCase());
-    }
+    for (const [name, value] of rule.headers) headers.set(name, value);
   }
   return headers;
 }
 
-const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg', '.txt', '.xml']);
-
-/** The one CSP directive the loopback preview drops (announced when the server starts). */
-export const LOOPBACK_DROPPED_DIRECTIVE = 'upgrade-insecure-requests';
-
-export function loopbackPolicy(policy: string): string {
-  return policy.split(';').map((directive) => directive.trim()).filter((directive) => directive !== LOOPBACK_DROPPED_DIRECTIVE && directive !== '').join('; ');
-}
-
-/** Serves a built directory on 127.0.0.1 (port 0: any free port). */
-export function serve(dist: string, port: number): Server {
-  const root = path.resolve(dist);
+function main(): void {
+  const { values } = parseArgs({ options: { port: { type: 'string', default: '4322' }, dist: { type: 'string', default: 'dist' } } });
+  const root = path.resolve(values.dist);
   const rules = parseHeaders(readFileSync(path.join(root, '_headers'), 'utf8'));
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
-    let pathname: string;
-    try {
-      pathname = decodeURIComponent(url.pathname);
-    } catch {
-      response.writeHead(400).end();
-      return;
-    }
+    let pathname = decodeURIComponent(url.pathname);
     let file = path.join(root, pathname);
-    // A path that resolves outside the served directory ("..", or a sibling such as dist-old) is refused.
-    if (file !== root && !file.startsWith(root + path.sep)) {
+    if (!file.startsWith(root)) {
       response.writeHead(400).end();
       return;
     }
@@ -108,31 +69,13 @@ export function serve(dist: string, port: number): Server {
       pathname = '/404.html';
     }
     const headers = headersFor(rules, pathname);
-    // The loopback server speaks plain HTTP, and WebKit applies upgrade-insecure-requests even to
-    // 127.0.0.1, so the local copy of the policy drops that one directive; the host serves
-    // _headers unchanged over HTTPS (test/serve.test.ts checks the committed file keeps it).
-    const policy = headers.get('Content-Security-Policy');
-    if (policy !== undefined) headers.set('Content-Security-Policy', loopbackPolicy(policy));
-    let body = existsSync(file) ? readFileSync(file) : Buffer.from('Not found\n');
+    const body = existsSync(file) ? readFileSync(file) : Buffer.from('Not found\n');
     headers.set('Content-Type', TYPES[path.extname(file)] ?? 'application/octet-stream');
-    if (COMPRESSIBLE.has(path.extname(file)) && /\bgzip\b/.test(String(request.headers['accept-encoding'] ?? ''))) {
-      body = gzipSync(body);
-      headers.set('Content-Encoding', 'gzip');
-      headers.set('Vary', 'Accept-Encoding');
-    }
     response.writeHead(status, Object.fromEntries(headers));
     response.end(request.method === 'HEAD' ? undefined : body);
   });
-  server.listen(port, '127.0.0.1');
-  return server;
-}
-
-function main(): void {
-  const { values } = parseArgs({ options: { port: { type: 'string', default: '4322' }, dist: { type: 'string', default: 'dist' } } });
-  const server = serve(values.dist, Number(values.port));
-  server.on('listening', () => {
-    console.log(`serving ${path.resolve(values.dist)} on http://127.0.0.1:${values.port}/`);
-    console.log(`local preview only: the CSP of _headers is served without ${LOOPBACK_DROPPED_DIRECTIVE} (plain HTTP on loopback); the host serves it unchanged`);
+  server.listen(Number(values.port), '127.0.0.1', () => {
+    console.log(`serving ${root} on http://127.0.0.1:${values.port}/`);
   });
 }
 

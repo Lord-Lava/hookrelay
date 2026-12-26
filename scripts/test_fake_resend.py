@@ -5,15 +5,11 @@ same handler in TLS. Run: cd scripts && python3 -m unittest test_fake_resend
 """
 
 import http.client
-import faulthandler
 import http.server
 import importlib.util
 import json
-import os
-import signal
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
 
@@ -135,45 +131,6 @@ class FakeResendTest(unittest.TestCase):
         # Then
         self.assertEqual(413, status)
         self.assertEqual([], self.delivered())
-
-    # ==================== SHUTDOWN ====================
-
-    def _stopped_by(self, number):
-        """Serves in the main thread, as main does, until signal number arrives 0.2 s later; returns
-        how long serve_forever ran. faulthandler ends the process if it never returns."""
-        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), fake.handler_class(API_KEY, fake.Mailbox(self.mailbox)))
-        previous = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
-        sender = threading.Timer(0.2, os.kill, (os.getpid(), number))
-        try:
-            fake.stop_on_signals(server)
-            faulthandler.dump_traceback_later(10, exit=True)
-            sender.start()
-            started = time.monotonic()
-            server.serve_forever()
-            return time.monotonic() - started
-        finally:
-            faulthandler.cancel_dump_traceback_later()
-            sender.cancel()
-            signal.signal(signal.SIGTERM, previous[0])
-            signal.signal(signal.SIGINT, previous[1])
-            server.server_close()
-
-    def test_givenServerStoppingOnSignals_whenSigtermArrives_thenServeForeverReturnsAtOnce(self):
-        # Given: as PID 1 of its container the fake ignores SIGTERM unless it installs a handler, so
-        # docker compose down waited its whole --timeout for it
-
-        # When
-        served = self._stopped_by(signal.SIGTERM)
-
-        # Then
-        self.assertLess(served, 5)
-
-    def test_givenServerStoppingOnSignals_whenSigintArrives_thenServeForeverReturnsAtOnce(self):
-        # When
-        served = self._stopped_by(signal.SIGINT)
-
-        # Then
-        self.assertLess(served, 5)
 
 
 if __name__ == '__main__':

@@ -12,8 +12,8 @@
 
     Scope note: every suppressed component is build-time tooling only. None is part of the
     deployed application runtime or the container image (Trivy image scan reports findings
-    solely for com.rabbitmq:amqp-client 5.31.0, fixed at the time by pinning 5.34.0 and NOT
-    suppressed; the Spring Boot 4.1.4 BOM manages 5.37.1 since 2026-12-26).
+    solely for com.rabbitmq:amqp-client 5.31.0, fixed here by pinning 5.34.0 and NOT
+    suppressed).
 
     Matcher reference: <sha1> is an exact SHA-1 of the dependency file, used because several
     of these components are resolved without package-url identifiers, so GAV matching does
@@ -88,12 +88,10 @@
   </suppress>
 
   <!-- Confirmed false positive: CVE-2022-31691 concerns Spring Tools 4 for Eclipse (the IDE
-       plug-in), not Spring Boot Loader Tools (executable jar support library).
-       The sha1 is spring-boot-loader-tools 4.1.4; a Spring Boot upgrade changes it, so the
-       entry must be re-reviewed and moved with every upgrade (4.1.2 until 2026-12-26). -->
+       plug-in), not Spring Boot Loader Tools (executable jar support library). -->
   <suppress until="2027-02-20">
     <notes>Confirmed false positive: CVE-2022-31691 affects Spring Tools 4 for Eclipse (IDE plug-in), not Spring Boot Loader Tools (spring-boot-loader-tools, executable jar support). Component is not affected. Owner: platform engineering. Review: 2027-02-20.</notes>
-    <sha1>14dd4b608dcaec8033116354befe835765e127fb</sha1>
+    <sha1>093bdd9298ee284fb0a537906013408760b3916b</sha1>
     <cve>CVE-2022-31691</cve>
   </suppress>
 </suppressions>

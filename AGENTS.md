@@ -34,14 +34,14 @@ The project currently targets the following baseline. Treat it as the **approved
 | Area | Current baseline | Rule |
 |---|---|---|
 | Java | 25 LTS (Temurin 25.0.5+8) | Compile and test with Java 25. Do not downgrade the toolchain silently. |
-| Spring Boot | 4.1.4 | Latest 4.1.x patch on 2026-12-26; Boot 4 APIs and BOM-managed libraries only. |
-| Gradle | 9.9.3 | Boot 4.1.4 supports Gradle 9.x. Gradle 8.13 is unsupported by Boot 4.1.4. |
-| Spring Framework | 7.0.12 | Managed by the Spring Boot 4.1.4 BOM; never override independently without a documented security reason. |
-| Spring AMQP | 4.1.4 | Managed by the Spring Boot 4.1.4 BOM. |
-| Jackson | 3.1.9 | Managed by the Spring Boot 4.1.4 BOM; Jackson 3 APIs use `tools.jackson.*`. |
-| Flyway | 12.4.0 | Managed by the Spring Boot 4.1.4 BOM, including the PostgreSQL support module. |
-| Micrometer | 1.17.4 | Managed by the Spring Boot 4.1.4 BOM. |
-| PostgreSQL JDBC | 42.7.15 | Managed by the Spring Boot 4.1.4 BOM; do not add a separate version. |
+| Spring Boot | 4.1.2 | Latest stable on 2026-11-13; Boot 4 APIs and BOM-managed libraries only. |
+| Gradle | 9.9.3 | Boot 4.1.2 supports Gradle 9.x. Gradle 8.13 is unsupported by Boot 4.1.2. |
+| Spring Framework | 7.0.10 | Managed by the Spring Boot 4.1.2 BOM; never override independently without a documented security reason. |
+| Spring AMQP | 4.1.2 | Managed by the Spring Boot 4.1.2 BOM. |
+| Jackson | 3.1.7 | Managed by the Spring Boot 4.1.2 BOM; Jackson 3 APIs use `tools.jackson.*`. |
+| Flyway | 12.4.0 | Managed by the Spring Boot 4.1.2 BOM, including the PostgreSQL support module. |
+| Micrometer | 1.17.2 | Managed by the Spring Boot 4.1.2 BOM. |
+| PostgreSQL JDBC | 42.7.14 | Managed by the Spring Boot 4.1.2 BOM; do not add a separate version. |
 | Spotless | 8.12.0 | Gradle formatting plugin release pinned in `backend/gradle/libs.versions.toml`. |
 | google-java-format | 2.0.0 | Latest formatter release compatible with Java 25 (1.37.0 threw InvocationTargetException on the Java 25 toolchain). |
 | OWASP Dependency-Check | 13.0.0 | Latest Gradle SCA plugin release on 2026-11-13. |
@@ -229,7 +229,7 @@ Use Renovate or Dependabot (or an equivalent reviewed updater) for Gradle plugin
 
 ## 5. Gradle and build integrity
 
-- Use the committed Gradle Wrapper (`./gradlew` / `gradlew.bat`) for all developer and CI builds. Do not depend on a locally installed Gradle version. A global Gradle 8.13 must never be used for this Boot 4.1.4 project.
+- Use the committed Gradle Wrapper (`./gradlew` / `gradlew.bat`) for all developer and CI builds. Do not depend on a locally installed Gradle version. A global Gradle 8.13 must never be used for this Boot 4.1.2 project.
 - The approved version is Gradle 9.9.3; invoke the bootstrap script from the repository root to generate launchers with the pinned `gradle:9.9.3-jdk25` image, not with an unverified local executable. All Gradle plugin versions must be centralized in `backend/gradle/libs.versions.toml`.
 - Verify the Wrapper JAR checksum against the official Gradle 9.9.3 checksum before trusting a changed Wrapper JAR.
 - Set `distributionSha256Sum` in `gradle-wrapper.properties` to the official distribution checksum. Never disable Wrapper validation.

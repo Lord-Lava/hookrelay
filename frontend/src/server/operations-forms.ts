@@ -8,7 +8,6 @@ import type { BackendProblem } from '#server/backend/problems.ts';
 import type { Parsed } from '#server/forms.ts';
 import { PERMISSION_DENIED } from '#server/forms.ts';
 import { tryAgainIn } from '#lib/format.ts';
-import { brand } from '#lib/brand.ts';
 
 /**
  * zod validation of the endpoint, subscription and replay forms (docs/FRONTEND_PLAN.md F.6 D and
@@ -33,7 +32,7 @@ const urlSchema = z
   .string()
   .trim()
   .min(1, { error: 'Enter the endpoint URL.' })
-  .refine((value) => /^https:\/\//i.test(value), { error: `Enter an HTTPS URL that ${brand.productName} may call.` })
+  .refine((value) => /^https:\/\//i.test(value), { error: 'Enter an HTTPS URL that HookRelay may call.' })
   .refine((value) => value.length <= 2048, { error: 'Use at most 2,048 characters.' })
   .refine((value) => !WHITESPACE.test(value) && !CONTROL.test(value), { error: 'Remove spaces and line breaks from the URL.' });
 
@@ -149,8 +148,8 @@ export function replayProblemOutcome(problem: BackendProblem, requestId: string)
   }
   if (problem.status === 503) {
     return problem.detail === SIGNING_UNAVAILABLE
-      ? { kind: 'refused', tone: 'warning', message: `${brand.productName} cannot sign deliveries right now. ${tryAgainIn(wait(5))}` }
-      : { kind: 'refused', tone: 'warning', message: `${brand.productName} is temporarily unavailable. ${tryAgainIn(wait(5))}` };
+      ? { kind: 'refused', tone: 'warning', message: `HookRelay cannot sign deliveries right now. ${tryAgainIn(wait(5))}` }
+      : { kind: 'refused', tone: 'warning', message: `HookRelay is temporarily unavailable. ${tryAgainIn(wait(5))}` };
   }
   if (problem.status === 404) {
     return { kind: 'refused', tone: 'danger', message: 'This delivery no longer exists, or its endpoint was deleted.' };

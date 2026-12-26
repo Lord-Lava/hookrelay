@@ -9,7 +9,6 @@ import { button } from '#components/Button/Button.tsx';
 import type { AcceptOutcome } from '#lib/form-state.ts';
 import { isInvitationToken } from '#lib/invitation-token.ts';
 import { tryAgainIn } from '#lib/format.ts';
-import { brand } from '#lib/brand.ts';
 
 /** Where sign-in returns to: this page, without the fragment (the token is stashed by then). */
 const SIGN_IN = '/auth/login?returnTo=%2Finvitations%2Faccept';
@@ -144,7 +143,7 @@ export function AcceptInvitation(props: AcceptInvitationProps) {
     case 'join':
       return (
         <Step title="Join this organization?">
-          <p>You have an invitation to join an organization on {brand.productName}.</p>
+          <p>You have an invitation to join an organization on HookRelay.</p>
           {email === null ? null : <p>You are signed in as {email}.</p>}
           <form action={acceptAction}>
             <p>

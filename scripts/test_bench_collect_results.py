@@ -205,30 +205,6 @@ class CollectResultsTest(unittest.TestCase):
         self.assertEqual([run['value'] for run in drain_runs], [4.0, 4.1, 4.3])
         self.assertTrue(all('drainSeconds' not in run for run in drain_runs))
 
-    def test_givenHotEndpointLaneResult_whenCollected_thenLaneAndGapNumbersKept(self):
-        d04 = {'withinCount': 1444, 'outsideCount': 4837, 'excludedSlowAttemptCount': 0}
-        lane = {'benchmark': 'hot-endpoint-phase-a', 'metric': 'hotD04GapsOutside', 'unit': 'gaps',
-                'median': 4837.0, 'environment': ENVIRONMENT,
-                'configuration': {'ratePerProjectPerSecond': 20, 'minClaimIntervalMs': 25},
-                'runs': [{'index': 0, 'warmup': False, 'value': 4837.0,
-                          'hotAttemptsPerSecond': 18.0, 'hotMostStartsInOneSecond': 21,
-                          'd04': d04, 'laneCycleMs': {'p50': 32.3, 'p99': 321.4},
-                          'healthyClaimToAttemptMs': {'p50': 36.7, 'p99': 263.0}}]}
-        self.write('hot-endpoint-phase-a.json', lane)
-
-        status = self.run_main('--reports', str(self.reports), '--label', 'non-reference: unit',
-                               '--out', str(self.out()))
-
-        self.assertEqual(status, 0)
-        scenario = json.loads(self.out().read_text(encoding='utf-8'))['scenarios'][
-            'hot-endpoint-phase-a']
-        self.assertEqual(scenario['configuration'],
-                         {'ratePerProjectPerSecond': 20, 'minClaimIntervalMs': 25})
-        self.assertEqual(scenario['measuredRuns'],
-                         [{'value': 4837.0, 'hotAttemptsPerSecond': 18.0,
-                           'hotMostStartsInOneSecond': 21, 'd04': d04,
-                           'laneCycleP99Ms': 321.4, 'healthyClaimToAttemptP99Ms': 263.0}])
-
     def test_raw_samples_of_the_full_artifact_stay_out_of_the_summary(self):
         drain = json.loads(json.dumps(DRAIN))
         for run in drain['runs']:

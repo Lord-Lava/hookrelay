@@ -10,7 +10,6 @@ import { startFakeConsole } from './support/fake-console.ts';
 import type { FakeConsole } from './support/fake-console.ts';
 import { startFakeOidc } from './support/fake-oidc.ts';
 import type { FakeOidc } from './support/fake-oidc.ts';
-import { brand } from '#lib/brand.ts';
 
 // The decisions of the Server Actions that disclose a signing secret or start a replay
 // (docs/FRONTEND_PLAN.md F.6 H.4 and H.5), run with the BFF's real logger and backend client
@@ -102,7 +101,7 @@ describe('endpoint creation and rotation actions', () => {
 
     // Then
     assert.equal(state.created, undefined);
-    assert.deepEqual(state.fieldErrors, { url: `Enter an HTTPS URL that ${brand.productName} may call.` });
+    assert.deepEqual(state.fieldErrors, { url: 'Enter an HTTPS URL that HookRelay may call.' });
     assert.deepEqual(state.values, { url: 'https://10.0.0.1/hook', description: 'internal' });
     assert.deepEqual(logged(lines), [['bff_request', 'action', 'backend_error', 400]]);
   });

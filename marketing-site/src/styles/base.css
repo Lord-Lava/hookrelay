@@ -14,11 +14,7 @@ html {
   background: var(--hr-color-surface-page);
 }
 
-/* The page is the query container of every layout breakpoint: container queries in rem follow the
-   root font size, so enlarged text moves the layout to its narrower arrangement as a narrower window
-   does. Viewport media queries in em would ignore an author or bookmarklet text enlargement. */
 body {
-  container: page / inline-size;
   margin: 0;
   min-block-size: 100vh;
   font-family: var(--hr-font-sans);
@@ -28,7 +24,6 @@ body {
   color: var(--hr-color-text-primary);
   background: var(--hr-color-surface-page);
   font-kerning: normal;
-  overflow-wrap: break-word;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -132,16 +127,6 @@ a:hover {
   transform: none;
 }
 
-/* The working-name banner of a preview deployment (MW-D23); a preview build only. */
-.preview-banner {
-  margin: 0;
-  padding: var(--hr-space-2) var(--hr-margin);
-  background: var(--hr-color-accent-fill);
-  color: var(--hr-color-text-on-accent);
-  font-weight: var(--hr-weight-semibold);
-  text-align: center;
-}
-
 /* Layout */
 .wrap {
   inline-size: 100%;
@@ -156,13 +141,13 @@ a:hover {
   column-gap: var(--hr-gutter);
 }
 
-@container page (min-width: 48rem) {
+@media (min-width: 48em) {
   .grid {
     grid-template-columns: repeat(8, minmax(0, 1fr));
   }
 }
 
-@container page (min-width: 64rem) {
+@media (min-width: 64em) {
   .grid {
     grid-template-columns: repeat(12, minmax(0, 1fr));
   }
@@ -261,147 +246,4 @@ a:hover {
 
 .tabular {
   font-variant-numeric: tabular-nums;
-}
-
-/* Sections */
-.section {
-  padding-block-start: var(--hr-section-gap);
-}
-
-.section__lead {
-  margin-block-start: var(--hr-space-5);
-  max-inline-size: 32em;
-  font-size: var(--hr-text-lead);
-  line-height: 1.5;
-  color: var(--hr-color-text-secondary);
-}
-
-h2 + .section__lead {
-  margin-block-start: var(--hr-space-6);
-}
-
-.points {
-  display: grid;
-  gap: var(--hr-space-4);
-  margin-block: var(--hr-space-8);
-  padding: 0;
-  list-style: none;
-}
-
-.points li {
-  position: relative;
-  padding-inline-start: var(--hr-space-6);
-  max-inline-size: 34em;
-}
-
-.points li::before {
-  content: '';
-  position: absolute;
-  inset-inline-start: 0;
-  inset-block-start: 0.62em;
-  inline-size: 0.5rem;
-  block-size: 0.5rem;
-  border-radius: 1px;
-  background: var(--hr-color-text-tertiary);
-}
-
-.points--quiet {
-  margin-block: 0;
-  font-size: var(--hr-text-sm);
-  color: var(--hr-color-text-secondary);
-}
-
-.more {
-  display: inline-flex;
-  align-items: center;
-  min-block-size: 2.75rem;
-  font-weight: var(--hr-weight-semibold);
-}
-
-.split {
-  display: grid;
-  gap: var(--hr-space-12) var(--hr-gutter);
-}
-
-.split__text h2 {
-  max-inline-size: 11em;
-}
-
-@container page (min-width: 64rem) {
-  .split {
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-  }
-
-  .split__text {
-    grid-column: 1 / span 5;
-  }
-
-  .split > :last-child {
-    grid-column: 7 / -1;
-  }
-}
-
-/* Page heads of the content pages */
-.page-head {
-  padding-block: clamp(2.5rem, 1.5rem + 4vw, 5rem) var(--hr-space-6);
-}
-
-.page-head h1 {
-  max-inline-size: 14em;
-}
-
-.page-head .lead {
-  margin-block-start: var(--hr-space-6);
-}
-
-.prose {
-  max-inline-size: var(--hr-measure);
-}
-
-.prose > * + * {
-  margin-block-start: var(--hr-space-4);
-}
-
-.button--large {
-  min-block-size: 3rem;
-  padding-inline: var(--hr-space-6);
-}
-
-/* Single-column grids never grow wider than their container: a long token or an input's intrinsic
-   width cannot push a page sideways. The components' own rules set more columns on wide screens. */
-:where(.split, .hiw, .ea, .why__grid, .failures__grid, .dup__grid, .sign__grid, .band__grid, .beta__grid,
-  .closing__inner, .sec, .pg__lab, .hero__grid, .sec-page__section, .faq-group, .hiw__chapters, .faq-page, .sec-page, .claim-list, .points, .ledger, .scenarios,
-  .pg__scenarios, .terms, .vectors, .vector, .rules, .dup__facts, .sign__side, .beta, .faq) {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-input {
-  min-inline-size: 0;
-}
-
-/* A very narrow page (below 24rem: a phone narrower than 384 px, or one with its text enlarged):
-   labels and buttons wrap instead of widening their containers. Where they already fit, nothing
-   changes. */
-@container page (max-width: 24rem) {
-  .button {
-    white-space: normal;
-    text-align: center;
-  }
-}
-
-/* The narrowest pages (below 15rem, which only enlarged text reaches: 320 px with 200 % text is
-   10rem): narrower gutters leave room for the longest words of panel labels, captions and lists,
-   so nothing clips (maintainer decision 174). At the default text size no window is this narrow. */
-@container page (max-width: 15rem) {
-  .wrap {
-    padding-inline: var(--hr-space-3);
-  }
-}
-
-/* The page-level "Pause animations" control (src/scripts/motion.ts) pauses every CSS animation too,
-   so nonessential emphasis added later follows it without code of its own. */
-html[data-motion-paused] *,
-html[data-motion-paused] *::before,
-html[data-motion-paused] *::after {
-  animation-play-state: paused !important;
 }

@@ -1,7 +1,7 @@
 ---
 // The status glyph as a small inline SVG for HTML text (legends, badges).
 interface Props {
-  kind: 'delivered' | 'retry' | 'dead' | 'replay';
+  kind: 'delivered' | 'retry' | 'dead';
 }
 
 const { kind } = Astro.props;
@@ -11,5 +11,4 @@ const { kind } = Astro.props;
   {kind === 'delivered' && (<><circle r="8" class="glyph__fill" /><path d="M-3.6 0.1 L-1.1 2.7 L3.8 -2.5" class="glyph__knock" /></>)}
   {kind === 'retry' && (<><circle r="7" class="glyph__ring" /><path d="M0 -3.8 V0 H2.9" class="glyph__hands" /></>)}
   {kind === 'dead' && (<><rect x="-7.5" y="-7.5" width="15" height="15" rx="1.5" class="glyph__fill" /><path d="M-3.2 -3.2 L3.2 3.2 M3.2 -3.2 L-3.2 3.2" class="glyph__knock" /></>)}
-  {kind === 'replay' && (<><rect x="-6.2" y="-6.2" width="12.4" height="12.4" rx="1.5" transform="rotate(45)" class="glyph__fill" /><path d="M2.6 -2.1 A3.4 3.4 0 1 0 3.3 1.2" class="glyph__knock" /><path d="M3.4 -3.9 V-1.6 H1.1" class="glyph__knock" /></>)}
 </svg>

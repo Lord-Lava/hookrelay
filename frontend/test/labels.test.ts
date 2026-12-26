@@ -13,7 +13,6 @@ import {
   invitationStatusLabel,
 } from '#lib/labels.ts';
 import type { InvitationDeliveryStatus, StatusLabel } from '#lib/labels.ts';
-import { brand } from '#lib/brand.ts';
 
 // docs/design/dashboard.md section D.7: text always present; the tone and the glyph's shape only
 // repeat it, so no state is told by colour alone (decision #71). The environment names no state and
@@ -156,10 +155,10 @@ describe('delivery, attempt and endpoint labels', () => {
     [
       'givenFanoutBodyMissing_whenLabelled_thenPermanent',
       'FANOUT_BODY_MISSING',
-      `${brand.productName} could not prepare the request because the delivery's stored body is missing (permanent).`,
+      "HookRelay could not prepare the request because the delivery's stored body is missing (permanent).",
     ],
-    ['givenSigningUnavailable_whenLabelled_thenRetriedAfterAboutSixtySeconds', 'SIGNING_UNAVAILABLE', `${brand.productName} could not prepare the request (retried after about 60 seconds).`],
-    ['givenPreflightFailed_whenLabelled_thenRetriedAfterAboutSixtySeconds', 'PREFLIGHT_FAILED', `${brand.productName} could not prepare the request (retried after about 60 seconds).`],
+    ['givenSigningUnavailable_whenLabelled_thenRetriedAfterAboutSixtySeconds', 'SIGNING_UNAVAILABLE', 'HookRelay could not prepare the request (retried after about 60 seconds).'],
+    ['givenPreflightFailed_whenLabelled_thenRetriedAfterAboutSixtySeconds', 'PREFLIGHT_FAILED', 'HookRelay could not prepare the request (retried after about 60 seconds).'],
   ];
   for (const [name, code, meaning] of auditedCodes) {
     test(name, () => {

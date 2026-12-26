@@ -46,13 +46,13 @@ LABEL org.opencontainers.image.title="hookrelay-dashboard" \
       org.opencontainers.image.licenses="LicenseRef-HookRelay-Proprietary" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.version="${APP_VERSION}"
-# The pinned base predates Alpine's fixes for CVE-2026-140044, CVE-2026-38754 and CVE-2026-124747
-# (busybox) and CVE-2026-107494 and CVE-2026-124709 (OpenSSL), which Trivy reported from 2026-12-03 on
+# The pinned base predates Alpine's fixes for CVE-2026-140044 (busybox) and CVE-2026-107494 and
+# CVE-2026-124709 (OpenSSL), which Trivy reported for the same base on 2026-12-03
 # (postman/newman/Dockerfile): the minimum versions make the build fail instead of shipping an
 # unfixed package. The server runs on node alone, so the npm CLI and its bundled dependencies,
 # which carried the base's other HIGH findings, are removed.
-RUN apk add --no-cache --upgrade 'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' \
-      'ssl_client>=1.37.0-r35' 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' \
+RUN apk add --no-cache --upgrade 'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' \
+      'ssl_client>=1.37.0-r32' 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' \
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 WORKDIR /app
 # Owned by root and not writable by the server's user. The standalone output holds server.js, the

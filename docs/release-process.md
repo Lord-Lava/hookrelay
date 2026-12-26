@@ -236,7 +236,6 @@ costs one line either way.
 | v0.3.2 | [docs/release-notes/v0.3.2.md](release-notes/v0.3.2.md) | None. |
 | v0.4.0 | [docs/release-notes/v0.4.0.md](release-notes/v0.4.0.md) | reload the firewall right after the checkout (Keycloak's SMTP chain admits TCP 465 alone); transactional email (ADR-041): `HOOKRELAY_EMAIL_ENABLED` right after the checkout; on a console host `true`, after the E7 step 0 stop gate on alert-email hosts (needs the v0.3.x release with decision 47's `/fail` signal, v0.3.1), the verified sending domain (DNS) and the backend's own Resend key, with the `HOOKRELAY_EMAIL_*` sender and budget settings (the beta 40 and 1,000) and `resend-api-key` added only once v0.4.0 is checked out; Keycloak's SMTP through Resend stays off until the operator enables it (the beta and staging only, after staging's verification window and the beta's `/fail` proof) |
 | v0.4.1 | [docs/release-notes/v0.4.1.md](release-notes/v0.4.1.md) | None, unless a host sets a `hookrelay.delivery.retry.schedule` step below 2 s: raise it to at least 2 s before deploying |
-| v0.4.2 | [docs/release-notes/v0.4.2.md](release-notes/v0.4.2.md) | take a logical dump of database `keycloak` before `deploy.sh`: Keycloak 26.8.4 changes its schema, so a rollback to v0.4.1's Keycloak needs the dump restored |
 
 ## Developer documentation
 

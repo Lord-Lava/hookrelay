@@ -1,22 +1,77 @@
-/* The dashboard's own design tokens (docs/design/dashboard.md section C.1). The colours and the two
-   font stacks come from the brand registry in tokens.generated.css, which the root layout loads
-   first (maintainer decision MW-Q24, brand/README.md); this file holds what the dashboard owns: its
-   density (space, sizes, the type scale and weights), radii, layers, breakpoints and motion, and the
-   backdrop and shadows of its floating layers per theme. Those mix the registry's colours (or black,
-   which no palette defines) through var(), so they follow a palette change; it defines no other
-   colour: components use the semantic roles, never a primitive (decision #71: a palette change is a
-   registry change).
-   Dark-first (decisions #70 and #71): the root layout renders <html data-theme> from the theme
-   cookie, so the first paint has the chosen theme without any script; System follows
-   prefers-color-scheme here, in CSS only. */
+/* HookRelay dashboard design tokens. Source: docs/design/dashboard.md, section C.
+   Dark-first (maintainer decisions #70 and #71, 2026-12-14): dark is the default for every visitor
+   and for a document without a valid data-theme; the root layout renders <html data-theme> from
+   the theme cookie, so the first paint has the chosen theme without any script. System follows
+   prefers-color-scheme here, in CSS only. Colour values live in this file only: components use the
+   semantic roles, never a primitive. The contrast of every pair is in section C.3, computed from this
+   file by frontend/test/tokens.test.ts; do not add a pair without measuring it. */
 :root {
-  /* Borders and focus ring widths (the colours are per theme, in tokens.generated.css) */
+  /* Colour primitives: direction B "Datasheet" (marketing creative directions, 3.2), theme-independent */
+  /* Neutral scale (warm carbon to paper) */
+  --hr-neutral-25: #fbfaf6;
+  --hr-neutral-50: #f4f2ec;
+  --hr-neutral-100: #eae7df;
+  --hr-neutral-200: #d9d5cb;
+  --hr-neutral-300: #bdb8ac;
+  --hr-neutral-400: #a19b8f;
+  --hr-neutral-500: #7f7a6f;
+  --hr-neutral-600: #625e55;
+  --hr-neutral-700: #47443d;
+  --hr-neutral-800: #2e2c28;
+  --hr-neutral-850: #24231f;
+  --hr-neutral-900: #1c1b18;
+  --hr-neutral-950: #151412;
+  --hr-neutral-1000: #0e0d0c;
+
+  /* Accent scale (cyan, hue about 205 degrees) */
+  --hr-cyan-50: #eaf6fe;
+  --hr-cyan-100: #cfebfd;
+  --hr-cyan-200: #a6d9fa;
+  --hr-cyan-300: #78c3f2;
+  --hr-cyan-400: #4aa8e6;
+  --hr-cyan-500: #258bcb;
+  --hr-cyan-600: #136fa8;
+  --hr-cyan-700: #0c5a8a;
+  --hr-cyan-800: #0a466c;
+  --hr-cyan-900: #08334f;
+  --hr-cyan-950: #061f31;
+
+  /* Status scales: green (success) */
+  --hr-green-50: #e7f6ee;
+  --hr-green-300: #6fd4a6;
+  --hr-green-400: #3bb984;
+  --hr-green-700: #0e7049;
+  --hr-green-800: #0a573a;
+  --hr-green-950: #0a2219;
+
+  /* amber (warning) */
+  --hr-amber-50: #fff5e5;
+  --hr-amber-100: #ffe9c2;
+  --hr-amber-300: #ffc46b;
+  --hr-amber-400: #f2a43a;
+  --hr-amber-700: #a35c00;
+  --hr-amber-800: #7f4700;
+  --hr-amber-950: #2a1b07;
+
+  /* red (danger) */
+  --hr-red-50: #fdeeeb;
+  --hr-red-100: #fbdad4;
+  --hr-red-300: #ff9f8e;
+  --hr-red-400: #f2725c;
+  --hr-red-700: #a62f1f;
+  --hr-red-800: #84241a;
+  --hr-red-950: #2c110d;
+
+  /* Borders and focus ring widths (the colours are per theme, below) */
   --hr-border-width: 1px;
   --hr-border-width-strong: 2px;                  /* invalid fields, current nav bar */
   --hr-focus-ring-width: 2px;
   --hr-focus-ring-offset: 2px;
 
-  /* Type: the faces are the registry's --hr-font-sans and --hr-font-mono (fonts.css) */
+  /* Type */
+  --hr-font-sans: var(--hr-font-inter, system-ui), system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --hr-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --hr-font-size-xs: 0.8125rem;   /* 13 px: badges, table captions' secondary line */
   --hr-line-height-xs: 1.125rem;
   --hr-font-size-sm: 0.875rem;    /* 14 px: tables, hints, secondary text */
@@ -82,7 +137,67 @@
 :root[data-theme='dark'] {
   color-scheme: dark;
 
+  /* Surfaces and text */
+  --hr-color-page: var(--hr-neutral-950);
+  --hr-color-surface-subtle: var(--hr-neutral-900); /* sidebar, table header, hovered row */
+  --hr-color-surface-sunken: var(--hr-neutral-850); /* code, JSON, skeleton, button and item hover; a lighter plate on dark */
+  --hr-color-surface-overlay: var(--hr-neutral-900); /* dialogs and popovers; raised above the page on dark */
+  --hr-color-text: var(--hr-neutral-50);
+  --hr-color-text-secondary: var(--hr-neutral-300); /* hints, captions, metadata */
+  --hr-color-text-nav: var(--hr-neutral-200);
+  --hr-color-link: var(--hr-cyan-300);
+  --hr-color-link-hover: var(--hr-cyan-200);
+  --hr-color-error-text: var(--hr-red-300);
+
+  /* neutral-500 is never a text colour; nor is a darker step on dark or a lighter one on light (C.4) */
+
+  /* Borders */
+  --hr-color-border-subtle: var(--hr-neutral-800); /* decorative dividers only */
+  --hr-color-border-control: var(--hr-neutral-500); /* inputs, selects, secondary buttons */
+  --hr-color-border-invalid: var(--hr-red-400);
+
+  /* Actions */
+  --hr-color-accent: var(--hr-cyan-400); /* primary fill, skip link, accent icons */
+  --hr-color-accent-hover: var(--hr-cyan-300);
+  --hr-color-on-accent: var(--hr-neutral-1000);
+  --hr-color-danger: var(--hr-red-400);
+  --hr-color-danger-hover: var(--hr-red-300);
+  --hr-color-on-danger: var(--hr-neutral-1000);
+  --hr-color-disabled-bg: var(--hr-neutral-850);
+  --hr-color-disabled-text: var(--hr-neutral-300);
+  --hr-color-disabled-border: var(--hr-neutral-700);
+  --hr-color-nav-current-bg: var(--hr-cyan-950);
+  --hr-color-nav-current-text: var(--hr-cyan-100);
+  --hr-color-nav-current-bar: var(--hr-cyan-300);
+  --hr-color-tooltip-bg: var(--hr-neutral-50); /* inverted in both themes */
+  --hr-color-tooltip-text: var(--hr-neutral-950);
   --hr-color-backdrop: rgb(0 0 0 / 0.6);
+
+  /* Status sets: background, text, border (badges), banner background */
+  --hr-status-success-bg: var(--hr-green-950);
+  --hr-status-success-text: var(--hr-green-300);
+  --hr-status-success-border: var(--hr-green-400);
+  --hr-status-success-banner-bg: var(--hr-green-950);
+  --hr-status-warning-bg: var(--hr-amber-950);
+  --hr-status-warning-text: var(--hr-amber-300);
+  --hr-status-warning-border: var(--hr-amber-400);
+  --hr-status-warning-banner-bg: var(--hr-amber-950);
+  --hr-status-danger-bg: var(--hr-red-950);
+  --hr-status-danger-text: var(--hr-red-300);
+  --hr-status-danger-border: var(--hr-red-400);
+  --hr-status-danger-banner-bg: var(--hr-red-950);
+  --hr-status-info-bg: var(--hr-cyan-950);
+  --hr-status-info-text: var(--hr-cyan-200);
+  --hr-status-info-border: var(--hr-cyan-400);
+  --hr-status-info-banner-bg: var(--hr-cyan-950);
+  --hr-status-neutral-bg: var(--hr-neutral-850);
+  --hr-status-neutral-text: var(--hr-neutral-200);
+  --hr-status-neutral-border: var(--hr-neutral-500);
+  --hr-status-neutral-banner-bg: var(--hr-neutral-850);
+  --hr-banner-link: var(--hr-cyan-200); /* links inside any banner */
+
+  /* Focus ring: always offset, never drawn directly on a filled control (C.4) */
+  --hr-focus-ring-color: var(--hr-cyan-300);
 
   /* Shadows (only floating layers have one; the 1 px ring is their edge on dark) */
   --hr-shadow-popover: 0 4px 16px rgb(0 0 0 / 0.5), 0 0 0 1px var(--hr-neutral-700);
@@ -93,11 +208,71 @@
 :root[data-theme='light'] {
   color-scheme: light;
 
-  --hr-color-backdrop: color-mix(in srgb, var(--hr-neutral-950) 45%, transparent);
+  /* Surfaces and text */
+  --hr-color-page: var(--hr-neutral-25);
+  --hr-color-surface-subtle: var(--hr-neutral-50); /* sidebar, table header, hovered row */
+  --hr-color-surface-sunken: var(--hr-neutral-100); /* code, JSON, skeleton, button and item hover */
+  --hr-color-surface-overlay: var(--hr-neutral-25); /* dialogs and popovers; the page colour on light */
+  --hr-color-text: var(--hr-neutral-950);
+  --hr-color-text-secondary: var(--hr-neutral-600); /* hints, captions, metadata */
+  --hr-color-text-nav: var(--hr-neutral-700);
+  --hr-color-link: var(--hr-cyan-700);
+  --hr-color-link-hover: var(--hr-cyan-800);
+  --hr-color-error-text: var(--hr-red-700);
+
+  /* neutral-500 is never a text colour; nor is a darker step on dark or a lighter one on light (C.4) */
+
+  /* Borders */
+  --hr-color-border-subtle: var(--hr-neutral-200); /* decorative dividers only */
+  --hr-color-border-control: var(--hr-neutral-500); /* inputs, selects, secondary buttons */
+  --hr-color-border-invalid: var(--hr-red-700);
+
+  /* Actions */
+  --hr-color-accent: var(--hr-cyan-700); /* primary fill, skip link, accent icons */
+  --hr-color-accent-hover: var(--hr-cyan-800);
+  --hr-color-on-accent: var(--hr-neutral-25);
+  --hr-color-danger: var(--hr-red-700);
+  --hr-color-danger-hover: var(--hr-red-800);
+  --hr-color-on-danger: var(--hr-neutral-25);
+  --hr-color-disabled-bg: var(--hr-neutral-100);
+  --hr-color-disabled-text: var(--hr-neutral-600);
+  --hr-color-disabled-border: var(--hr-neutral-300);
+  --hr-color-nav-current-bg: var(--hr-cyan-50);
+  --hr-color-nav-current-text: var(--hr-cyan-800);
+  --hr-color-nav-current-bar: var(--hr-cyan-700);
+  --hr-color-tooltip-bg: var(--hr-neutral-950); /* inverted in both themes */
+  --hr-color-tooltip-text: var(--hr-neutral-25);
+  --hr-color-backdrop: rgb(21 20 18 / 0.45);
+
+  /* Status sets: background, text, border (badges), banner background */
+  --hr-status-success-bg: var(--hr-green-50);
+  --hr-status-success-text: var(--hr-green-800);
+  --hr-status-success-border: var(--hr-green-700);
+  --hr-status-success-banner-bg: var(--hr-green-50);
+  --hr-status-warning-bg: var(--hr-amber-100);
+  --hr-status-warning-text: var(--hr-amber-800);
+  --hr-status-warning-border: var(--hr-amber-700);
+  --hr-status-warning-banner-bg: var(--hr-amber-50);
+  --hr-status-danger-bg: var(--hr-red-100);
+  --hr-status-danger-text: var(--hr-red-800);
+  --hr-status-danger-border: var(--hr-red-700);
+  --hr-status-danger-banner-bg: var(--hr-red-50);
+  --hr-status-info-bg: var(--hr-cyan-50);
+  --hr-status-info-text: var(--hr-cyan-800);
+  --hr-status-info-border: var(--hr-cyan-700);
+  --hr-status-info-banner-bg: var(--hr-cyan-50);
+  --hr-status-neutral-bg: var(--hr-neutral-100);
+  --hr-status-neutral-text: var(--hr-neutral-700);
+  --hr-status-neutral-border: var(--hr-neutral-500);
+  --hr-status-neutral-banner-bg: var(--hr-neutral-100);
+  --hr-banner-link: var(--hr-cyan-800); /* links inside any banner */
+
+  /* Focus ring: always offset, never drawn directly on a filled control (C.4) */
+  --hr-focus-ring-color: var(--hr-cyan-700);
 
   /* Shadows (only floating layers have one) */
-  --hr-shadow-popover: 0 4px 12px color-mix(in srgb, var(--hr-neutral-950) 12%, transparent);
-  --hr-shadow-dialog: 0 8px 24px color-mix(in srgb, var(--hr-neutral-950) 18%, transparent);
+  --hr-shadow-popover: 0 4px 12px rgb(21 20 18 / 0.12);
+  --hr-shadow-dialog: 0 8px 24px rgb(21 20 18 / 0.18);
 }
 
 /* System on a device that prefers light: exactly the light block above (tokens.test.ts checks it) */
@@ -105,11 +280,71 @@
   :root[data-theme='system'] {
     color-scheme: light;
 
-    --hr-color-backdrop: color-mix(in srgb, var(--hr-neutral-950) 45%, transparent);
+    /* Surfaces and text */
+    --hr-color-page: var(--hr-neutral-25);
+    --hr-color-surface-subtle: var(--hr-neutral-50); /* sidebar, table header, hovered row */
+    --hr-color-surface-sunken: var(--hr-neutral-100); /* code, JSON, skeleton, button and item hover */
+    --hr-color-surface-overlay: var(--hr-neutral-25); /* dialogs and popovers; the page colour on light */
+    --hr-color-text: var(--hr-neutral-950);
+    --hr-color-text-secondary: var(--hr-neutral-600); /* hints, captions, metadata */
+    --hr-color-text-nav: var(--hr-neutral-700);
+    --hr-color-link: var(--hr-cyan-700);
+    --hr-color-link-hover: var(--hr-cyan-800);
+    --hr-color-error-text: var(--hr-red-700);
+
+    /* neutral-500 is never a text colour; nor is a darker step on dark or a lighter one on light (C.4) */
+
+    /* Borders */
+    --hr-color-border-subtle: var(--hr-neutral-200); /* decorative dividers only */
+    --hr-color-border-control: var(--hr-neutral-500); /* inputs, selects, secondary buttons */
+    --hr-color-border-invalid: var(--hr-red-700);
+
+    /* Actions */
+    --hr-color-accent: var(--hr-cyan-700); /* primary fill, skip link, accent icons */
+    --hr-color-accent-hover: var(--hr-cyan-800);
+    --hr-color-on-accent: var(--hr-neutral-25);
+    --hr-color-danger: var(--hr-red-700);
+    --hr-color-danger-hover: var(--hr-red-800);
+    --hr-color-on-danger: var(--hr-neutral-25);
+    --hr-color-disabled-bg: var(--hr-neutral-100);
+    --hr-color-disabled-text: var(--hr-neutral-600);
+    --hr-color-disabled-border: var(--hr-neutral-300);
+    --hr-color-nav-current-bg: var(--hr-cyan-50);
+    --hr-color-nav-current-text: var(--hr-cyan-800);
+    --hr-color-nav-current-bar: var(--hr-cyan-700);
+    --hr-color-tooltip-bg: var(--hr-neutral-950); /* inverted in both themes */
+    --hr-color-tooltip-text: var(--hr-neutral-25);
+    --hr-color-backdrop: rgb(21 20 18 / 0.45);
+
+    /* Status sets: background, text, border (badges), banner background */
+    --hr-status-success-bg: var(--hr-green-50);
+    --hr-status-success-text: var(--hr-green-800);
+    --hr-status-success-border: var(--hr-green-700);
+    --hr-status-success-banner-bg: var(--hr-green-50);
+    --hr-status-warning-bg: var(--hr-amber-100);
+    --hr-status-warning-text: var(--hr-amber-800);
+    --hr-status-warning-border: var(--hr-amber-700);
+    --hr-status-warning-banner-bg: var(--hr-amber-50);
+    --hr-status-danger-bg: var(--hr-red-100);
+    --hr-status-danger-text: var(--hr-red-800);
+    --hr-status-danger-border: var(--hr-red-700);
+    --hr-status-danger-banner-bg: var(--hr-red-50);
+    --hr-status-info-bg: var(--hr-cyan-50);
+    --hr-status-info-text: var(--hr-cyan-800);
+    --hr-status-info-border: var(--hr-cyan-700);
+    --hr-status-info-banner-bg: var(--hr-cyan-50);
+    --hr-status-neutral-bg: var(--hr-neutral-100);
+    --hr-status-neutral-text: var(--hr-neutral-700);
+    --hr-status-neutral-border: var(--hr-neutral-500);
+    --hr-status-neutral-banner-bg: var(--hr-neutral-100);
+    --hr-banner-link: var(--hr-cyan-800); /* links inside any banner */
+
+    /* Focus ring: always offset, never drawn directly on a filled control (C.4) */
+    --hr-focus-ring-color: var(--hr-cyan-700);
 
     /* Shadows (only floating layers have one) */
-    --hr-shadow-popover: 0 4px 12px color-mix(in srgb, var(--hr-neutral-950) 12%, transparent);
-    --hr-shadow-dialog: 0 8px 24px color-mix(in srgb, var(--hr-neutral-950) 18%, transparent);
+    --hr-shadow-popover: 0 4px 12px rgb(21 20 18 / 0.12);
+    --hr-shadow-dialog: 0 8px 24px rgb(21 20 18 / 0.18);
   }
 }
 

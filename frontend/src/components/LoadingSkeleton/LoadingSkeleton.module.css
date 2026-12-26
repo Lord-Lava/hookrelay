@@ -6,7 +6,7 @@
 
 .block {
   border-radius: var(--hr-radius-sm);
-  background: var(--hr-color-surface-hover);
+  background: var(--hr-color-surface-sunken);
 }
 
 .skeleton {

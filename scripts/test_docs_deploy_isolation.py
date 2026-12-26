@@ -7,11 +7,9 @@ and .github/actions/ with the line reader of scripts/test_ci_cache_workflows.py 
 it reads the scalar, flow, block and quoted forms of on:) and assert the ten rules of Section 8.6:
 
    1 the strings docs-prod, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_PAGES_PROJECT
-     occur in docs-deploy.yml only, except the two exact env lines of PROTECTED_LINE_EXCEPTIONS with which
-     marketing-deploy.yml maps its own secrets to Wrangler's names (R07 of the marketing website plan;
-     scripts/test_deploy_isolation.py counts and places them);
-   2 no environment: key outside docs-deploy.yml but marketing-deploy.yml's marketing-prod
-     (ENVIRONMENT_ALLOWLIST), and none anywhere with an expression value or the name:/url: object form;
+     occur in docs-deploy.yml only;
+   2 no environment: key outside docs-deploy.yml (ENVIRONMENT_ALLOWLIST is empty), and none anywhere
+     with an expression value or the name:/url: object form;
    3 docs-deploy.yml's on: is exactly workflow_dispatch, docs-site-gates.yml's exactly workflow_call;
    4 docs-deploy.yml has permissions: {} at the top and a permissions block in every job; contents:
      write only in attach-artefact, actions: read only in quickstart-evidence, no other write;
@@ -54,16 +52,8 @@ DEPLOY_JOBS = ('deploy-preview', 'deploy-production')
 DEPLOY_CONDITION = ("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
                     "&& github.repository == 'Lord-Lava/hookrelay'")
 PROTECTED_STRINGS = ('docs-prod', 'CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_PAGES_PROJECT')
-# Workflow file -> environment names it may declare outside docs-deploy.yml: the marketing site's deploy
-# (MW.5; R07), whose jobs scripts/test_deploy_isolation.py checks against its own table.
-ENVIRONMENT_ALLOWLIST: dict[str, set[str]] = {'marketing-deploy.yml': {'marketing-prod'}}
-# Workflow file -> the exact lines in which it may name a protected string: marketing-deploy.yml maps its
-# own secrets to Wrangler's variable names in the env of its token steps (R07), and nothing else; any
-# other occurrence, a comment or the docs secrets included, is still a violation.
-PROTECTED_LINE_EXCEPTIONS: dict[str, set[str]] = {'marketing-deploy.yml': {
-    '          CLOUDFLARE_API_TOKEN: ${{ secrets.MARKETING_CF_API_TOKEN }}',
-    '          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.MARKETING_CF_ACCOUNT_ID }}',
-}}
+# Workflow file -> environment names it may declare outside docs-deploy.yml (none today).
+ENVIRONMENT_ALLOWLIST: dict[str, set[str]] = {}
 PINNED = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}')
 WRANGLER = '"$GITHUB_WORKSPACE/docs-site/deploy/node_modules/.bin/wrangler"'
 DEPLOY_COMMAND = (WRANGLER + ' pages deploy "$SITE_DIR" --project-name "$CLOUDFLARE_PAGES_PROJECT" '
@@ -340,10 +330,8 @@ def problems_of(texts):
 
     # Rule 1
     for name, text in texts.items():
-        exceptions = PROTECTED_LINE_EXCEPTIONS.get(name, set())
-        rest = '\n'.join(line for line in text.splitlines() if line not in exceptions)
         for string in PROTECTED_STRINGS:
-            if name != DEPLOY and string in rest:
+            if name != DEPLOY and string in text:
                 problems.append(f'{name}: names {string}, which only {DEPLOY} may')
 
     # Rule 2
@@ -563,23 +551,6 @@ class DocsDeployIsolationTest(unittest.TestCase):
                                                    '    environment: staging\n    runs-on: ubuntu-24.04\n'),
             'object form': mutated(DEPLOY, '    environment: docs-prod\n', '    environment:\n      name: docs-prod\n'),
             'expression value': mutated(DEPLOY, '    environment: docs-prod\n', '    environment: ${{ inputs.release_tag }}\n'),
-        }
-        for fragment, texts in cases.items():
-            with self.subTest(fragment):
-                self.assertViolation(texts, fragment)
-
-    def test_givenMarketingDeployNamingDocsCredentialsOrEnvironment_whenChecked_thenFails(self):
-        # The marketing workflow's exception is its two exact mapping lines (R07), nothing wider.
-        marketing = 'marketing-deploy.yml'
-        token = '          CLOUDFLARE_API_TOKEN: ${{ secrets.MARKETING_CF_API_TOKEN }}\n'
-        cases = {
-            'names CLOUDFLARE_API_TOKEN': mutated(marketing, token, '          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n'),
-            'names CLOUDFLARE_ACCOUNT_ID': mutated(marketing, 'permissions: {}\n', '# CLOUDFLARE_ACCOUNT_ID\npermissions: {}\n'),
-            'names CLOUDFLARE_PAGES_PROJECT': mutated(marketing, token, token + '          CLOUDFLARE_PAGES_PROJECT: x\n'),
-            'names docs-prod': mutated(marketing, '    environment: marketing-prod\n', '    environment: docs-prod\n'),
-            'environment marketing-prod outside': mutated('verify.yml', '    runs-on: ubuntu-24.04\n',
-                                                          '    environment: marketing-prod\n    runs-on: ubuntu-24.04\n'),
-            'environment staging outside': mutated(marketing, '    environment: marketing-prod\n', '    environment: staging\n'),
         }
         for fragment, texts in cases.items():
             with self.subTest(fragment):

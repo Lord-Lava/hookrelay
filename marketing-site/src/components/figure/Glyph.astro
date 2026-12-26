@@ -1,9 +1,8 @@
 ---
 // A status glyph inside an SVG figure (creative direction 3.6): shape carries the state, colour is
-// redundant. Centred on (x, y); radius 8 at size 1. `replay` (a diamond with a turning arrow, in the
-// accent colour of human actions) marks where a manual replay starts; it is not an attempt.
+// redundant. Centred on (x, y); radius 8 at size 1.
 interface Props {
-  kind: 'delivered' | 'retry' | 'dead' | 'pending' | 'replay';
+  kind: 'delivered' | 'retry' | 'dead' | 'pending';
   x: number;
   y: number;
   size?: number;
@@ -29,13 +28,6 @@ const transform = size === 1 ? `translate(${x} ${y})` : `translate(${x} ${y}) sc
   <g class="glyph glyph--dead" transform={transform}>
     <rect x="-7.5" y="-7.5" width="15" height="15" rx="1.5" class="glyph__fill" />
     <path d="M-3.2 -3.2 L3.2 3.2 M3.2 -3.2 L-3.2 3.2" class="glyph__knock" />
-  </g>
-)}
-{kind === 'replay' && (
-  <g class="glyph glyph--replay" transform={transform}>
-    <rect x="-6.2" y="-6.2" width="12.4" height="12.4" rx="1.5" transform="rotate(45)" class="glyph__fill" />
-    <path d="M2.6 -2.1 A3.4 3.4 0 1 0 3.3 1.2" class="glyph__knock" />
-    <path d="M3.4 -3.9 V-1.6 H1.1" class="glyph__knock" />
   </g>
 )}
 {kind === 'pending' && (

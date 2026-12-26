@@ -30,7 +30,7 @@ Run from the pull request branch, using the committed Wrapper.
    match the official repository (needs network; expect `N/N artifacts`).
 5. `./gradlew --no-daemon clean check` (and `bootJar cyclonedxBom` for a release candidate).
 6. If a version outside the Spring Boot BOM changed (`libs.versions.toml`: `lombok`,
-   `apacheHttpClient5`), update its record in `docs/dependency-review.md`,
+   `rabbitmqAmqpClient`, `apacheHttpClient5`), update its record in `docs/dependency-review.md`,
    `docs/stack-versions.md` and the matching comment in `backend/build.gradle.kts`;
    `python3 scripts/check-dependency-records.py` and `python3 scripts/check-stack-versions.py` fail
    otherwise.

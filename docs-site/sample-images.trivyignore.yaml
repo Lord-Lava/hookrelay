@@ -13,11 +13,7 @@
 #   python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5
 #   eclipse-temurin:25.0.5_8-jdk-noble@sha256:3c35c595580ae3342eb34e5832e8e516ded8e767efa4a5fe61b8644d44847b8e
 # golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1
-# had no HIGH or CRITICAL finding and no entry until 2026-12-26.
-#
-# Approved by the maintainer on 2026-12-26 (decision 432; owner: the maintainer; record:
-# docs/dependency-review.md, "Image and npm advisories of 2026-12-26"): the section "Advisories of
-# 2026-12-26" at the end, which expires on 2027-01-09. Everything before it is unchanged.
+# has no HIGH or CRITICAL finding and no entry.
 #
 # Why none is reachable. The samples run in CI and on a developer's machine only, never in a
 # deployment. run-samples.ts starts every container with --network none, a read-only root file
@@ -107,57 +103,3 @@ vulnerabilities:
       the maintainer on 2026-12-12 (owner: maintainer). Removal condition: pin a Temurin image that
       ships 2.39-0ubuntu8.13 or later.
     expired_at: 2027-03-12
-
-  # ---- Advisories of 2026-12-26 (approved by the maintainer on 2026-12-26, decision 432) ----
-  # Trivy database of 2026-12-26 01:21 UTC. No image published by 2026-12-26 fixes any of them: the
-  # rebuilt node:26.15.0-alpine3.25, node:26.15.1-alpine3.25, golang:1.27.5-alpine3.25 and
-  # python:3.13.18-alpine images (Alpine 3.25.1) have the same findings, and the Temurin tag is unchanged.
-  - id: CVE-2026-124747
-    purls:
-      - pkg:apk/alpine/busybox@1.38.0-r9
-      - pkg:apk/alpine/busybox-binsh@1.38.0-r9
-      - pkg:apk/alpine/ssl_client@1.38.0-r9
-    statement: >-
-      HIGH: heap overflow in BusyBox wget when it resumes a download over FTP (Node.js, Python and Go
-      images). Not reachable: no sample or harness calls wget, and the containers have no network. The
-      Go run uses BusyBox only as the shell of one fixed command line. Read-only root file system, no
-      capabilities. Fixed in 1.38.0-r12. Reviewed 2026-12-26; approved by the maintainer on 2026-12-26
-      (decision 432) (owner: maintainer). Removal condition: pin images whose BusyBox is 1.38.0-r12 or
-      later.
-    expired_at: 2027-01-09
-  - id: CVE-2026-119586
-    purls:
-      - pkg:apk/alpine/sqlite-libs@3.54.1-r0
-    statement: >-
-      HIGH: command injection through the output of the sqlite3 command-line shell's .recover command
-      (Python image). Not reachable: the image has no sqlite3 shell, and the samples use no SQLite; no
-      network, read-only root file system, no capabilities. Fixed in 3.54.1-r1. Reviewed 2026-12-26;
-      approved by the maintainer on 2026-12-26 (decision 432) (owner: maintainer). Removal condition:
-      pin a Python image whose sqlite-libs is 3.54.1-r1 or later.
-    expired_at: 2027-01-09
-  - id: CVE-2026-127109
-    purls:
-      - pkg:npm/promzard@3.0.1
-    paths: [usr/local/lib/node_modules/npm/node_modules/promzard/package.json]
-    statement: >-
-      HIGH (GHSA-fc4x-77cm-c82f): promzard, which the npm command line bundles for the prompts of npm
-      init, evaluates property names of its context object as code. Not reachable: the samples run
-      `node` on the repository's own files and never start npm; no network, read-only root file system,
-      no capabilities. No promzard release has a fix (all versions up to 4.0.0 are affected), and
-      Node.js 26.15.1 bundles the same 3.0.1. Reviewed 2026-12-26; approved by the maintainer on
-      2026-12-26 (decision 432) (owner: maintainer). Removal condition: pin a Node.js image whose npm
-      bundles a fixed promzard.
-    expired_at: 2027-01-09
-  - id: CVE-2026-150246
-    purls:
-      - pkg:deb/ubuntu/login@4.13%2Bdfsg1-4ubuntu3.2
-      - pkg:deb/ubuntu/passwd@4.13%2Bdfsg1-4ubuntu3.2
-    statement: >-
-      HIGH (USN-9867-1): shadow's account tools take an attacker-controlled argument that begins with
-      --prefix= as the prefix of the account database (Temurin image). Not reachable: the Java and shell
-      samples run javac, java and the OpenSSL command line as the caller's user and never an account
-      tool; no-new-privileges and no capabilities, no network, read-only root file system. Fixed in
-      1:4.13+dfsg1-4ubuntu3.4; neither the current 25.0.5_8-jdk-noble digest nor 25.0.5.1_2-jdk-noble
-      ships it. Reviewed 2026-12-26; approved by the maintainer on 2026-12-26 (decision 432) (owner:
-      maintainer). Removal condition: pin a Temurin image that ships 1:4.13+dfsg1-4ubuntu3.4 or later.
-    expired_at: 2027-01-09

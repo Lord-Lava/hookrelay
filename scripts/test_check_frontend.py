@@ -565,8 +565,7 @@ class NoticesRuleTest(unittest.TestCase):
             'included': [item(path, licenceFiles=[f'{path}/LICENSE']) for path in self.RUNTIME[:3]],
             'notShipped': [item(self.RUNTIME[3], reason='not shipped')],
             'notInstalled': [item(self.RUNTIME[4], reason='optional, not installed on this platform')],
-            'fonts': [{'name': 'Atkinson Hyperlegible Next', 'version': '2.001', 'license': 'OFL-1.1'},
-                      {'name': 'JetBrains Mono', 'version': '2.304', 'license': 'OFL-1.1'}],
+            'fonts': [{'name': 'Inter', 'version': '4.1', 'license': 'OFL-1.1'}],
             'problems': [],
         }
 
@@ -634,8 +633,7 @@ class NoticesRuleTest(unittest.TestCase):
             'development package listed': (lambda m: m['included'].append(
                 {'path': 'node_modules/typescript', 'licenceFiles': ['LICENSE.txt']}),
                 'node_modules/typescript, which is not a runtime lock entry'),
-            'font missing': (lambda m: m.update(fonts=m['fonts'][1:]),
-                             'the Atkinson Hyperlegible Next font and its licence are missing'),
+            'font missing': (lambda m: m.update(fonts=[]), 'the Inter font and its licence are missing'),
         }
         for label, (mutate, fragment) in cases.items():
             with self.subTest(label):
@@ -673,8 +671,7 @@ class NoticesRuleTest(unittest.TestCase):
         shutil.copy(ROOT / 'frontend' / check_frontend.NOTICES_GENERATOR, self.frontend / 'scripts')
         fonts = self.frontend / 'src' / 'styles' / 'fonts'
         fonts.mkdir(parents=True)
-        for licence in ('AtkinsonHyperlegibleNext-OFL.txt', 'JetBrainsMono-OFL.txt'):
-            (fonts / licence).write_text('SIL OPEN FONT LICENSE Version 1.1\n', encoding='utf-8')
+        (fonts / 'OFL.txt').write_text('SIL OPEN FONT LICENSE Version 1.1\n', encoding='utf-8')
         self.lock['packages'] = {'': self.lock['packages'][''], 'node_modules/left-pad': registry_entry('left-pad', '1.3.0')}
         self.write_lock()
         package = self.frontend / 'node_modules' / 'left-pad'

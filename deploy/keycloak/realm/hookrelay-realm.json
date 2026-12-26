@@ -1,6 +1,6 @@
 {
   "realm": "hookrelay",
-  "displayName": "@BRAND_PRODUCT_NAME@",
+  "displayName": "HookRelay",
   "enabled": true,
   "sslRequired": "external",
   "registrationAllowed": true,
@@ -199,7 +199,7 @@
   "clients": [
     {
       "clientId": "hookrelay-dashboard",
-      "name": "@BRAND_PRODUCT_NAME@ dashboard",
+      "name": "HookRelay dashboard",
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,
@@ -246,7 +246,7 @@
     },
     {
       "clientId": "hookrelay-backend-admin",
-      "name": "@BRAND_PRODUCT_NAME@ backend user administration",
+      "name": "HookRelay backend user administration",
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,

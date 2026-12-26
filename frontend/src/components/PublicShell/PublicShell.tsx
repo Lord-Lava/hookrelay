@@ -3,7 +3,6 @@ import type { ReactNode } from 'react';
 
 import { AccountMenu } from '#components/AccountMenu/AccountMenu.tsx';
 import { SiteFooter } from '#components/SiteFooter/SiteFooter.tsx';
-import { brand } from '#lib/brand.ts';
 
 import styles from './PublicShell.module.css';
 
@@ -22,7 +21,7 @@ export function PublicShell({ accountLabel, children }: PublicShellProps) {
       </a>
       <header className={styles['header']}>
         <Link href="/organizations" className={styles['wordmark']}>
-          {brand.wordmark}
+          HookRelay
         </Link>
         {accountLabel === undefined ? null : (
           <div className={styles['account']}>

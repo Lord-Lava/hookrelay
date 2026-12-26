@@ -72,9 +72,7 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
   backend `10001` (the image), Caddy `10002` (binding 80/443 through the namespaced sysctl
   `net.ipv4.ip_unprivileged_port_start`), PostgreSQL `70`, RabbitMQ `999`, Keycloak `1000`, the
   dashboard `1000`, Prometheus and Alertmanager `65534` and Grafana `472` (the images' own users, so
-  their entrypoints need no capability). The monitoring services also have CPU limits (ADR-040), and
-  Caddy has half a CPU at most: it confines a CPU-exhaustion attack on the TLS handshake
-  (CVE-2026-97044, `docs/dependency-review.md`, "Image advisories of 2026-12-16") to the edge.
+  their entrypoints need no capability). The monitoring services also have CPU limits (ADR-040).
 - The backend runs the `prod` profile (`docs/configuration.md`); its production configuration guard
   refuses unsafe settings before it touches the database. `stop_grace_period` is 30 s, above the
   20 s shutdown phase.
@@ -638,7 +636,7 @@ Never hibernate the VM: Azure's hibernation writes the memory, and with it the t
 
 ## Keycloak (dashboard identity, step A.1)
 
-Keycloak (26.8.4, [ADR-028](../docs/architecture.md#adr-028-dashboard-identity--keycloak-authenticates-hookrelay-authorizes))
+Keycloak (26.8.2, [ADR-028](../docs/architecture.md#adr-028-dashboard-identity--keycloak-authenticates-hookrelay-authorizes))
 serves the dashboard's sign-in on its own host, `HOOKRELAY_AUTH_HOST`. It authenticates users only;
 authorization stays in HookRelay's database. It has no published port and no Internet egress (SMTP
 only through the opt-in overlay), and the machine API neither waits for it nor needs it.

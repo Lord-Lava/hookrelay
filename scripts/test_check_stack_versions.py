@@ -16,21 +16,21 @@ spec.loader.exec_module(stack_versions)
 ROOT = Path(__file__).resolve().parent.parent
 
 CATALOG = '''[versions]
-spring-boot = "4.1.4"
+spring-boot = "4.1.2"
 cyclonedx = "3.6.1"
 lombok = "1.18.48"
 '''
 LOCKFILE = '''# Gradle lockfile
 org.projectlombok:lombok:1.18.48=compileClasspath
-org.springframework:spring-core:7.0.12=compileClasspath
-org.springframework.amqp:spring-rabbit:4.1.4=compileClasspath
-tools.jackson.core:jackson-databind:3.1.9=compileClasspath
+org.springframework:spring-core:7.0.10=compileClasspath
+org.springframework.amqp:spring-rabbit:4.1.2=compileClasspath
+tools.jackson.core:jackson-databind:3.1.7=compileClasspath
 org.flywaydb:flyway-core:12.4.0=compileClasspath
-io.micrometer:micrometer-core:1.17.4=compileClasspath
-org.springframework.security:spring-security-core:7.1.4=compileClasspath
-org.postgresql:postgresql:42.7.15=runtimeClasspath
+io.micrometer:micrometer-core:1.17.2=compileClasspath
+org.springframework.security:spring-security-core:7.1.2=compileClasspath
+org.postgresql:postgresql:42.7.14=runtimeClasspath
 org.testcontainers:testcontainers:2.0.5=testRuntimeClasspath
-com.rabbitmq:amqp-client:5.37.1=compileClasspath
+com.rabbitmq:amqp-client:5.34.0=compileClasspath
 org.apache.httpcomponents.client5:httpclient5:5.6.5=compileClasspath
 '''
 WORKFLOW = """jobs:
@@ -61,17 +61,17 @@ RELEASE_WORKFLOW = """jobs:
 """
 STACK_ROWS = {
     'Java': 'Eclipse Temurin 25.0.5+8 (LTS)',
-    'Spring Boot': '4.1.4',
-    'Spring Framework': '7.0.12+',
+    'Spring Boot': '4.1.2',
+    'Spring Framework': '7.0.10+',
     'Gradle': '9.9.1',
     'PostgreSQL': '18.7',
-    'PostgreSQL JDBC': '42.7.15',
+    'PostgreSQL JDBC': '42.7.14',
     'RabbitMQ': '4.4.0',
-    'Spring AMQP': '4.1.4 line',
+    'Spring AMQP': '4.1.2 line',
     'Flyway': '12.4.0 line',
-    'Jackson': '3.1.9 line',
-    'Micrometer': '1.17.4 line',
-    'Spring Security': '7.1.4',
+    'Jackson': '3.1.7 line',
+    'Micrometer': '1.17.2 line',
+    'Spring Security': '7.1.2',
     'Next.js': '16.5.0',
     'Node.js': '26.13.0 LTS',
     'npm': '11.20.0',
@@ -83,7 +83,7 @@ STACK_ROWS = {
     'CycloneDX Gradle plugin': '3.6.1',
     'Testcontainers': '2.0.5',
     'Lombok': '1.18.48',
-    'RabbitMQ AMQP client': '5.37.1',
+    'RabbitMQ AMQP client': '5.34.0',
     'Apache HttpClient 5': '5.6.5',
     'Trivy': '0.76.2',
     'Prometheus': 'v3.16.0',
@@ -147,26 +147,6 @@ DOCS_DEPLOY_LOCK = {
     'lockfileVersion': 3,
     'packages': {'': {'name': 'developer-docs-deploy'}, 'node_modules/wrangler': {'version': '4.173.1'}},
 }
-MARKETING_DEPLOY_PACKAGE = DOCS_DEPLOY_PACKAGE | {'name': 'marketing-site-deploy'}
-MARKETING_DEPLOY_LOCK = {
-    'lockfileVersion': 3,
-    'packages': {'': {'name': 'marketing-site-deploy'}, 'node_modules/wrangler': {'version': '4.173.1'}},
-}
-MARKETING_SITE_PACKAGE = {
-    'name': 'marketing-site',
-    'engines': {'node': '26.13.0', 'npm': '11.20.0'},
-    'packageManager': 'npm@11.20.0',
-    'dependencies': {'astro': '7.5.1'},
-    'devDependencies': {'@playwright/test': '1.65.2', 'playwright-core': '1.65.2', 'typescript': '5.9.3',
-                        'eslint': '10.17.0', 'lighthouse': '13.8.0'},
-}
-MARKETING_SITE_LOCK = {
-    'lockfileVersion': 3,
-    'packages': {'': {'name': 'marketing-site'}} | {
-        f'node_modules/{name}': {'version': version}
-        for section in ('dependencies', 'devDependencies')
-        for name, version in MARKETING_SITE_PACKAGE[section].items()},
-}
 RUN_SAMPLES = (f"  node: 'node:26.13.0-alpine3.24@{DIGEST}',\n"
                f"  python: 'python:3.13.18-alpine@{DIGEST}',\n"
                f"  go: 'golang:1.27.5-alpine3.24@{DIGEST}',\n"
@@ -211,15 +191,6 @@ class CheckStackVersionsTest(unittest.TestCase):
             'docs-site/scripts/e2e-in-container.sh': f"image='mcr.microsoft.com/playwright:v1.65.2-noble@{DIGEST}'\n",
             'scripts/docs-site-sbom.sh': "scanner='aquasec/trivy:0.76.2@sha256:abc'\n",
             'scripts/docs-site-secret-scan.sh': "scanner='aquasec/trivy:0.76.2@sha256:abc'\n",
-            'marketing-site/.nvmrc': '26.13.0\n',
-            'marketing-site/deploy/.nvmrc': '26.13.0\n',
-            'marketing-site/deploy/package.json': json.dumps(MARKETING_DEPLOY_PACKAGE, indent=2) + '\n',
-            'marketing-site/deploy/package-lock.json': json.dumps(MARKETING_DEPLOY_LOCK, indent=2) + '\n',
-            'marketing-site/package.json': json.dumps(MARKETING_SITE_PACKAGE, indent=2) + '\n',
-            'marketing-site/package-lock.json': json.dumps(MARKETING_SITE_LOCK, indent=2) + '\n',
-            'marketing-site/scripts/e2e-in-container.sh': f"image='mcr.microsoft.com/playwright:v1.65.2-noble@{DIGEST}'\n",
-            'scripts/marketing-site-sbom.sh': "scanner='aquasec/trivy:0.76.2@sha256:abc'\n",
-            'scripts/marketing-site-secret-scan.sh': "scanner='aquasec/trivy:0.76.2@sha256:abc'\n",
             'docker-compose.yml': 'services:\n  postgres:\n    image: postgres:18.7-alpine\n'
                                   '  rabbitmq:\n    image: rabbitmq:4.4.0-management\n'
                                   '  backend:\n    url: jdbc:postgresql://postgres:5432/db\n'
@@ -768,13 +739,12 @@ class CheckStackVersionsTest(unittest.TestCase):
                         failures)
 
     def test_givenTrivyReferences_whenCompared_thenScanAndSbomScriptsUseTheSameDigest(self):
-        # Given: the repository's six literals of the pinned Trivy image
+        # Given: the repository's four literals of the pinned Trivy image
         reference = re.compile(r'aquasec/trivy:[0-9][0-9.]*@sha256:[0-9a-f]{64}')
         references = {
             relative: reference.findall((ROOT / relative).read_text(encoding='utf-8'))
             for relative in ('scripts/scan-containers.sh', 'scripts/frontend-sbom.sh', 'scripts/docs-site-sbom.sh',
-                             'scripts/docs-site-secret-scan.sh', 'scripts/marketing-site-sbom.sh',
-                             'scripts/marketing-site-secret-scan.sh')
+                             'scripts/docs-site-secret-scan.sh')
         }
 
         # When
@@ -785,13 +755,11 @@ class CheckStackVersionsTest(unittest.TestCase):
         self.assertEqual(1, len(distinct), references)
 
     def test_givenPlaywrightReferences_whenCompared_thenDashboardAndDocsSiteUseTheSameImage(self):
-        # Given: the dashboard's, the documentation site's and the marketing site's literals of the pinned
-        # Playwright image
+        # Given: the dashboard's and the documentation site's literals of the pinned Playwright image
         reference = re.compile(r'mcr\.microsoft\.com/playwright:v[0-9][0-9.]*-noble@sha256:[0-9a-f]{64}')
         references = {
             relative: reference.findall((ROOT / relative).read_text(encoding='utf-8'))
-            for relative in ('scripts/verify-dashboard-e2e.py', 'docs-site/scripts/e2e-in-container.sh',
-                             'marketing-site/scripts/e2e-in-container.sh')
+            for relative in ('scripts/verify-dashboard-e2e.py', 'docs-site/scripts/e2e-in-container.sh')
         }
 
         # When
@@ -865,16 +833,13 @@ class CheckStackVersionsTest(unittest.TestCase):
         self.assertTrue(any('Lighthouse: machine sources disagree' in failure for failure in failures), failures)
 
     def test_givenDeployWranglerOrNodeDiffersFromItsLockRowOrTheSite_whenCompared_thenFails(self):
-        # Given: Wrangler moves in a deploy manifest only, and separately a deploy .nvmrc moves alone;
-        # the documentation deploy (DD.5) and the waitlist Worker's deploy project (MW.4) alike
-        cases = [
-            ('Wrangler: machine sources disagree', {'docs-site/deploy/package.json': ('"wrangler": "4.173.1"', '"wrangler": "4.174.0"')}),
-            ('Node.js: machine sources disagree', {'docs-site/deploy/.nvmrc': ('26.13.0', '26.14.0')}),
-            ('Wrangler: machine sources disagree', {'marketing-site/deploy/package.json': ('"wrangler": "4.173.1"', '"wrangler": "4.174.0"')}),
-            ('Node.js: machine sources disagree', {'marketing-site/deploy/.nvmrc': ('26.13.0', '26.14.0')}),
-        ]
-        for expected, change in cases:
-            with self.subTest(next(iter(change))):
+        # Given: Wrangler moves in the deploy manifest only, and separately the deploy .nvmrc moves alone
+        cases = {
+            'Wrangler: machine sources disagree': {'docs-site/deploy/package.json': ('"wrangler": "4.173.1"', '"wrangler": "4.174.0"')},
+            'Node.js: machine sources disagree': {'docs-site/deploy/.nvmrc': ('26.13.0', '26.14.0')},
+        }
+        for expected, change in cases.items():
+            with self.subTest(expected):
                 self.write(change)
 
                 # When

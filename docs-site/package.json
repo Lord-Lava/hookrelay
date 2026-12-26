@@ -42,10 +42,5 @@
     "playwright-core": "1.65.2",
     "typescript": "5.9.3",
     "typescript-eslint": "8.75.0"
-  },
-  "overrides": {
-    "svgo@4.1.0": {
-      "css-select": "7.0.0"
-    }
   }
 }

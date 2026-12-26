@@ -11,28 +11,28 @@ dependency_records = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dependency_records)
 
 CATALOG = '''[versions]
-spring-boot = "4.1.4"
+spring-boot = "4.1.2"
 google-java-format = "2.0.0"
 lombok = "1.18.48"
+rabbitmqAmqpClient = "5.34.0"
 apacheHttpClient5 = "5.6.5"
 
 [plugins]
 spring-boot = { id = "org.springframework.boot", version.ref = "spring-boot" }
 '''
-REVIEW = ('## Lombok 1.18.48\n## Admission review - httpclient5 5.6.5\n'
+REVIEW = ('## Lombok 1.18.48\n## Security override: amqp-client\n## Admission review - httpclient5 5.6.5\n'
           '## Netty decision\n')
-STACK = '| Lombok | 1.18.48 |\n| httpclient5 | 5.6.5 |\n'
+STACK = '| Lombok | 1.18.48 |\n| amqp-client | 5.34.0 |\n| httpclient5 | 5.6.5 |\n'
 FRONTEND = {'dependencies': {'next': '16.5.0'}, 'devDependencies': {'@types/node': '26.6.11'}}
 FRONTEND_ROWS = ('| Package | Version | Licence |\n|---|---|---|\n| `next` | 16.5.0 | MIT |\n'
                  '| `@types/node` | 26.6.11 | MIT |\n| `astro` | 7.5.1 | MIT |\n| `wrangler` | 4.173.1 | MIT OR Apache-2.0 |\n')
 DOCS_SITE = {'dependencies': {'astro': '7.5.1'}, 'devDependencies': {'@types/node': '26.6.11'}}
 DOCS_DEPLOY = {'dependencies': {'wrangler': '4.173.1'}}
-MARKETING_DEPLOY = {'dependencies': {'wrangler': '4.173.1'}}
 
 
 class DependencyRecordsTest(unittest.TestCase):
 
-    def _check(self, catalog=CATALOG, review=REVIEW, stack=STACK, frontend=None, docs_site=None, docs_deploy=None, marketing_deploy=None):
+    def _check(self, catalog=CATALOG, review=REVIEW, stack=STACK, frontend=None, docs_site=None, docs_deploy=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for rel, text in {
@@ -42,7 +42,6 @@ class DependencyRecordsTest(unittest.TestCase):
                 dependency_records.FRONTEND_PACKAGE: json.dumps(FRONTEND if frontend is None else frontend),
                 dependency_records.DOCS_SITE_PACKAGE: json.dumps(DOCS_SITE if docs_site is None else docs_site),
                 dependency_records.DOCS_DEPLOY_PACKAGE: json.dumps(DOCS_DEPLOY if docs_deploy is None else docs_deploy),
-                dependency_records.MARKETING_DEPLOY_PACKAGE: json.dumps(MARKETING_DEPLOY if marketing_deploy is None else marketing_deploy),
             }.items():
                 path = root / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -89,29 +88,20 @@ class DependencyRecordsTest(unittest.TestCase):
         self.assertIn('`wrangler` | 4.174.0', problems[0])
         self.assertIn('documentation deploy', problems[0])
 
-    def test_givenMarketingDeployWranglerWithoutMatchingAdmissionRow_whenChecked_thenFail(self):
-        # Given: the waitlist Worker's Wrangler bumped without its review row (step MW.4, MW-D32)
-        problems = self._check(marketing_deploy={'dependencies': {'wrangler': '4.174.0'}})
-
-        # Then
-        self.assertEqual(1, len(problems), problems)
-        self.assertIn('`wrangler` | 4.174.0', problems[0])
-        self.assertIn('marketing waitlist Worker', problems[0])
-
     def test_givenCatalogLibraryWithoutReviewRecord_whenChecked_thenFail(self):
         # Given
-        review = '## Admission review - httpclient5 5.6.5\n## Netty decision\n'
+        review = '## Lombok 1.18.48\n## Admission review - httpclient5 5.6.5\n## Netty decision\n'
 
         # When
         problems = self._check(review=review)
 
         # Then
         self.assertEqual(1, len(problems))
-        self.assertIn('lombok', problems[0])
+        self.assertIn('amqp-client', problems[0])
 
     def test_givenCatalogLibraryMissingFromStackVersions_whenChecked_thenFail(self):
         # Given
-        stack = '| Lombok | 1.18.48 |\n'
+        stack = '| Lombok | 1.18.48 |\n| amqp-client | 5.34.0 |\n'
 
         # When
         problems = self._check(stack=stack)

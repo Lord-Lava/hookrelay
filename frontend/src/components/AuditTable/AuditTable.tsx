@@ -30,7 +30,7 @@ function prefix(value: string): string {
 
 /**
  * The audit log (docs/FRONTEND_PLAN.md F.7 H, design E.19), newest first: when (relative, the
- * exact local time and UTC on hover and focus), the actor (an email, "Deleted user", the product name or
+ * exact local time and UTC on hover and focus), the actor (an email, "Deleted user", "HookRelay" or
  * "Operator") with the row's project, the action's label with the API's allowlisted details as
  * "key value" text and the request ID, and the target's kind with the first eight characters of
  * its ID and a copy button. Long values are cut with an ellipsis, the whole value being the

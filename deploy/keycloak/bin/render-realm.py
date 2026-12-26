@@ -11,18 +11,11 @@ changes are change scripts (deploy/keycloak/changes/README.md).
 Tokens (the only ones accepted; any other @NAME@ token refuses the render):
   @HOOKRELAY_DASHBOARD_ORIGIN@   https://<HOOKRELAY_DASHBOARD_HOST>
   @HOOKRELAY_AUTH_ORIGIN@        https://<HOOKRELAY_AUTH_HOST>
-  @BRAND_PRODUCT_NAME@           productName of the brand registry, brand/brand.json (validated
-                                 against brand/brand.schema.json): the realm's displayName and the
-                                 client names on Keycloak's sign-in, account and email pages
-
-scripts/build-brand.py writes the local realm (config/keycloak/hookrelay-realm.local.json) from the
-same template with render(), so the two cannot drift.
 
 The realm file holds no secret (scripts/check-keycloak-realm.py refuses one), so neither does the
 output. Standard library only. Usage:
 
-  deploy/keycloak/bin/render-realm.py [--env-file deploy/.env.prod] [--template FILE] [--brand FILE]
-                                      [--output-dir DIR]
+  deploy/keycloak/bin/render-realm.py [--env-file deploy/.env.prod] [--template FILE] [--output-dir DIR]
 
 --output-dir replaces ${HOOKRELAY_RUNTIME_DIR}/keycloak-import (scripts/verify-compose-prod.py --live
 uses it). Exit status 1 on any refusal, 2 on a usage error.
@@ -36,17 +29,12 @@ import tempfile
 from pathlib import Path
 
 DEPLOY = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(DEPLOY.parent / 'scripts'))
-import brand_registry  # noqa: E402
-
 TEMPLATE = DEPLOY / 'keycloak' / 'realm' / 'hookrelay-realm.json'
 ENV_FILE = DEPLOY / '.env.prod'
 OUTPUT_NAME = 'hookrelay-realm.json'
 TOKEN = re.compile(r'@([A-Z][A-Z0-9_]*)@')
 # Token -> the host variable of deploy/.env.prod whose https origin replaces it.
 TOKENS = {'HOOKRELAY_DASHBOARD_ORIGIN': 'HOOKRELAY_DASHBOARD_HOST', 'HOOKRELAY_AUTH_ORIGIN': 'HOOKRELAY_AUTH_HOST'}
-# Token -> the brand registry field that replaces it.
-BRAND_TOKENS = {'BRAND_PRODUCT_NAME': 'productName'}
 HOST = re.compile(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$')
 SETTING = re.compile(r'^([A-Z][A-Z0-9_]*)=(.*)$')
 
@@ -77,11 +65,6 @@ def origins(settings):
             raise RenderError(f'{variable} must be a lower-case DNS name, found {host!r}')
         values[token] = f'https://{host}'
     return values
-
-
-def brand_values(brand):
-    """The brand tokens' replacements, escaped for a JSON string (the schema already refuses quotes)."""
-    return {token: json.dumps(brand[field])[1:-1] for token, field in BRAND_TOKENS.items()}
 
 
 def render(template, values):
@@ -119,7 +102,6 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--env-file', type=Path, default=Path(os.environ.get('HOOKRELAY_ENV_FILE', ENV_FILE)))
     parser.add_argument('--template', type=Path, default=TEMPLATE)
-    parser.add_argument('--brand', type=Path, default=brand_registry.BRAND_FILE)
     parser.add_argument('--output-dir', type=Path)
     args = parser.parse_args(argv)
     try:
@@ -129,10 +111,9 @@ def main(argv=None):
             if not runtime.startswith('/'):
                 raise RenderError('HOOKRELAY_RUNTIME_DIR must be an absolute directory in the environment file')
             args.output_dir = Path(runtime) / 'keycloak-import'
-        values = origins(settings) | brand_values(brand_registry.load_brand(args.brand))
-        rendered = render(args.template.read_text(encoding='utf-8'), values)
+        rendered = render(args.template.read_text(encoding='utf-8'), origins(settings))
         path = write(args.output_dir, rendered)
-    except (RenderError, brand_registry.BrandError, OSError) as error:
+    except (RenderError, OSError) as error:
         print(f'render-realm: {error}', file=sys.stderr)
         return 1
     print(f'render-realm: wrote {path} (realm hookrelay, imported by Keycloak only when the realm does not exist)')

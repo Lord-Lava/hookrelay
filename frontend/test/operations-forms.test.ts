@@ -6,7 +6,6 @@ import { reasonToKeep } from '#lib/operations-form-state.ts';
 import type { ReplayOutcome } from '#lib/operations-form-state.ts';
 import { PERMISSION_DENIED } from '#server/forms.ts';
 import { ENDPOINT_DISABLED_DETAIL, parseEndpoint, parseEventType, parseReplay, replayProblemOutcome } from '#server/operations-forms.ts';
-import { brand } from '#lib/brand.ts';
 
 // Server-side validation of the endpoint, subscription and replay forms (docs/FRONTEND_PLAN.md F.6 D
 // and H.4) and the replay outcomes of design E.17 for console problems.
@@ -38,8 +37,8 @@ describe('endpoint form', () => {
 
   const invalid: ReadonlyArray<readonly [name: string, entries: Record<string, string>, field: string, message: string]> = [
     ['givenEmptyUrl_whenParsed_thenUrlRequired', { url: ' ', description: '' }, 'url', 'Enter the endpoint URL.'],
-    ['givenHttpUrl_whenParsed_thenHttpsHint', { url: 'http://hooks.globex.example/in', description: '' }, 'url', `Enter an HTTPS URL that ${brand.productName} may call.`],
-    ['givenJavascriptUrl_whenParsed_thenHttpsHint', { url: 'javascript:alert(1)', description: '' }, 'url', `Enter an HTTPS URL that ${brand.productName} may call.`],
+    ['givenHttpUrl_whenParsed_thenHttpsHint', { url: 'http://hooks.globex.example/in', description: '' }, 'url', 'Enter an HTTPS URL that HookRelay may call.'],
+    ['givenJavascriptUrl_whenParsed_thenHttpsHint', { url: 'javascript:alert(1)', description: '' }, 'url', 'Enter an HTTPS URL that HookRelay may call.'],
     ['givenUrlWithSpace_whenParsed_thenRefused', { url: 'https://hooks.example/a b', description: '' }, 'url', 'Remove spaces and line breaks from the URL.'],
     ['givenUrlOver2048Characters_whenParsed_thenRefused', { url: `https://h.example/${'a'.repeat(2048)}`, description: '' }, 'url', 'Use at most 2,048 characters.'],
     ['givenDescriptionOf161Characters_whenParsed_thenRefused', { url: 'https://h.example/', description: 'd'.repeat(161) }, 'description', 'Use at most 160 characters.'],
@@ -176,7 +175,7 @@ describe('replay outcomes', () => {
     [
       'givenSigningUnavailable_whenRefused_thenSigningSentence',
       problem(503, { detail: 'Signing service is temporarily unavailable', retryAfterSeconds: 5 }),
-      `${brand.productName} cannot sign deliveries right now. Try again in 5 seconds.`,
+      'HookRelay cannot sign deliveries right now. Try again in 5 seconds.',
     ],
     [
       'givenReplayQuotaForOneSecond_whenRefused_thenSingularSecond',

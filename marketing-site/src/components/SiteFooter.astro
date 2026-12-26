@@ -1,27 +1,23 @@
 ---
-// Footer: the lockup, the site's routes and the provisional-brand note. No external link until its
-// decision lands (docs: DD.6; security report route: MW-Q29).
+// Footer: the lockup, the site's routes and the provisional-brand note. No external links until
+// their decisions land (docs: DD.6; security report route: MW-Q29).
 import Lockup from './Lockup.astro';
-import ProgrammeText from './ProgrammeText.astro';
-import { calls, routes } from '../config/site.ts';
-import { chrome } from '../content/chrome.ts';
+import { brand, routes } from '../config/site.ts';
 
-const f = chrome.footer;
 const groups = [
-  { title: f.groups.product.text, links: [
-    { label: f.links.howItWorks, href: routes.howItWorks },
-    { label: f.links.playground, href: routes.playground },
-    { label: f.links.security, href: routes.security },
+  { title: 'Product', links: [
+    { label: 'How it works', href: routes.howItWorks },
+    { label: 'Playground', href: routes.playground },
+    { label: 'Security', href: routes.security },
   ] },
-  { title: f.groups.waitlist.text, links: [
-    { label: f.links.earlyAccess, href: calls.primary },
-    { label: f.links.designPartners, href: routes.designPartners },
-    { label: f.links.faq, href: routes.faq },
+  { title: 'Private beta', links: [
+    { label: 'Join the private beta', href: routes.beta },
+    { label: 'Design partners', href: routes.designPartners },
+    { label: 'FAQ', href: routes.faq },
   ] },
-  { title: f.groups.legal.text, links: [
-    { label: f.links.privacy, href: routes.privacy },
-    { label: f.links.terms, href: routes.terms },
-    { label: f.links.notices, href: '/third-party-notices.txt' },
+  { title: 'Legal', links: [
+    { label: 'Privacy', href: routes.privacy },
+    { label: 'Terms', href: routes.terms },
   ] },
 ];
 ---
@@ -30,28 +26,26 @@ const groups = [
   <div class="wrap footer__inner">
     <div class="footer__brand">
       <Lockup />
-      <p>{f.tagline.text}</p>
-      <p class="footer__access"><ProgrammeText id={f.access.id!} /></p>
+      <p>Webhook delivery for B2B software teams. In private beta.</p>
     </div>
     {groups.map((group) => (
       <nav class="footer__group" aria-label={group.title}>
         <h2>{group.title}</h2>
         <ul>
-          {group.links.map((link) => (
-            <li><a href={link.href}>{link.label.kind === 'programme' ? <ProgrammeText id={link.label.id!} /> : link.label.text}</a></li>
-          ))}
+          {group.links.map((link) => <li><a href={link.href}>{link.label}</a></li>)}
         </ul>
       </nav>
     ))}
   </div>
   <div class="wrap footer__base">
-    <p>{f.provisional.text}</p>
-    <p>{f.figures.text}</p>
+    <p>{brand.provisional ? 'The product name and mark are provisional.' : ''}</p>
+    <p>Figures on this site are illustrations of documented behaviour, not product screens.</p>
   </div>
 </footer>
 
 <style>
   .footer {
+    margin-block-start: var(--hr-section-gap);
     border-block-start: 1px solid var(--hr-color-border-subtle);
     background: var(--hr-color-surface-raised);
   }
@@ -66,19 +60,14 @@ const groups = [
   .footer__brand {
     grid-column: 1 / -1;
     display: grid;
-    gap: var(--hr-space-3);
+    gap: var(--hr-space-4);
     align-content: start;
   }
 
   .footer__brand p {
-    max-inline-size: 24em;
+    max-inline-size: 22em;
     color: var(--hr-color-text-secondary);
     font-size: var(--hr-text-sm);
-  }
-
-  .footer__brand .footer__access {
-    color: var(--hr-color-text-tertiary);
-    font-size: var(--hr-text-xs);
   }
 
   .footer__group h2 {
@@ -91,15 +80,12 @@ const groups = [
 
   .footer__group ul {
     display: grid;
-    gap: var(--hr-space-1);
+    gap: var(--hr-space-2);
     padding: 0;
     list-style: none;
   }
 
   .footer__group a {
-    display: inline-flex;
-    align-items: center;
-    min-block-size: 2rem;
     color: var(--hr-color-text-nav);
     font-size: var(--hr-text-sm);
     text-decoration: none;
@@ -121,7 +107,7 @@ const groups = [
     font-size: var(--hr-text-xs);
   }
 
-  @container page (min-width: 64rem) {
+  @media (min-width: 64em) {
     .footer__inner {
       grid-template-columns: 2fr 1fr 1fr 1fr;
     }

@@ -11,7 +11,6 @@ out="${1:?usage: render-in-container.sh OUT_DIR [--pages LIST]}"
 shift
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
-modules="${MARKETING_CONTAINER_NODE_MODULES:-$PWD/node_modules}"
 exec docker run --rm --network none --shm-size=1g --user "$(id -u):$(id -g)" -e HOME=/tmp \
-  -v "$PWD:/site:ro" -v "$modules:/site/node_modules:ro" -v "$out:/out" -w /site "$image" \
+  -v "$PWD:/site:ro" -v "$out:/out" -w /site "$image" \
   sh -c 'node scripts/serve.ts --port 4322 > /tmp/serve.log 2>&1 & sleep 1; node scripts/render.ts --out /out "$@"' render "$@"

@@ -19,8 +19,6 @@ SOURCE = SCRIPT.read_text()
 V030 = '262fa2f66f80b7d87f049a013078b8dd7308f18c'
 V031 = '63afdb1ba963ad67515fa973b972dc39a9316501'
 V032 = '071beb8c7df6e7165181af8d6c3092c452a06655'
-V040 = 'f890e6faef2fa1ca288ef735437facb7d923c0c1'
-V041 = '3a9a89e4cfa2caef36c472343b0e2232d67812ef'
 
 # The setting names of deploy/.env.prod.example at every candidate of the runner's table (v0.3.0,
 # v0.3.1 and v0.3.2: the same 38, in the same order). The runner reads the example at the candidate's
@@ -39,19 +37,6 @@ CANDIDATE_EXAMPLE_KEYS = (
     'HOOKRELAY_ALERT_SMTP_PORT', 'HOOKRELAY_ALERT_SMTP_FROM', 'HOOKRELAY_ALERT_SMTP_TO',
     'HOOKRELAY_ALERT_SMTP_USERNAME', 'DB_POOL_MAX_SIZE', 'HOOKRELAY_CONSOLE_ENABLED',
 )
-# v0.4.0's example (45 settings): Keycloak's SMTP reply-to after its sender, and the six settings of
-# transactional email at the end (rule CFG-21: a console needs email).
-EMAIL_CANDIDATE_EXAMPLE_KEYS = (
-    CANDIDATE_EXAMPLE_KEYS[:17] + ('KEYCLOAK_SMTP_USER', 'KEYCLOAK_SMTP_FROM', 'KEYCLOAK_SMTP_REPLY_TO')
-    + CANDIDATE_EXAMPLE_KEYS[19:]
-    + ('HOOKRELAY_EMAIL_ENABLED', 'HOOKRELAY_EMAIL_FROM_ADDRESS', 'HOOKRELAY_EMAIL_FROM_NAME', 'HOOKRELAY_EMAIL_REPLY_TO',
-       'HOOKRELAY_EMAIL_BUDGET_DAILY', 'HOOKRELAY_EMAIL_BUDGET_MONTHLY')
-)
-# The example each pinned commit serves in the tests (the fake git), and that the real commit has.
-EXAMPLE_KEYS_AT = {V030: CANDIDATE_EXAMPLE_KEYS, V031: CANDIDATE_EXAMPLE_KEYS, V032: CANDIDATE_EXAMPLE_KEYS,
-                   V040: EMAIL_CANDIDATE_EXAMPLE_KEYS, V041: EMAIL_CANDIDATE_EXAMPLE_KEYS}
-# A synthetic reply-to mailbox: shape only, never a real mailbox. No test asserts on a real value.
-REPLY_FIXTURE = 'reply-fixture@hook-relay.dev'
 
 # Offline stand-ins on PATH. The fake OpenSSH records its arguments and runs the remote command
 # locally (stdin preserved unless -n), so the remote transport is exercised without a network.
@@ -149,10 +134,7 @@ class RunnerTests(unittest.TestCase):
             (self.fakes / name).write_text(body)
             (self.fakes / name).chmod(0o755)
         self.env = dict(os.environ, GD_LOCAL=str(self.root), HOME=str(self.root), FAKE_LOG=str(self.root),
-                        PATH=str(self.fakes) + os.pathsep + os.environ['PATH'], HR_STAGING_BACKUP_ACCOUNT='exampleaccount',
-                        # The fixtures below are v0.3.2's (N-1 v0.3.1); the runner's defaults follow its table.
-                        RC='v0.3.2', N1='v0.3.1')
-        self.serve_candidate_examples()
+                        PATH=str(self.fakes) + os.pathsep + os.environ['PATH'], HR_STAGING_BACKUP_ACCOUNT='exampleaccount')
     def bash(self, body, *, success=True, env=None):
         r = subprocess.run(['bash','-c','source "$1"\n'+body,'test',str(SCRIPT)],env=dict(self.env,**(env or {})),capture_output=True,text=True,timeout=15)
         self.assertEqual(r.returncode == 0, success, r.stdout+r.stderr)
@@ -218,7 +200,7 @@ class RunnerTests(unittest.TestCase):
         lines+=[f'{n}: {cipher}' for n in extra_entries]
         lines+=['sops:','    age:',f'        - recipient: {host}',f'        - recipient: {maintainer}']
         if extra_recipient: lines+=[f'        - recipient: age1'+ 'c'*58]
-        lines+=['    lastmodified: "2026-12-16T08:00:00Z"', '    mac: '+cipher]
+        lines+=['    mac: '+cipher]
         f=self.root/'store.yaml'; f.write_text('\n'.join(lines)+'\n')
         return dict(HR_STAGING_STORE_FILE=str(f),HR_STAGING_HOST_RECIPIENT=host,HR_STAGING_MAINTAINER_RECIPIENT=maintainer)
     def test_givenPlaintextStoreEntry_whenValidateStore_thenRejectedWithoutEchoingTheValue(self):
@@ -554,7 +536,6 @@ docker() {
     # git ls-remote answers each pinned tag with its pinned commit; FIX_MOVED_TAG names one that moved.
     MANIFEST_MOCKS = "SUBSCRIPTION_ID=00000000-0000-0000-0000-000000000000\n" + r"""
 git() {
-    if [ "${3:-}" = show ]; then command git "$@"; return; fi
     local ref=${*: -1} tag
     tag=${ref#refs/tags/}; tag=${tag%'^{}'}
     if [ "$tag" = "${FIX_MOVED_TAG:-}" ]; then printf 'ffffffffffffffffffffffffffffffffffffffff\t%s\n' "$ref"; return; fi
@@ -1146,14 +1127,12 @@ az() {
         """A fake git whose `git -C <repo> show <commit>:<path>` answers only for the three pinned commits,
         from a tree that holds the candidates' example. Any other revision (main's checkout, HEAD, a tag
         name) exits 64, so a runner that read main's example instead would fail. Arguments go to git.args."""
-        for commit, keys in EXAMPLE_KEYS_AT.items():
-            tree = self.root / 'candidate-tree' / commit
-            (tree / 'deploy').mkdir(parents=True, exist_ok=True)
-            (tree / 'deploy' / '.env.prod.example').write_text(''.join(f'{key}=\n' for key in keys))
         tree = self.root / 'candidate-tree'
+        (tree / 'deploy').mkdir(parents=True, exist_ok=True)
+        (tree / 'deploy' / '.env.prod.example').write_text(''.join(f'{key}=\n' for key in CANDIDATE_EXAMPLE_KEYS))
         (self.fakes / 'git').write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" >> "$FAKE_LOG/git.args"\n'
-                                        f'case "${{4%%:*}}" in {"|".join(EXAMPLE_KEYS_AT)}) ;; *) exit 64 ;; esac\n'
-                                        f'[ "$1" = -C ] && [ "$3" = show ] && exec cat "{tree}/${{4%%:*}}/${{4#*:}}"\n'
+                                        f'case "${{4%%:*}}" in {V030}|{V031}|{V032}) ;; *) exit 64 ;; esac\n'
+                                        f'[ "$1" = -C ] && [ "$3" = show ] && exec cat "{tree}/${{4#*:}}"\n'
                                         'exit 64\n')
         (self.fakes / 'git').chmod(0o755)
 
@@ -1197,7 +1176,7 @@ az() {
                 keys = tuple(re.findall(r'^([A-Z][A-Z0-9_]*)=', shown.stdout, re.M))
 
                 # Then: the fixture of the environment file's tests is the example the runner reads at the pin
-                self.assertEqual(EXAMPLE_KEYS_AT[commit], keys)
+                self.assertEqual(CANDIDATE_EXAMPLE_KEYS, keys)
 
     def test_givenSmtpOrEmailAlertsEnabled_whenStagingEnvironmentValidated_thenRefused(self):
         cases = {
@@ -1276,10 +1255,10 @@ az() {
         assert block, 'RELEASE_TABLE not found in the runner'
         return dict(re.findall(r'(?m)^\s+(v\d+\.\d+\.\d+)=([0-9a-f]{40})(?:\s+#.*)?$', block[1]))
 
-    def test_givenRunnerSource_whenReleaseTableRead_thenItPinsTheFiveReleasesInOrderWithFullCommits(self):
+    def test_givenRunnerSource_whenReleaseTableRead_thenItPinsTheThreeReleasesInOrderWithFullCommits(self):
         r = self.bash('printf "%s\\n" "${RELEASE_TABLE[@]}"')
         entries = [line.split('=', 1) for line in r.stdout.splitlines()]
-        self.assertEqual(entries, [['v0.3.0', V030], ['v0.3.1', V031], ['v0.3.2', V032], ['v0.4.0', V040], ['v0.4.1', V041]])
+        self.assertEqual(entries, [['v0.3.0', V030], ['v0.3.1', V031], ['v0.3.2', V032]])
         self.assertEqual(self.pinned_table(), dict(entries))
         self.assertNotIn('EXPECTED_RC_SHA', SOURCE)
 
@@ -1303,14 +1282,9 @@ az() {
                                  f'RELEASE_TABLE pins {tag} to {commit}, but the tag points elsewhere: '
                                  'update the table in a reviewed change before running')
 
-    def test_givenNoReleaseVariables_whenSourced_thenTheCandidateIsTheTablesLastEntryAndTheRollbackTheOneBefore(self):
-        # Given / When
+    def test_givenNoReleaseVariables_whenSourced_thenTheCandidateIsV032AndTheRollbackV031(self):
         r = self.bash('printf "%s %s\\n" "$RC" "$N1"', env=dict(RC='', N1=''))
-
-        # Then
-        table = list(self.pinned_table())
-        self.assertEqual(r.stdout.split(), [table[-1], table[-2]])
-        self.assertEqual(r.stdout.strip(), 'v0.4.1 v0.4.0')
+        self.assertEqual(r.stdout.strip(), 'v0.3.2 v0.3.1')
 
     def test_givenPinnedRelease_whenItsCommitIsLookedUp_thenTheFullCommitIsReturnedAndOthersRefused(self):
         r = self.bash('pinned_commit v0.3.0; pinned_commit v0.3.1; pinned_commit v0.3.2')
@@ -1505,10 +1479,8 @@ assert_upgrade_hosts() { echo "CALL assert_upgrade_hosts $*"; [ -z "${FAIL_HOSTS
 verify_fingerprint() { echo "CALL verify_fingerprint $1"; }
 download_and_verify_releases() { echo CALL download; }
 checkout_hosts() { echo CALL checkout; }
-build_upgrade_env_file() { echo CALL build-env; }
 upgrade_env_file() { echo "CALL env from=$UPGRADE_FROM"; [ -z "${FAIL_ENV:-}" ] || return 1; }
 upgrade_unlock_and_deploy() { echo CALL deploy; }
-confirm() { echo "CALL confirm ${1%% *}"; }
 """
     @staticmethod
     def upgrade_calls(phase):
@@ -1527,8 +1499,8 @@ confirm() { echo "CALL confirm ${1%% *}"; }
         env = self.legacy_state()
         before = self.checkpoints()
         r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', env=env)
-        self.assertEqual(self.calls(r), self.upgrade_calls('begin') + ['download', 'assert_release_hashes', 'build-env',
-                                                                       'checkout', 'env from=v0.3.0', 'deploy'])
+        self.assertEqual(self.calls(r), self.upgrade_calls('begin') + ['download', 'assert_release_hashes', 'checkout',
+                                                                       'env from=v0.3.0', 'deploy'])
         after = self.checkpoints()
         bound = {'06.done', '07.done', '11.done', '13.done'}
         self.assertEqual({k: v for k, v in after.items() if k not in bound}, {k: v for k, v in before.items() if k not in bound})
@@ -1554,7 +1526,7 @@ confirm() { echo "CALL confirm ${1%% *}"; }
         r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest recheck', success=False, env=env)
         self.assertIn('in progress', r.stderr)
         r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', env=env)
-        self.assertEqual(self.calls(r), self.upgrade_calls('resume') + ['assert_release_hashes', 'build-env', 'env from=v0.3.0', 'deploy'])
+        self.assertEqual(self.calls(r), self.upgrade_calls('resume') + ['assert_release_hashes', 'env from=v0.3.0', 'deploy'])
         self.assertNotIn('upgrade', self.manifest())
         self.assertEqual(set(self.checkpoints(self.state / 'superseded' / 'v0.3.0')), {'06.done', '07.done', '11.done', '13.done'})
 
@@ -1672,12 +1644,12 @@ remote_script() { printf '%s\n' "$@" > "$FAKE_LOG/remote.args"; cat > "$FAKE_LOG
         self.assertFalse((self.state / 'staging.env.next').exists())
         self.assertEqual(oct((self.state / 'staging.env').stat().st_mode & 0o777), '0o600')
         sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
-        self.assertEqual((self.root / 'remote.args').read_text().split(), ['hr-staging', sha(recorded), sha(upgraded), '38'])
+        self.assertEqual((self.root / 'remote.args').read_text().split(), ['hr-staging', sha(recorded), sha(upgraded)])
         self.assertIn('hr-staging:staging.env', (self.root / 'scp.calls').read_text())
         # Resumed after the swap: the same file again, nothing else superseded.
         self.bash(self.ENV_MOCKS + 'upgrade_env_file', env=env)
         self.assertEqual((self.state / 'staging.env').read_text(), upgraded)
-        self.assertEqual((self.root / 'remote.args').read_text().split(), ['hr-staging', sha(upgraded), sha(upgraded), '38'])
+        self.assertEqual((self.root / 'remote.args').read_text().split(), ['hr-staging', sha(upgraded), sha(upgraded)])
         self.assertEqual((self.state / 'superseded' / 'v0.3.0' / 'staging.env').read_text(), recorded)
 
     def test_givenRecordedEnvironmentOutsideThePolicy_whenUpgradeEnvironmentBuilt_thenRefusedAndNothingCopied(self):
@@ -1703,7 +1675,7 @@ remote_script() { printf '%s\n' "$@" > "$FAKE_LOG/remote.args"; cat > "$FAKE_LOG
         script = (self.root / 'cas.sh').read_text()
         self.assertIn('/opt/hookrelay/deploy/.env.prod', script)
         script = script.replace('/opt/hookrelay/deploy/.env.prod', str(target)).replace('/home/deploy/staging.env', str(copied))
-        r = subprocess.run(['bash', '-c', script, 'remote-script', old, new, '38'], capture_output=True, text=True,
+        r = subprocess.run(['bash', '-c', script, 'remote-script', old, new], capture_output=True, text=True,
                            stdin=subprocess.DEVNULL, timeout=30)
         return r, target, copied
 
@@ -1881,20 +1853,17 @@ confirm() { echo "CALL confirm $1"; }
 remote_script() { cat > "$FAKE_LOG/reload.sh"; echo CALL reload; }
 ssh() { echo "CALL ssh $*"; cat > "$FAKE_LOG/unlock.stdin"; }
 apply_caddy_configuration_on_host() { echo CALL caddy; }
-install_upgrade_store() { echo CALL store; }
-verify_egress() { echo "CALL egress $*"; }
 verify_section13() { echo CALL section13; }
 verify_first_start() { echo CALL first-start; }
 """
         r = self.bash(mocks + 'upgrade_unlock_and_deploy', env=env)
         calls = self.calls(r)
         # Follow-up of R9.2-D2: Caddy's configuration is applied after the deployment, before §13's edge checks.
-        # A candidate without email: the store is already the host's (checked), and no email egress check runs.
-        self.assertEqual([c.split()[0] for c in calls], ['confirm', 'reload', 'ssh', 'store', 'ssh', 'caddy', 'section13'])
+        self.assertEqual([c.split()[0] for c in calls], ['confirm', 'reload', 'ssh', 'ssh', 'caddy', 'section13'])
         self.assertIn('from v0.3.0 to v0.3.2', calls[0])
         self.assertIn('SECOND SSH session', calls[0])
         self.assertEqual(calls[2], 'ssh -n hr-staging true')
-        self.assertEqual(calls[4], 'ssh hr-staging sudo -n /opt/hookrelay/deploy/bin/unlock.sh')
+        self.assertEqual(calls[3], 'ssh hr-staging sudo -n /opt/hookrelay/deploy/bin/unlock.sh')
         reload = (self.root / 'reload.sh').read_text()
         self.assertIn('systemctl reload hookrelay-egress', reload)
         self.assertIn('load-egress-policy.sh --verify-loaded', reload)
@@ -1990,7 +1959,7 @@ release_hashes() { :; }
 
     @staticmethod
     def release_runs(*tags):
-        commits = {'v0.3.0': V030, 'v0.3.1': V031, 'v0.3.2': V032, 'v0.4.0': V040, 'v0.4.1': V041}
+        commits = {'v0.3.0': V030, 'v0.3.1': V031, 'v0.3.2': V032}
         return json.dumps([dict(status='completed', conclusion='success', headSha=commits[t], event='push', headBranch=t)
                            for t in tags])
 
@@ -2090,527 +2059,5 @@ confirm() { echo "CALL confirm"; }
         r = self.bash(self.ENV_MOCKS + 'upgrade_env_file', success=False, env=env)
         self.assertIn('environment keys differ from v0.3.2 example', r.stderr)
         self.assertFalse((self.root / 'scp.calls').exists())
-
-    # ==================== TRANSACTIONAL EMAIL (v0.4.0 AND LATER) TESTS ====================
-
-    def email_env(self, **overrides):
-        """Inputs for v0.4.0, the first candidate that sends email, with a synthetic reply-to mailbox."""
-        values = self.manifest_env(RC='v0.4.0', N1='v0.3.2', HR_EMAIL_REPLY_TO=REPLY_FIXTURE)
-        values.update(overrides)
-        return values
-
-    def release_digests(self, tag, digit):
-        release = self.root / f'release-{tag}'
-        release.mkdir(exist_ok=True)
-        for name, repo in (('image-digest.txt', 'hookrelay'), ('postgres-image-digest.txt', 'hookrelay-postgres'),
-                           ('frontend-image-digest.txt', 'hookrelay-frontend'), ('keycloak-image-digest.txt', 'hookrelay-keycloak')):
-            (release / name).write_text(f'ghcr.io/lord-lava/{repo}@sha256:' + digit * 64 + '\n')
-
-    def settings(self):
-        return dict(line.split('=', 1) for line in (self.state / 'staging.env').read_text().splitlines())
-
-    def v032_state(self):
-        """The state game day 2 left: v0.3.2 (N-1 v0.3.1), schema 3, no email settings, §§3–21 checkpointed."""
-        return self.legacy_state(rc='v0.3.2', rc_commit=V032, n1='v0.3.1', n1_commit=V031, schema='3')
-
-    def test_givenPinnedReleases_whenEmailReleaseAsked_thenOnlyV040AndLaterSendEmail(self):
-        # When
-        r = self.bash('for t in v0.3.0 v0.3.1 v0.3.2 v0.4.0; do if email_release $t; then echo "$t yes"; else echo "$t no"; fi; done; '
-                      'example_key_count v0.3.2; example_key_count v0.4.0')
-
-        # Then: read at the pinned commit (the fake git answers nothing else)
-        self.assertEqual(r.stdout.split('\n')[:6], ['v0.3.0 no', 'v0.3.1 no', 'v0.3.2 no', 'v0.4.0 yes', '38', '45'])
-        self.assertIn(f'{V040}:deploy/.env.prod.example', (self.root / 'git.args').read_text())
-
-    def test_givenUnreadableExample_whenEmailReleaseAsked_thenItFailsClosedInsteadOfAnsweringNo(self):
-        # Given: a checkout without the pinned commit
-        (self.fakes / 'git').write_text('#!/usr/bin/env bash\nexit 128\n')
-
-        # When
-        r = self.bash('if email_release v0.4.0; then echo SENDS; else echo SILENT; fi', success=False)
-
-        # Then
-        self.assertNotIn('SENDS', r.stdout)
-        self.assertNotIn('SILENT', r.stdout)
-        self.assertIn("lacks v0.4.0's pinned commit", r.stderr)
-
-    def test_givenEmailCandidateAndWrongReplyTo_whenRequireEnv_thenRefusedWithoutEchoingTheValue(self):
-        cases = {
-            'unset': ('', 'required environment variable is unset: HR_EMAIL_REPLY_TO'),
-            'not an address': ('reply-fixture', 'HR_EMAIL_REPLY_TO is not an email address'),
-            'domain without a dot': ('reply-fixture@mailhost', 'HR_EMAIL_REPLY_TO is not an email address'),
-            'shell characters': ('reply$(id)@hook-relay.dev', 'HR_EMAIL_REPLY_TO is not an email address'),
-            'two at signs': ('reply@fixture@hook-relay.dev', 'HR_EMAIL_REPLY_TO is not an email address'),
-            'example.com placeholder': ('reply-fixture@mail.example.com', 'placeholder domain'),
-            'upper-case placeholder': ('Reply-Fixture@Mail.EXAMPLE.org', 'placeholder domain'),
-            'invalid placeholder': ('reply-fixture@relay.invalid', 'placeholder domain'),
-            'sending domain': ('reply-fixture@notify.staging.hook-relay.dev', 'on the sending domain'),
-            'below the sending domain': ('reply-fixture@send.Notify.Staging.hook-relay.dev', 'on the sending domain'),
-        }
-        for name, (value, reason) in cases.items():
-            with self.subTest(case=name):
-                # When
-                r = self.bash('require_env', success=False,
-                              env=self.valid_inputs(RC='v0.4.0', N1='v0.3.2', HR_EMAIL_REPLY_TO=value))
-
-                # Then
-                self.assertIn(reason, r.stderr)
-                if value:
-                    self.assertNotIn(value, r.stdout + r.stderr)
-                self.assertFalse((self.root / '.hookrelay-staging-deploy.lock').exists())
-
-    def test_givenCandidateWithOrWithoutEmail_whenRequireEnv_thenTheReplyToIsRequiredOnlyWhenItSendsEmail(self):
-        # Given: an input checked after the reply-to (the documentation address), so the run stops there
-        later = dict(HR_OPERATOR_IP='192.0.2.10')
-        cases = {'v0.3.2 without a reply-to': dict(HR_EMAIL_REPLY_TO=''),
-                 'v0.4.0 with a valid reply-to': dict(RC='v0.4.0', N1='v0.3.2', HR_EMAIL_REPLY_TO=REPLY_FIXTURE)}
-        for name, overrides in cases.items():
-            with self.subTest(case=name):
-                # When
-                r = self.bash('require_env', success=False, env=self.valid_inputs(**dict(later, **overrides)))
-
-                # Then: the reply-to passed, the later check refused
-                self.assertIn('public IPv4 address allowlisted', r.stderr)
-                self.assertNotIn('HR_EMAIL_REPLY_TO', r.stderr)
-
-    def test_givenEmailCandidate_whenValidateStore_thenResendApiKeyIsRequiredAndRefusedBeforeEmail(self):
-        email = dict(RC='v0.4.0', N1='v0.3.2')
-        # Given / When / Then: twelve entries with the backend's key
-        r = self.bash('validate_store', env=dict(self.store(extra_entries=('resend-api-key',)), **email))
-        self.assertIn('Twelve ciphertext entries (with resend-api-key)', r.stdout)
-        # the eleven of v0.3.x are not enough for v0.4.0
-        r = self.bash('validate_store', success=False, env=dict(self.store(), **email))
-        self.assertIn('lacks resend-api-key', r.stderr)
-        # and v0.3.2's render-secrets.sh would refuse the key
-        r = self.bash('validate_store', success=False, env=self.store(extra_entries=('resend-api-key',)))
-        self.assertIn('unexpected staging store entry', r.stderr)
-        # a plaintext key is refused and never echoed
-        env = dict(self.store(), **email)
-        path = Path(env['HR_STAGING_STORE_FILE'])
-        path.write_text(path.read_text().replace('sops:\n', 'resend-api-key: re_NEVER_PRINT_ME_fixture_000000\nsops:\n', 1))
-        r = self.bash('validate_store', success=False, env=env)
-        self.assertNotIn('NEVER_PRINT_ME', r.stdout + r.stderr)
-
-    def test_givenEmailCandidate_whenEnvironmentFileBuilt_thenItHasTheReleaseKeysAndStagingsEmailSettings(self):
-        # Given
-        self.release_digests('v0.4.0', 'b')
-        env = self.email_env()
-
-        # When
-        r = self.bash('make_env_file', env=env)
-
-        # Then: shape and staging policy; the reply-to is the (synthetic) input, never printed
-        self.assertIn('45 keys match release example', r.stdout)
-        self.assertIn('email-on', r.stdout)
-        settings = self.settings()
-        self.assertEqual(sorted(settings), sorted(EMAIL_CANDIDATE_EXAMPLE_KEYS))
-        self.assertEqual((settings['HOOKRELAY_CONSOLE_ENABLED'], settings['HOOKRELAY_EMAIL_ENABLED']), ('true', 'true'))
-        self.assertRegex(settings['HOOKRELAY_EMAIL_FROM_ADDRESS'], r'^[a-z-]+@notify\.staging\.hook-relay\.dev$')
-        self.assertEqual(settings['HOOKRELAY_EMAIL_REPLY_TO'], REPLY_FIXTURE)
-        self.assertEqual((settings['HOOKRELAY_EMAIL_BUDGET_DAILY'], settings['HOOKRELAY_EMAIL_BUDGET_MONTHLY']), ('20', '500'))
-        self.assertEqual((settings['HOOKRELAY_EMAIL_FROM_NAME'], settings['KEYCLOAK_SMTP_REPLY_TO']), ('', ''))
-        self.assertEqual(settings['KEYCLOAK_SMTP_ENABLED'], 'false')
-        self.assertNotIn(REPLY_FIXTURE, r.stdout + r.stderr)
-        self.assertEqual(oct((self.state / 'staging.env').stat().st_mode & 0o777), '0o600')
-
-    def test_givenEmailSettingOutsideThePolicy_whenEnvironmentValidated_thenRefusedWithoutEchoingTheValue(self):
-        self.release_digests('v0.4.0', 'b')
-        env = self.email_env()
-        self.bash('make_env_file', env=env)
-        good = (self.state / 'staging.env').read_text()
-        cases = {
-            'email off': ('HOOKRELAY_EMAIL_ENABLED=true', 'HOOKRELAY_EMAIL_ENABLED=false', 'HOOKRELAY_EMAIL_ENABLED does not match'),
-            "the beta's sender": ('@notify.staging.', '@notify.beta.', 'HOOKRELAY_EMAIL_FROM_ADDRESS does not match'),
-            "the beta's share": ('HOOKRELAY_EMAIL_BUDGET_DAILY=20', 'HOOKRELAY_EMAIL_BUDGET_DAILY=40', 'HOOKRELAY_EMAIL_BUDGET_DAILY does not match'),
-            'no monthly limit': ('HOOKRELAY_EMAIL_BUDGET_MONTHLY=500', 'HOOKRELAY_EMAIL_BUDGET_MONTHLY=0', 'HOOKRELAY_EMAIL_BUDGET_MONTHLY does not match'),
-            'another reply-to': ('HOOKRELAY_EMAIL_REPLY_TO=' + REPLY_FIXTURE, 'HOOKRELAY_EMAIL_REPLY_TO=other-fixture@hook-relay.dev', 'HOOKRELAY_EMAIL_REPLY_TO does not match'),
-            'empty reply-to': ('HOOKRELAY_EMAIL_REPLY_TO=' + REPLY_FIXTURE, 'HOOKRELAY_EMAIL_REPLY_TO=', 'HOOKRELAY_EMAIL_REPLY_TO does not match'),
-            "Keycloak's reply-to": ('KEYCLOAK_SMTP_REPLY_TO=', 'KEYCLOAK_SMTP_REPLY_TO=other-fixture@hook-relay.dev', 'KEYCLOAK_SMTP_REPLY_TO must remain empty'),
-            'a display name': ('HOOKRELAY_EMAIL_FROM_NAME=', 'HOOKRELAY_EMAIL_FROM_NAME=Other', 'HOOKRELAY_EMAIL_FROM_NAME must remain empty'),
-            'a missing email setting': ('HOOKRELAY_EMAIL_BUDGET_DAILY=20\n', '', 'environment keys differ from v0.4.0 example (expected 45, got 44)'),
-        }
-        for name, (old, new, reason) in cases.items():
-            with self.subTest(case=name):
-                (self.state / 'staging.env').write_text(good.replace(old, new, 1))
-                r = self.bash('make_env_file', success=False, env=env)
-                self.assertIn(reason, r.stderr)
-                self.assertNotIn(REPLY_FIXTURE, r.stdout + r.stderr)
-                self.assertNotIn('other-fixture', r.stdout + r.stderr)
-
-    def test_givenExampleWithUnknownSettings_whenEnvironmentValidated_thenTheRunnerRefusesTheRelease(self):
-        # Given: a release whose example has a setting this runner does not know (a future release)
-        example = self.root / 'candidate-tree' / V040 / 'deploy' / '.env.prod.example'
-        example.write_text(example.read_text() + 'HOOKRELAY_FUTURE_SETTING=\n')
-        self.release_digests('v0.4.0', 'b')
-
-        # When
-        r = self.bash('make_env_file', success=False, env=self.email_env())
-
-        # Then
-        self.assertIn("v0.4.0's example has 46 settings; this runner knows the 38 of v0.3.x and the 45 of v0.4.x", r.stderr)
-
-    def test_givenEmailCandidate_whenManifestInitialised_thenTheReplyToIsAnInputOfTheCandidate(self):
-        # When
-        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest', env=self.email_env())
-
-        # Then
-        m = self.manifest()
-        self.assertEqual((m['rc'], m['rc_commit'], m['n1'], m['n1_commit']), ('v0.4.0', V040, 'v0.3.2', V032))
-        self.assertEqual(m['email_reply_to'], REPLY_FIXTURE)
-        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest recheck', env=self.email_env())
-        r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest recheck', success=False,
-                      env=self.email_env(HR_EMAIL_REPLY_TO='other-fixture@hook-relay.dev'))
-        self.assertIn('different inputs', r.stderr)
-        self.assertNotIn('other-fixture', r.stdout + r.stderr)
-
-    def test_givenGameDay2StateWithoutEmail_whenRecheckedThenUpgradedToV040_thenAcceptedAndTheReplyToRecorded(self):
-        # Given: a schema-3 v0.3.2 state recorded before the reply-to existed
-        env = self.v032_state()
-        self.assertNotIn('email_reply_to', json.loads(self.legacy_manifest))
-
-        # When / Then: the new runner still rechecks it as v0.3.2 (no email settings)
-        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest recheck', env=env)
-        # and moves it to v0.4.0, recording the reply-to with the candidate
-        email = dict(env, RC='v0.4.0', N1='v0.3.2', HR_EMAIL_REPLY_TO=REPLY_FIXTURE)
-        r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-check', env=email)
-        self.assertEqual(r.stdout.strip(), 'begin')
-        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-begin', env=email)
-        m = self.manifest()
-        self.assertEqual((m['rc'], m['email_reply_to'], m['upgrade']['from']['rc']), ('v0.4.0', REPLY_FIXTURE, 'v0.3.2'))
-        # a resumed upgrade with another reply-to is another deployment
-        r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-check', success=False,
-                      env=dict(email, HR_EMAIL_REPLY_TO='other-fixture@hook-relay.dev'))
-        self.assertIn('different inputs', r.stderr)
-        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-complete', env=email)
-        self.assertEqual(self.manifest()['history'][0]['rc'], 'v0.3.2')
-
-    def test_givenV032Deployment_whenUpgradedToV040_thenTheEmailPrerequisitesAreConfirmedOnceBeforeAnyChange(self):
-        # Given
-        env = dict(self.v032_state(), RC='v0.4.0', N1='v0.3.2', HR_EMAIL_REPLY_TO=REPLY_FIXTURE)
-
-        # When: the upgrade stops in §11, then resumes
-        r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', success=False, env=dict(env, FAIL_ENV='1'))
-
-        # Then: the confirmation comes after the read-only checks and before the state changes
-        self.assertEqual(self.calls(r), self.upgrade_calls('begin') + ['confirm v0.4.0', 'download', 'assert_release_hashes',
-                                                                       'build-env', 'checkout', 'env from=v0.3.2'])
-        r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', env=env)
-        self.assertEqual(self.calls(r), self.upgrade_calls('resume') + ['assert_release_hashes', 'build-env',
-                                                                        'env from=v0.3.2', 'deploy'])
-        self.assertEqual(self.manifest()['rc'], 'v0.4.0')
-
-    def test_givenRefusedEmailConfirmation_whenUpgradeWouldBegin_thenTheStateIsByteIdentical(self):
-        env = dict(self.v032_state(), RC='v0.4.0', N1='v0.3.2', HR_EMAIL_REPLY_TO=REPLY_FIXTURE)
-        before, manifest = self.checkpoints(), (self.state / 'manifest.json').read_text()
-        r = self.bash(self.UPGRADE_MOCKS + 'confirm() { echo "CALL confirm ${1%% *}"; return 1; }\nupgrade_deployment',
-                      success=False, env=env)
-        self.assertEqual(self.calls(r), self.upgrade_calls('begin') + ['confirm v0.4.0'])
-        self.assertEqual(before, self.checkpoints())
-        self.assertEqual(manifest, (self.state / 'manifest.json').read_text())
-        self.assertFalse((self.state / 'superseded').exists())
-
-    def test_givenEmailCandidate_whenPreflightRuns_thenTheEmailPrerequisitesAreConfirmed(self):
-        (self.fakes / 'jq').write_text('#!/bin/sh\ncat >/dev/null\nexit 0\n')
-        (self.fakes / 'jq').chmod(0o755)
-        mocks = self.RELEASE_GATE_MOCKS + r"""
-az() {
-    case "$*" in
-        *"group show"*) echo Succeeded ;;
-        *"storage account show"*) echo hookrelay-staging ;;
-        *"account show"*) echo '{}' ;;
-        *"vm show"*) echo fixture-id ;;
-        *) echo "unexpected az: $*" >&2; return 1 ;;
-    esac
-}
-confirm() { echo "CALL confirm ${1%% *}"; }
-"""
-        r = self.bash(mocks + 'preflight', env=dict(RC='v0.4.0', N1='v0.3.2', FIX_RUNS=self.release_runs('v0.3.2', 'v0.4.0')))
-        self.assertEqual(self.calls(r), ['confirm Confirm', 'confirm v0.4.0'])
-        r = self.bash(mocks + 'preflight', env=dict(FIX_RUNS=self.release_runs('v0.3.1', 'v0.3.2')))
-        self.assertEqual(self.calls(r), ['confirm Confirm'])
-
-    def test_givenRecordedV032Environment_whenUpgradedToV040_thenTheImagesChangeAndTheEmailSettingsAreAppendedOnce(self):
-        import hashlib
-        # Given: the file the v0.3.2 deployment recorded, and v0.4.0's verified digests
-        self.release_digests('v0.3.2', 'a')
-        self.release_digests('v0.4.0', 'b')
-        self.bash('make_env_file', env=self.manifest_env())
-        recorded = (self.state / 'staging.env').read_text()
-        env = self.email_env()
-        mocks = self.ENV_MOCKS.replace('UPGRADE_FROM=v0.3.0', 'UPGRADE_FROM=v0.3.2')
-
-        # When
-        r = self.bash(mocks + 'upgrade_env_file', env=env)
-
-        # Then: the 38 lines with RC's images, then the seven settings; 45 keys reach the host
-        upgraded = (self.state / 'staging.env').read_text()
-        old_lines, new_lines = recorded.splitlines(), upgraded.splitlines()
-        self.assertEqual(len(new_lines), 45)
-        changed = {a.split('=')[0] for a, b in zip(old_lines, new_lines) if a != b}
-        self.assertEqual(changed, {'HOOKRELAY_IMAGE', 'HOOKRELAY_POSTGRES_IMAGE', 'HOOKRELAY_FRONTEND_IMAGE', 'KEYCLOAK_IMAGE'})
-        self.assertEqual([line.split('=')[0] for line in new_lines[38:]], ['KEYCLOAK_SMTP_REPLY_TO'] + list(EMAIL_CANDIDATE_EXAMPLE_KEYS[-6:]))
-        self.assertEqual(self.settings()['HOOKRELAY_EMAIL_REPLY_TO'], REPLY_FIXTURE)
-        sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
-        self.assertEqual((self.root / 'remote.args').read_text().split(), ['hr-staging', sha(recorded), sha(upgraded), '45'])
-        self.assertNotIn(REPLY_FIXTURE, r.stdout + r.stderr)
-        # A later email candidate keeps the recorded settings: nothing is appended twice
-        self.bash(mocks.replace('UPGRADE_FROM=v0.3.2', 'UPGRADE_FROM=v0.4.0') + 'upgrade_env_file', env=env)
-        self.assertEqual((self.state / 'staging.env').read_text(), upgraded)
-
-    def test_givenRecordedEnvironment_whenTheUpgradeIsRefused_thenItIsRefusedBeforeTheCheckout(self):
-        # The environment file is built and checked before §7, so a refusal leaves the host's checkout alone.
-        env = dict(self.v032_state(), RC='v0.4.0', N1='v0.3.2', HR_EMAIL_REPLY_TO=REPLY_FIXTURE)
-        mocks = self.UPGRADE_MOCKS + 'build_upgrade_env_file() { echo CALL build-env; return 1; }\n'
-        r = self.bash(mocks + 'upgrade_deployment', success=False, env=env)
-        self.assertEqual(self.calls(r)[-2:], ['assert_release_hashes', 'build-env'])
-        self.assertFalse(self.checkpoint('07').exists())
-
-    def test_givenEmailCandidate_whenUpgradeDeploys_thenTheStoreGoesBeforeTheUnlockAndEgressIsVerifiedAfter(self):
-        (self.fakes / 'age-keygen').write_text('#!/usr/bin/env bash\n[ "$1" = -y ] && exec cat "$2"\n')
-        (self.fakes / 'age-keygen').chmod(0o755)
-        env = self.valid_inputs(RC='v0.4.0', N1='v0.3.2', HR_EMAIL_REPLY_TO=REPLY_FIXTURE)
-        (self.root / 'host.agekey').write_text(env['HR_STAGING_HOST_RECIPIENT'] + '\n')
-        mocks = r"""
-UPGRADE_FROM=v0.3.2
-confirm() { echo "CALL confirm"; }
-remote_script() { cat >/dev/null; echo CALL reload; }
-ssh() { echo "CALL ssh $*"; cat >/dev/null; }
-install_upgrade_store() { echo CALL store; }
-apply_caddy_configuration_on_host() { echo CALL caddy; }
-verify_egress() { echo "CALL egress $*"; }
-verify_section13() { echo CALL section13; }
-"""
-        r = self.bash(mocks + 'upgrade_unlock_and_deploy', env=env)
-        self.assertEqual(self.calls(r), ['confirm', 'reload', 'ssh -n hr-staging true', 'store',
-                                         'ssh hr-staging sudo -n /opt/hookrelay/deploy/bin/unlock.sh', 'caddy',
-                                         'egress upgrade-v0.4.0', 'section13'])
-
-    HOST_STORE_MOCKS = HOST_STATE_MOCKS + 'assert_host_store_without_email_key() { echo "CALL store-shape"; }\n'
-
-    def test_givenOtherStoreOnTheHost_whenUpgradePreconditionsChecked_thenOnlyAnUpgradeThatAddsTheKeyChecksItsShape(self):
-        import hashlib
-        env = self.v032_state()
-        self.checkpoint('07').unlink()
-        (self.state / 'staging.env').write_text('RECORDED=1\n')
-        sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
-        base = dict(env, FIX_HEAD=V032, FIX_STORE_SHA='0' * 64, FIX_ENV_SHA=sha(self.state / 'staging.env'))
-        check = self.HOST_STORE_MOCKS + f'UPGRADE_FROM_COMMIT={V032}; UPGRADE_FROM=v0.3.2; assert_upgrade_hosts begin'
-        # v0.3.2 to v0.4.0 adds resend-api-key: the host's older store is checked by its shape
-        r = self.bash(check, env=dict(base, RC='v0.4.0', N1='v0.3.2', HR_EMAIL_REPLY_TO=REPLY_FIXTURE))
-        self.assertEqual(self.calls(r), ['store-shape'])
-        # an upgrade without email requires the very store
-        r = self.bash(check.replace('UPGRADE_FROM=v0.3.2', 'UPGRADE_FROM=v0.3.1'), success=False, env=base)
-        self.assertIn("the host's encrypted store is not HR_STAGING_STORE_FILE", r.stderr)
-        self.assertEqual(self.calls(r), [])
-
-    def store_shape_script(self, function):
-        """The real remote script of a store function, with the host's store path replaced."""
-        self.bash('remote_script() { printf "%s\\n" "$@" > "$FAKE_LOG/store.args"; cat > "$FAKE_LOG/store.sh"; }\n'
-                  'ssh() { echo 0000000000000000000000000000000000000000000000000000000000000000; }\nscp() { :; }\n'
-                  f'{function}', env=dict(self.store(extra_entries=('resend-api-key',)), RC='v0.4.0', N1='v0.3.2'))
-        return (self.root / 'store.args').read_text().split(), (self.root / 'store.sh').read_text()
-
-    def host_store(self, text):
-        host = Path(tempfile.mkdtemp(dir=self.root))
-        (host / 'store.yaml').write_text(text)
-        return host / 'store.yaml'
-
-    def test_givenHostStore_whenItsShapeIsChecked_thenOnlyTheLocalStoreWithoutResendApiKeyPasses(self):
-        # Given: the local store with the key, and the host's candidates
-        local = self.store(extra_entries=('resend-api-key',))
-        new = Path(local['HR_STAGING_STORE_FILE']).read_text()
-        old = new.replace('resend-api-key: ENC[AES256_GCM,data:YWJj,iv:YWJj,tag:YWJj,type:str]\n', '').replace(
-            '2026-12-16T08:00:00Z', '2026-12-14T08:00:00Z')
-        self.assertNotEqual(old, new)
-
-        # When: the read-only remote check is built
-        args, script = self.store_shape_script('UPGRADE_FROM=v0.3.2; assert_host_store_without_email_key')
-
-        # Then: only a digest and the local store's time go to the host
-        self.assertEqual(len(args), 3)
-        self.assertRegex(args[1], r'^[0-9a-f]{64}$')
-        self.assertEqual(args[2], '2026-12-16T08:00:00Z')
-        cases = {'the older store without the key': (old, True),
-                 'another entry set': (old.replace('grafana-admin-password:', 'grafana-admin-passwd:'), False),
-                 'another recipient': (old.replace('age1' + 'b' * 58, 'age1' + 'c' * 58), False),
-                 'already with the key': (new, False),
-                 'as new as the local store (not edited after the host)': (old.replace('2026-12-14T08:00:00Z', '2026-12-16T08:00:00Z'), False),
-                 'newer than the local store (rotated on the host)': (old.replace('2026-12-14T08:00:00Z', '2026-12-17T08:00:00Z'), False),
-                 'without lastmodified': (old.replace('    lastmodified: "2026-12-14T08:00:00Z"\n', ''), False)}
-        for name, (text, ok) in cases.items():
-            with self.subTest(case=name):
-                path = self.host_store(text)
-                r = subprocess.run(['bash', '-c', script.replace('/etc/hookrelay/hookrelay.prod.enc.yaml', str(path)),
-                                    'remote-script', *args[1:]], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
-                self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
-                self.assertNotIn('ENC[', r.stdout + r.stderr)
-
-    def test_givenHostStore_whenTheUpgradeInstallsTheEmailStore_thenOnlyTheOlderShapeIsReplaced(self):
-        if os.geteuid() != 0:
-            self.skipTest('the host script installs the store owned by root; run the suite as root in the test container')
-        import hashlib
-        local = self.store(extra_entries=('resend-api-key',))
-        new = Path(local['HR_STAGING_STORE_FILE']).read_text()
-        old = new.replace('resend-api-key: ENC[AES256_GCM,data:YWJj,iv:YWJj,tag:YWJj,type:str]\n', '').replace(
-            '2026-12-16T08:00:00Z', '2026-12-14T08:00:00Z')
-        (self.state / 'manifest.json').write_text(json.dumps({'store_sha256': hashlib.sha256(new.encode()).hexdigest()}))
-        args, script = self.store_shape_script('UPGRADE_FROM=v0.3.2; install_upgrade_store')
-        self.assertEqual(args[1], hashlib.sha256(new.encode()).hexdigest())
-        self.assertEqual(args[3], '2026-12-16T08:00:00Z')
-        cases = {'the older store': (old, new, True, new), 'already installed': (new, new, True, new),
-                 'another store': (old.replace('age1' + 'b' * 58, 'age1' + 'c' * 58), new, False, None),
-                 'a store rotated on the host since': (old.replace('2026-12-14T08:00:00Z', '2026-12-17T08:00:00Z'), new, False, None),
-                 'another file copied': (old, old, False, old)}
-        for name, (current, staged, ok, final) in cases.items():
-            with self.subTest(case=name):
-                target = self.host_store(current)
-                target.chmod(0o600)
-                copied = target.parent / 'staged.yaml'
-                copied.write_text(staged)
-                body = script.replace('/etc/hookrelay/hookrelay.prod.enc.yaml', str(target)).replace(
-                    '/home/deploy/hookrelay.staging.enc.yaml', str(copied))
-                r = subprocess.run(['bash', '-c', body, 'remote-script', *args[1:]], capture_output=True, text=True,
-                                   timeout=30, stdin=subprocess.DEVNULL)
-                self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
-                self.assertEqual(target.read_text(), final if final is not None else current)
-                self.assertFalse(copied.exists())
-                self.assertFalse(list(target.parent.glob('*.upgrade')))
-
-    def test_givenHostStore_whenTheUpgradeInstallsIt_thenOnlyAnUpgradeThatAddsTheKeyCopiesAStore(self):
-        import hashlib
-        local = self.store(extra_entries=('resend-api-key',))
-        digest = hashlib.sha256(Path(local['HR_STAGING_STORE_FILE']).read_bytes()).hexdigest()
-        (self.state / 'manifest.json').write_text(json.dumps({'store_sha256': digest}))
-        mocks = ('ssh() { echo "$FIX_HOST_STORE"; }\nscp() { echo "CALL scp $*"; }\n'
-                 'remote_script() { cat >/dev/null; echo "CALL remote $1"; }\n')
-        env = dict(local, RC='v0.4.0', N1='v0.3.2')
-        r = self.bash(mocks + 'UPGRADE_FROM=v0.3.2; install_upgrade_store', env=dict(env, FIX_HOST_STORE=digest))
-        self.assertEqual(self.calls(r), [])
-        self.assertIn('already holds HR_STAGING_STORE_FILE', r.stdout)
-        r = self.bash(mocks + 'UPGRADE_FROM=v0.3.2; install_upgrade_store', env=dict(env, FIX_HOST_STORE='0' * 64))
-        self.assertEqual(self.calls(r), [f'scp {local["HR_STAGING_STORE_FILE"]} hr-staging:hookrelay.staging.enc.yaml', 'remote hr-staging'])
-        r = self.bash(mocks + 'UPGRADE_FROM=v0.4.0; install_upgrade_store', success=False, env=dict(env, FIX_HOST_STORE='0' * 64))
-        self.assertEqual(self.calls(r), [])
-        self.assertIn("the host's encrypted store is not HR_STAGING_STORE_FILE", r.stderr)
-        r = self.bash(mocks + 'UPGRADE_FROM=v0.3.2; install_upgrade_store', success=False,
-                      env=dict(env, FIX_HOST_STORE='0' * 64, HR_STAGING_STORE_FILE=self.store()['HR_STAGING_STORE_FILE']))
-        self.assertIn('store differs from manifest', r.stderr)
-
-    def test_givenBackendProbe_whenEmailEgressVerified_thenOnlyAConnectionPasses(self):
-        self.bash('remote_script() { cat > "$FAKE_LOG/probe.sh"; }; verify_email_egress', env=dict(RC='v0.4.0', N1='v0.3.2'))
-        script = (self.root / 'probe.sh').read_text()
-        self.assertIn('/dev/tcp/api.resend.com/443', script)
-        fake = 'cd() { :; }\ndocker() { [ "$1" = compose ] || return 90; [ -z "$FIX_PROBE_FAILS" ] || return 1; printf "%s\\n" "$FIX_PROBE"; }\n'
-        for probe, fails, ok in (('connected', '', True), ('', '', False), ('connected', '1', False)):
-            with self.subTest(probe=probe, fails=fails):
-                r = subprocess.run(['bash', '-c', fake + script, 'remote-script'], capture_output=True, text=True, timeout=30,
-                                   stdin=subprocess.DEVNULL, env=dict(self.env, FIX_PROBE=probe, FIX_PROBE_FAILS=fails))
-                self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
-
-    def test_givenEmailCandidate_whenEgressVerified_thenTheBackendProbeFollowsTheVerifier(self):
-        mocks = 'remote_script() { cat >/dev/null; echo "CALL remote $*"; }\nverify_email_egress() { echo CALL probe; }\n'
-        r = self.bash(mocks + 'verify_egress', env=dict(RC='v0.4.0', N1='v0.3.2'))
-        self.assertEqual(self.calls(r), ['remote hr-staging provisioning', 'probe'])
-        r = self.bash(mocks + 'verify_egress upgrade-v0.4.0', env=dict(RC='v0.4.0', N1='v0.3.2'))
-        self.assertEqual(self.calls(r), ['remote hr-staging upgrade-v0.4.0', 'probe'])
-        r = self.bash(mocks + 'verify_egress')
-        self.assertEqual(self.calls(r), ['remote hr-staging provisioning'])
-
-
-    def test_givenEveryAdjacentPairOfTheTable_whenUsedAsCandidateAndRollback_thenInputsStateAndEnvironmentFollowIt(self):
-        # Given: every entry with the one right before it, as RC and N1 (a later entry, such as v0.4.1
-        # with N-1 v0.4.0, is covered as soon as it is in the table and EXAMPLE_KEYS_AT)
-        table = list(self.pinned_table().items())
-        for (n1, n1_commit), (rc, rc_commit) in zip(table, table[1:]):
-            with self.subTest(rc=rc, n1=n1):
-                shutil.rmtree(self.state, ignore_errors=True)
-                (self.state / 'checkpoints').mkdir(parents=True)
-                self.release_digests(rc, 'b')
-                keys = EXAMPLE_KEYS_AT[rc_commit]
-                email = 'HOOKRELAY_EMAIL_ENABLED' in keys
-                env = self.manifest_env(RC=rc, N1=n1, HR_EMAIL_REPLY_TO=REPLY_FIXTURE if email else '')
-
-                # When
-                self.bash('release_index "$RC" >/dev/null; release_index "$N1" >/dev/null', env=env)
-                self.bash(self.MANIFEST_MOCKS + 'initialise_manifest', env=env)
-                r = self.bash('make_env_file', env=env)
-
-                # Then
-                m = self.manifest()
-                self.assertEqual((m['rc'], m['rc_commit'], m['n1'], m['n1_commit']), (rc, rc_commit, n1, n1_commit))
-                self.assertEqual(m['email_reply_to'], REPLY_FIXTURE if email else '')
-                self.assertIn(f'{len(keys)} keys match release example', r.stdout)
-                self.assertEqual(sorted(self.settings()), sorted(keys))
-                self.assertEqual(self.settings().get('HOOKRELAY_EMAIL_ENABLED'), 'true' if email else None)
-
-    # ==================== REVIEW FOLLOW-UP TESTS (v0.4.x) ====================
-
-    def test_givenUnknownTag_whenEmailReleaseOrReplyToAsked_thenItFailsClosedInsteadOfAnsweringNo(self):
-        # Given / When: a tag outside the table, also inside an `if` (errexit off)
-        r = self.bash('if email_release v9.9.9; then echo SENDS; else echo SILENT; fi', success=False)
-
-        # Then
-        self.assertNotIn('SENDS', r.stdout)
-        self.assertNotIn('SILENT', r.stdout)
-        self.assertIn('v9.9.9 is not in the runner', r.stderr)
-        r = self.bash('reply=$(email_reply_to) && echo "GOT reply"', success=False, env=dict(RC='v9.9.9'))
-        self.assertNotIn('GOT', r.stdout)
-
-    def test_givenOriginAndCandidate_whenStoreGainsEmailKeyAsked_thenOnlyAnUpgradeIntoEmailGainsIt(self):
-        cases = {('v0.3.2', 'v0.4.0'): 'gains', ('v0.3.0', 'v0.4.0'): 'gains', ('v0.3.1', 'v0.3.2'): 'keeps',
-                 ('v0.4.0', 'v0.4.0'): 'keeps'}
-        for (origin, rc), expected in cases.items():
-            with self.subTest(origin=origin, rc=rc):
-                # When
-                r = self.bash(f'UPGRADE_FROM={origin}; if store_gains_email_key; then echo gains; else echo keeps; fi',
-                              env=dict(RC=rc))
-
-                # Then
-                self.assertEqual(r.stdout.strip(), expected)
-        r = self.bash('UPGRADE_FROM=; store_gains_email_key', success=False, env=dict(RC='v0.4.0'))
-        self.assertIn("the upgrade's origin is unknown", r.stderr)
-
-    def test_givenRecordedReplyTo_whenAnUpgradeWouldUseAnother_thenRefusedBeforeItBegins(self):
-        # Given: a state that recorded a (synthetic) reply-to mailbox
-        env = dict(self.legacy_state(rc='v0.3.2', rc_commit=V032, n1='v0.3.1', n1_commit=V031, schema='3',
-                                     email_reply_to=REPLY_FIXTURE), RC='v0.4.0', N1='v0.3.2')
-        before = (self.state / 'manifest.json').read_text()
-        for mode in ('upgrade-check', 'upgrade-begin'):
-            with self.subTest(mode=mode):
-                # When
-                r = self.bash(self.MANIFEST_MOCKS + f'initialise_manifest {mode}', success=False,
-                              env=dict(env, HR_EMAIL_REPLY_TO='other-fixture@hook-relay.dev'))
-
-                # Then: refused, nothing written, no value printed
-                self.assertIn('not the reply-to mailbox the deployment recorded', r.stderr)
-                self.assertEqual(before, (self.state / 'manifest.json').read_text())
-                self.assertNotIn('fixture@', r.stdout + r.stderr)
-        # The recorded mailbox passes
-        r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-check', env=dict(env, HR_EMAIL_REPLY_TO=REPLY_FIXTURE))
-        self.assertEqual(r.stdout.strip(), 'begin')
-
-    def test_givenEmailCandidateWithAnN1WithoutEmail_whenRequireEnv_thenTheRollbackIsFlagged(self):
-        later = dict(HR_OPERATOR_IP='192.0.2.10')
-        # When / Then: v0.4.0 with N-1 v0.3.2 is warned about (GD-6 would cross the email boundary)
-        r = self.bash('require_env', success=False,
-                      env=self.valid_inputs(RC='v0.4.0', N1='v0.3.2', HR_EMAIL_REPLY_TO=REPLY_FIXTURE, **later))
-        self.assertIn("GD-6's image rollback to v0.3.2 is not supported", r.stderr)
-        r = self.bash('require_env', success=False, env=self.valid_inputs(**later))
-        self.assertNotIn('GD-6', r.stderr)
-
-    def test_givenFailingEmailSettings_whenEnvironmentFileBuilt_thenNoPartialRecordIsLeft(self):
-        # Given
-        self.release_digests('v0.4.0', 'b')
-
-        # When
-        self.bash('email_settings_block() { return 1; }; make_env_file', success=False, env=self.email_env())
-
-        # Then: no 38-line record that a rerun would keep
-        self.assertFalse((self.state / 'staging.env').exists())
-        self.bash('make_env_file', env=self.email_env())
-        self.assertEqual(len(self.settings()), 45)
-
-    def test_givenRunnerSource_whenRollbackImageInstalled_thenItIsN1s(self):
-        self.assertIn('scp "$GD_LOCAL/release-$N1/image-digest.txt" "$APP_VM:n1-image-digest.txt"', SOURCE)
 
 if __name__ == '__main__': unittest.main(verbosity=2)

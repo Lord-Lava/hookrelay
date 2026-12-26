@@ -803,7 +803,7 @@ class VerifyDashboardE2eTest(unittest.TestCase):
 
         # Then: every *.spec.ts under frontend/e2e/ belongs to exactly one shard and totals equal the full suite
         self.assertEqual([], problems)
-        self.assertEqual(3, count)
+        self.assertEqual(2, count)
         e2e_dir = REPOSITORY / 'frontend' / 'e2e'
         expected_files = sorted(path.name for path in e2e_dir.glob('*.spec.ts'))
         assigned = [name for shard in range(1, count + 1) for name in planned[shard]]
@@ -884,7 +884,7 @@ class VerifyDashboardE2eTest(unittest.TestCase):
 
         # Then: the counts the harness demands per browser, and the total the documentation states
         total = counts['main'] + counts['backend-401']
-        self.assertEqual({'main': 110, 'backend-401': 1}, counts)
+        self.assertEqual({'main': 109, 'backend-401': 1}, counts)
         readme = (REPOSITORY / 'frontend' / 'README.md').read_text(encoding='utf-8')
         self.assertIn(f'({total} tests, each in Chromium and Firefox)', readme)
         self.assertIn(f"`e2e/*.spec.ts`: {counts['main']} and {counts['backend-401']} per browser)", readme)

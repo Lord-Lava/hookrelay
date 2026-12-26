@@ -11,9 +11,8 @@
 //      with the words joined directly or by a hyphen, underscore, dot, asterisk, space,
 //      non-breaking space, soft hyphen, zero-width character, line break, <wbr>, an empty inline
 //      element (<span></span>) or any named HTML entity (&ZeroWidthSpace;, &NoBreak;); the text
-//      is normalised first, so numeric entities (&#x52;), source escapes (\u0052, \u{52}), JSX
-//      spacers ({' '}) and names split across lines are caught too. Here a name is not matched
-//      inside a longer word.
+//      is normalised first, so numeric entities (&#x52;), JSX spacers ({' '}) and names split
+//      across lines are caught too. Here a name is not matched inside a longer word.
 //   2. The canonical joined forms (PascalCase, camelCase, all lower case, all upper case) match
 //      case-sensitively inside identifiers, at a camelCase boundary: for a product AcmeWidget,
 //      useAcmeWidget, AcmeWidgetClient and acmewidgetSdk are caught; a form followed by a
@@ -56,10 +55,8 @@ export const ALLOWLIST: Readonly<Record<string, string>> = {
 };
 
 const SKIPPED_DIRECTORIES = new Set(['node_modules', 'dist', 'build', '.astro', 'test-results', 'playwright-report']);
-// Between two words of a name: separators (with the Unicode hyphens and dashes U+2010 to U+2015),
-// opening and closing tags, HTML and JSX comments, and named entities. A comment ends at its first
-// terminator, so text between two comments never joins.
-const JOINER = String.raw`(?:[-_.*\s\u00a0\u00ad\u200b-\u200d\u2010-\u2015\u2060]|</?[a-z][a-z0-9.]*\b[^<>]*>|<!--(?:(?!-->)[\s\S])*-->|\{\s*/\*(?:(?!\*/)[\s\S])*\*/\s*\}|&[A-Za-z][A-Za-z0-9]*;)*`;
+// Between two words of a name: separators, <wbr>, empty inline elements and named entities.
+const JOINER = String.raw`(?:[-_.*\s\u00a0\u00ad\u200b-\u200d\u2060]|<wbr\s*/?>|<[a-z][a-z0-9]*\b[^<>]*>\s*</[a-z][a-z0-9]*\s*>|&[A-Za-z][A-Za-z0-9]*;)*`;
 
 function escape(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -106,19 +103,14 @@ function character(codePoint: number, reference: string): string {
 }
 
 /**
- * The text with Java and JavaScript source escapes and HTML entities decoded, JSX string spacers
- * ({' '}, {" "}, {`-`}) replaced by their content and invisible characters removed. Newlines are
- * kept, so line numbers stay right. The decoding is deliberately generous (several passes, a missing
- * `;` accepted): the check may see a spelling the browser would not, never miss one it would show; a
- * reference beyond U+10FFFF stays as written.
+ * The text with HTML entities decoded, JSX string spacers ({' '}, {" "}, {`-`}) replaced by their
+ * content and invisible characters removed. Newlines are kept, so line numbers stay right. The
+ * decoding is deliberately generous (several passes, a missing `;` accepted): the check may see a
+ * spelling the browser would not, never miss one it would show; a reference beyond U+10FFFF stays
+ * as written.
  */
 export function normalise(text: string): string {
   return text
-    // Java and JavaScript source escapes (\u200b, \u{57}); a control character stays as written.
-    .replace(/\\u\{([0-9a-f]{1,6})\}|\\u([0-9a-f]{4})/gi, (match, braced: string | undefined, plain: string | undefined) => {
-      const codePoint = Number.parseInt(braced ?? plain ?? '', 16);
-      return codePoint >= 0x20 ? character(codePoint, match) : match;
-    })
     .replace(/&#x([0-9a-f]+);?/gi, (match, hex: string) => character(Number.parseInt(hex, 16), match))
     .replace(/&#(\d+);?/g, (match, decimal: string) => character(Number(decimal), match))
     .replace(/&([a-z]+);/gi, (match, name: string) => {

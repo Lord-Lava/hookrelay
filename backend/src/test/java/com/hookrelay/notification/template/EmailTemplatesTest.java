@@ -3,17 +3,12 @@ package com.hookrelay.notification.template;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.hookrelay.common.Brand;
 import com.hookrelay.notification.template.EmailTemplates.Footer;
 import com.hookrelay.notification.template.EmailTemplates.Rendered;
 import java.time.Instant;
-import java.util.Arrays;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -253,39 +248,6 @@ class EmailTemplatesTest {
         .contains("Sent by the staging environment.")
         .doesNotContain(EmailTemplates.REPLIES_NOT_READ);
     assertThat(rendered.html()).contains("Sent by the staging environment.");
-  }
-
-  // ==================== REBRAND TESTS ====================
-
-  /** The rebrand rehearsal's sentinel name ({@code scripts/build-brand.py}). */
-  private static final String SENTINEL = "Sentinelbrand";
-
-  /**
-   * The current product name in any letter case, its words joined by nothing or by separators, as
-   * the brand check spells it ({@code scripts/brand_registry.py}).
-   */
-  private static final Pattern CURRENT_BRAND =
-      Pattern.compile(
-          Arrays.stream(Brand.PRODUCT_NAME.split("[\\s-]+|(?<=[a-z0-9])(?=[A-Z])"))
-              .map(Pattern::quote)
-              .collect(Collectors.joining("[\\W_]*")),
-          Pattern.CASE_INSENSITIVE);
-
-  @ParameterizedTest
-  @EnumSource(TemplateId.class)
-  void givenSentinelProductName_whenRendered_thenNoCurrentBrandInAnyPart(TemplateId id) {
-    // Given: the email product-name of a rebranded deployment
-    Footer sentinel = new Footer(SENTINEL, false, null);
-
-    // When
-    Rendered rendered = EmailTemplates.render(id, sample(id), sentinel);
-
-    // Then
-    assertThat(rendered.subject()).startsWith(SENTINEL + ": ");
-    assertThat(rendered.text()).contains(SENTINEL);
-    for (String part : List.of(rendered.subject(), rendered.text(), rendered.html())) {
-      assertThat(part).doesNotContainPattern(CURRENT_BRAND);
-    }
   }
 
   // ==================== PARAMETER TESTS ====================

@@ -1,8 +1,0 @@
-{
-  "--hr-duration-base": ".2s",
-  "--hr-duration-fast": ".12s",
-  "--hr-duration-figure-dwell": ".9s",
-  "--hr-duration-figure-step": ".6s",
-  "--hr-easing-exit": "cubic-bezier(.4, 0, 1, 1)",
-  "--hr-easing-standard": "cubic-bezier(.2, 0, 0, 1)"
-}

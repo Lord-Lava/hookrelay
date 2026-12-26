@@ -1,9 +1,0 @@
-# SHA-256 of the shared typefaces and their licences (brand/tools/fonts/build-fonts.sh writes this
-# file; sources and pins in brand/tools/fonts/SOURCES). Atkinson Hyperlegible Next 2.001 (commit
-# 7925f50f649b3813257faf2f4c0b381011f434f1 of googlefonts/atkinson-hyperlegible-next) and JetBrains
-# Mono 2.304 (release v2.304 of JetBrains/JetBrainsMono), SIL OFL 1.1, subset to Latin and Latin
-# Extended (brand/tools/fonts/unicode-ranges.txt).
-8d1e5522cbbf7b0ceff0b913166dc55d2e59556bdc2ff0156e684555b244d0ca  atkinson-hyperlegible-next-latin-wght.woff2
-fb67b9f43111a9729c6fa068cc6e02a1ef075576ca6b90ada4c37197020bf52f  jetbrains-mono-latin-wght.woff2
-aca6a428580965d2297d1b718042dd427c2a9443ece3b0d02d758e161e0c4030  AtkinsonHyperlegibleNext-OFL.txt
-30f0c136e3c88e422d0791acd97238870f9054a9729bc34cf2ff0d4ed8cac4ad  JetBrainsMono-OFL.txt

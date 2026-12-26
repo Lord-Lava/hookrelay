@@ -16,7 +16,6 @@ import { useAnnounce, useClearPageStatus } from '#components/PageStatus/PageStat
 import { IDLE_FORM } from '#lib/form-state.ts';
 import type { FormState } from '#lib/form-state.ts';
 import type { CreateEndpointFormState } from '#lib/operations-form-state.ts';
-import { brand } from '#lib/brand.ts';
 
 import styles from './CreateEndpointForm.module.css';
 
@@ -181,7 +180,7 @@ export function CreateEndpointForm({ title, crumbs, projectId, action, empty, ch
         <EmptyState
           icon={Webhook}
           title="No endpoints yet"
-          text={`An endpoint is the HTTPS URL ${brand.productName} delivers your events to.`}
+          text="An endpoint is the HTTPS URL HookRelay delivers your events to."
           action={
             <button type="button" className={button.primary} onClick={openForm}>
               <Plus className={button.icon} />

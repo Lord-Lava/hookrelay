@@ -1,8 +1,6 @@
 'use client';
 
-import '../styles/tokens.generated.css';
 import '../styles/tokens.css';
-import '../styles/fonts.css';
 import '../styles/globals.css';
 
 /**

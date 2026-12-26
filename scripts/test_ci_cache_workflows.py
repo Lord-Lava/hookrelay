@@ -752,15 +752,6 @@ class GradleSeedWorkflowTest(unittest.TestCase):
         warm_up = load('verify.yml').jobs['gradle-dependencies'].steps
         saves = [step for step in warm_up if step.uses.startswith('actions/cache/save@')]
         self.assertEqual(["steps.gradle-cache.outputs.cache-hit != 'true'"], [step.condition for step in saves])
-        # An exact hit skips the resolve only because the save follows a successful resolve under the
-        # same condition: neither may run regardless of the outcome before it.
-        resolves = [index for index, step in enumerate(warm_up) if 'gradle-resolve resolveDependencies' in step.run]
-        self.assertEqual(1, len(resolves))
-        self.assertEqual("steps.gradle-cache.outputs.cache-hit != 'true'", warm_up[resolves[0]].condition)
-        self.assertLess(resolves[0], warm_up.index(saves[0]))
-        for step in (warm_up[resolves[0]], saves[0]):
-            self.assertNotIn('continue-on-error', step.fields)
-            self.assertNotIn('always()', step.condition)
 
     def test_givenBackendImageBuilds_whenRead_thenEachIsSeededWithACopyOfTheRestoredCacheOnly(self):
         for file_name, job in SEEDED_BUILDS:
@@ -779,32 +770,6 @@ class GradleSeedWorkflowTest(unittest.TestCase):
         # Then
         self.assertEqual(['verify.yml/images'], [where for where, command in builds if SEED_CONTEXT in command])
         self.assertEqual(UNSEEDED_BUILDS, sorted(where for where, command in builds if '--build-context' not in command))
-
-    def test_givenImagesJob_whenRead_thenNoGradleRunsOnItsRunnerBesideTheImageBuilds(self):
-        # When: the application SBOM ran here beside the five builds and competed with the backend
-        # image build for the runner's CPUs; it is the sbom job's now
-        steps = load('verify.yml').jobs['images'].steps
-
-        # Then
-        self.assertEqual([], [step.fields.get('name') for step in steps if GRADLE_RUN.search(step.run)])
-        self.assertEqual([], [step.uses for step in steps if step.uses.startswith('actions/setup-java@')])
-
-    def test_givenSbomJob_whenRead_thenItWritesPackageReportsThatImageScansRestores(self):
-        # Given
-        verify = load('verify.yml')
-        sbom, scans = verify.jobs['sbom'], verify.jobs['image-scans']
-
-        # When
-        uploads = [step.maps['with'] for step in sbom.steps if step.uses.startswith('actions/upload-artifact@')]
-        restores = [step for step in scans.steps if step.maps['with'].get('name') == 'package-reports']
-
-        # Then: the SBOM of a restored module cache, uploaded also after a failure, restored when it exists
-        self.assertIn('scripts/gradle-ci.sh gradle-sbom clean cyclonedxBom', '\n'.join(step.run for step in sbom.steps))
-        self.assertEqual([{'name': 'package-reports', 'path': 'backend/build/reports/', 'retention-days': '14'}], uploads)
-        self.assertEqual(['always()'], [step.condition for step in sbom.steps if step.uses.startswith('actions/upload-artifact@')])
-        self.assertEqual(['changes', 'images', 'sbom'], scans.needs)
-        self.assertEqual(["needs.sbom.result == 'success'"], [step.condition for step in restores])
-        self.assertIn('sbom', verify.jobs['build'].needs)
 
     def test_givenRelease_whenRead_thenTheShippedImageIsBuiltFromAnEmptyGradleHome(self):
         # When

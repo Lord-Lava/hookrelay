@@ -24,7 +24,7 @@ const IDLE: InvitationFormState = { status: 'idle' };
 
 /**
  * "Invite someone" (docs/design/dashboard.md E.7): address and role, validated on the server.
- * The backend emails the accept link to the invited address (docs/EMAIL_PLAN.md E3); the page never
+ * HookRelay emails the accept link to the invited address (docs/EMAIL_PLAN.md E3); the page never
  * sees it and confirms the invitation with a banner.
  */
 export function InvitationForm({ action, roles }: InvitationFormProps) {

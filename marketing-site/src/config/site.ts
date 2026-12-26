@@ -1,17 +1,21 @@
-// The site's configuration: routes, navigation, links and metadata. The brand-bearing values (the
-// product name, the wordmark text, the product's domain, the site's origin and the indexing flag) come
-// from ./brand.ts, which scripts/build-brand.py generates from the shared brand registry
-// (brand/brand.json), and are re-exported here. A rebrand changes the registry (and, for the mark, the
-// one SVG asset src/assets/brand/mark.svg) and nothing in this file.
-import { brand, indexing, siteOrigin } from './brand.ts';
+// The only module of marketing-site/ that holds brand-bearing values: the product name, the
+// wordmark text, domains and external links. A rebrand changes this file (and, for the mark, the
+// one SVG asset src/assets/brand/mark.svg) and nothing else. MW.1 replaces these values with the
+// shared brand registry (brand/brand.json); the shape stays.
+//
+// PROVISIONAL: the product name, the wordmark and the "Cadence" mark are not final (maintainer
+// direction 2026-12-15, section 6). Nothing on the site may depend on the spelling.
 
-export { brand, indexing, siteOrigin };
-
-/**
- * Hosts under the brand domain that the built site may name (scripts/check-publication.ts fails on
- * any other). None yet: the documentation link stays null until DD.6 launches docs.<domain>.
- */
-export const publicHosts: readonly string[] = [];
+export const brand = {
+  /** The product name as it appears in prose. Provisional. */
+  productName: 'HookRelay',
+  /** The live-text wordmark next to the mark (never outlined into a drawing while provisional). */
+  wordmark: 'HookRelay',
+  /** True until the maintainer approves the final name (MW-Q03). */
+  provisional: true,
+  /** The registrable domain. Provisional, as the name is. */
+  domain: 'hook-relay.dev',
+} as const;
 
 /** Site routes. Every internal link on the site comes from here. */
 export const routes = {
@@ -20,14 +24,10 @@ export const routes = {
   playground: '/playground/',
   security: '/security/',
   faq: '/faq/',
-  earlyAccess: '/early-access/',
+  beta: '/beta/',
   designPartners: '/design-partners/',
   privacy: '/privacy/',
   terms: '/terms/',
-  // The waitlist's utility pages (MW.4): reached from the form and from links in its mail only.
-  checkEmail: '/waitlist/check-email/',
-  confirm: '/confirm/',
-  manage: '/manage/',
 } as const;
 
 /** The primary navigation, in order. */
@@ -38,10 +38,10 @@ export const navigation = [
   { label: 'FAQ', href: routes.faq },
 ] as const;
 
-/** Where the calls to action lead (their labels are copy: src/content/chrome.ts). */
+/** Calls to action (maintainer direction 2026-12-15, section 2: wording verbatim). */
 export const calls = {
-  primary: `${routes.earlyAccess}#waitlist`,
-  secondary: routes.playground,
+  primary: { label: 'Join the private beta', href: routes.beta },
+  secondary: { label: 'Explore the playground', href: routes.playground },
 } as const;
 
 /**
@@ -51,30 +51,6 @@ export const calls = {
 export const external = {
   docs: null,
   securityReport: null,
-} as const;
-
-/**
- * /.well-known/security.txt (RFC 9116). The contact is a placeholder route (the security page's
- * reporting section) until the maintainer decides the reporting route (MW-Q29). The build fails
- * once `expires` has passed or when it lies more than a year after `reviewed`, and warns within 30
- * days of expiry (scripts/check-metadata.ts), so the file is reviewed at least once a year without a
- * required check starting to fail on a calendar date while the file is still valid.
- */
-export const securityTxt = {
-  contact: `${siteOrigin}${routes.security}#reporting`,
-  /** Set only once the maintainer has approved the reporting route (MW-Q29); deployments need it. */
-  contactApproved: false,
-  /** The date the file was last reviewed; Expires may lie at most a year after it. */
-  reviewed: '2026-12-15',
-  expires: '2027-06-15T00:00:00.000Z',
-  preferredLanguages: 'en',
-} as const;
-
-/** The shared Open Graph image (rendered by scripts/og.ts in the pinned Playwright image). */
-export const openGraph = {
-  image: '/og/default.png',
-  width: 1200,
-  height: 630,
 } as const;
 
 const TOKENS: Record<string, string> = {

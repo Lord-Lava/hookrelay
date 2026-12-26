@@ -17,8 +17,7 @@ scripts/check-frontend.py) applied to docs-site/ with this site's allowlists:
                        docs-site/scripts/csp.ts)
    7 node-pin          docs-site/.nvmrc equals the exact engines.node of package.json
    8 peer-workaround   docs-site/.npmrc sets legacy-peer-deps or force, or package.json has an
-                       overrides key other than exactly REVIEWED_OVERRIDES (admission record in
-                       docs/dependency-review.md)
+                       overrides key
    9 audit-exception   an entry of docs-site/audit-exceptions.json is malformed or expired
   10 licence           a package's licence fails the allowlist below
   11 deploy-only       docs-site/deploy/ (step DD.5, the deploy jobs' Wrangler) has a dependency other
@@ -48,10 +47,6 @@ DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 SITE = 'docs-site'
 OVERRIDES_REASON = 'forbidden without an admission record, Section 7.5'
 PEER_REASON = 'forbidden, Section 7.5'
-# The only override with an admission record (docs/dependency-review.md, "Image and npm advisories of
-# 2026-12-26"): svgo 4.1.0 asks for css-select ^6.0.0, whose domutils 3 has no fix for GHSA-42h4-gpjh-8xhf
-# and GHSA-67qx-9g9r-35qr. Delete it with the first svgo that depends on css-select 7.
-REVIEWED_OVERRIDES = {'svgo@4.1.0': {'css-select': '7.0.0'}}
 
 # Packages allowed to declare an install script. They never run; an entry documents that the
 # package was reviewed and works without its script. lock path -> reason.
@@ -135,7 +130,7 @@ def check(root, today=None):
     package = read_json(root, f'{SITE}/package.json', violations, 1)
     lock = read_json(root, f'{SITE}/package-lock.json', violations, 2)
     if isinstance(package, dict):
-        npm_lock_policy.check_manifest(SITE, package, violations, OVERRIDES_REASON, REVIEWED_OVERRIDES)
+        npm_lock_policy.check_manifest(SITE, package, violations, OVERRIDES_REASON)
         npm_lock_policy.check_settings(SITE, site, package, violations, PEER_REASON)
     if isinstance(lock, dict):
         npm_lock_policy.check_lock(SITE, lock, LICENCE_POLICY, INSTALL_SCRIPT_ALLOWLIST, violations)

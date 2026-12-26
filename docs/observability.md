@@ -328,19 +328,19 @@ D-11):
 | `logging.structured.format.console` (`LOGGING_STRUCTURED_FORMAT_CONSOLE`) | `ecs` | The console format. An empty value prints Spring Boot's human-readable pattern instead; the `local` profile (Compose, IDE runs) sets it empty. Never empty in production (R8.1 enforces it). |
 | `logging.structured.ecs.service.name` | `hookrelay-api` | `service.name` |
 | `logging.structured.ecs.service.environment` (`HOOKRELAY_ENVIRONMENT`) | `local` | `service.environment`: the deployment (`local`, `staging`, `production`) |
-| `logging.structured.ecs.service.node-name` | `${HOSTNAME}` | `service.node.name`: the container's hostname. Outside a container `HOSTNAME` is usually unset and Boot omits `node` (since 4.1.3; earlier versions wrote an empty `node` object) |
+| `logging.structured.ecs.service.node-name` | `${HOSTNAME}` | `service.node.name`: the container's hostname. Outside a container `HOSTNAME` is usually unset and Boot 4.1.2 still writes an empty `"service":{"node":{}}` object (it always writes `node` and omits only the empty `name`); this is harmless and expected |
 | `logging.structured.json.stacktrace.max-length`, `.root` | `8192`, `last` | `error.stack_trace` is cut after 8,192 characters and prints the root cause last |
 
 `service.version` is the jar manifest's `Implementation-Version` (Spring Boot's
 `spring.application.version`); it is absent when the application runs from classes, as in tests.
 
-A line looks like this (an accepted event, captured by `StructuredLoggingIntegrationTest`; wrapped here, without the empty `node` object that Boot wrote before 4.1.3):
+A line looks like this (an accepted event, captured by `StructuredLoggingIntegrationTest`; wrapped here):
 
 ```json
 {"@timestamp":"2026-12-02T17:30:26.034146Z","log":{"level":"INFO",
  "logger":"com.hookrelay.event.application.EventIngestionService"},
  "process":{"pid":79633,"thread":{"name":"http-nio-auto-5-exec-5"}},
- "service":{"name":"hookrelay-api","environment":"local"},"message":"Event accepted",
+ "service":{"name":"hookrelay-api","environment":"local","node":{}},"message":"Event accepted",
  "projectId":"489c39d4-ff28-47ca-adfb-14caae6e4d09","requestId":"test-req-001",
  "eventId":"fb920752-591d-4736-9092-7938c7152ab9","duplicate":false,"payloadBytes":14,
  "ecs":{"version":"8.11"}}
@@ -495,7 +495,7 @@ not HookRelay artefacts, but since ADR-040 they run on every deployment host wit
 |---|---|---|
 | `prom/prometheus:v3.16.0` | [v3.16.0](https://github.com/prometheus/prometheus/releases/tag/v3.16.0), 2026-11-05; v3.17.0 (2026-12-11, a minor release) is newer and not adopted yet | `sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06` |
 | `prom/alertmanager:v0.35.1` | [v0.35.1](https://github.com/prometheus/alertmanager/releases/tag/v0.35.1), 2026-11-24; latest stable | `sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36` |
-| `grafana/grafana:13.3.4` | [v13.3.4](https://github.com/grafana/grafana/releases/tag/v13.3.4), 2026-12-22; latest 13.3 patch, a security release (seven CVEs of 13.3.3) | `sha256:c6919b5b2ffb5faddc76c9080460a7048ae24b88978458248756841e510121b5` |
+| `grafana/grafana:13.3.3` | [v13.3.3](https://github.com/grafana/grafana/releases/tag/v13.3.3), 2026-12-08; latest 13.3 patch, fixes CVE-2026-111006 and CVE-2026-88965 of 13.3.2 | `sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64` |
 
 The same Prometheus and Alertmanager images supply `promtool` (3.16.0) and `amtool` (0.35.1) to CI;
 `python3 scripts/verify-observability.py --print-image prometheus` prints the pinned reference.

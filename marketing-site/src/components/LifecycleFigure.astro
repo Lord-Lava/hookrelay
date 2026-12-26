@@ -1,621 +1,283 @@
 ---
-// Figure 1, the delivery lifecycle (plan 8.1, 8.1a, 8.2; design feedback 2026-12-15, sections 3 and
-// 7). The markup is the static final frame: the no-JavaScript, reduced-motion and rest rendering,
-// complete on its own. With JavaScript, <hero-lifecycle> (src/scripts/hero-lifecycle.ts) plays the
-// same drawing from the choreography of the engine's run of S1, computed here at build time from
-// src/sim (the policy of the contract snapshot): every element a cue animates carries its key as
-// data-k (attempt marks also their cycle, data-cycle), and every particle route is an invisible
-// .track with data-path. scripts/check-figure.ts fails when the drawing and the run disagree.
-//
-// The overview tells one story (your app, durable acceptance, signed deliveries, success / retry /
-// dead letter, manual replay); HTTP statuses, waits and webhook-id details sit in a detail layer that
-// the "Show technical details" switch reveals (a native checkbox, so it works without JavaScript),
-// and the full text is in the transcript. Endpoint C's replay branch starts at its dead-letter
-// marker and its first mark is the replay marker (a human action), never a failed attempt. Two
-// compositions of one drawing language: wide, with endpoint lanes, and stacked for narrow screens.
+// Figure 1, the delivery lifecycle: the static final frame of the hero (plan 8.1, S1 "Mixed
+// outcomes"). It is also the no-JavaScript and reduced-motion rendering; MW.3 animates the same
+// drawing and fills the controls slot. Two compositions of one drawing language: a wide one with
+// endpoint lanes (Switchyard's routing grammar: lines at 0 and 45 degrees only) and a stacked one
+// designed for narrow screens. Endpoints are identified by position and letter, never by colour.
+// Every label maps to a claim in src/content/home.ts (lifecycle.description and steps).
 import Glyph from './figure/Glyph.astro';
-import HeroScript from './figure/HeroScript.astro';
 import Step from './figure/Step.astro';
 import StatusGlyph from './StatusGlyph.astro';
 import { lifecycle } from '../content/home.ts';
-import { chrome } from '../content/chrome.ts';
-import { figure1Choreography } from '../sim/choreography.ts';
-import { simulate } from '../sim/engine.ts';
-import { heroScenario, heroSeed } from '../sim/scenarios.ts';
+import { brand } from '../config/site.ts';
 
-interface Props {
-  /**
-   * Whether the figure plays (the homepage hero). Elsewhere it is the static figure only: no
-   * controls, no script and no mention of the animation (/how-it-works/ until its own scroll
-   * story exists; authorisation section 9).
-   */
-  animated?: boolean;
+const hosts = { a: 'hooks.acme.example', b: 'erp.globex.example', c: 'old.initech.example' } as const;
+
+/** Tally ticks ending at x, centred on y (the store's rows count what it holds). */
+function tally(count: number, endX: number, y: number): string {
+  return Array.from({ length: count }, (_, index) => {
+    const x = endX - index * 5;
+    return `M${x} ${y - 5} V${y + 5}`;
+  }).join(' ');
 }
 
-const { animated = true } = Astro.props;
-const Wrapper = animated ? 'hero-lifecycle' : 'div';
-const l = lifecycle.labels;
-const p = lifecycle.player;
-
-// The drawing must show exactly what the engine's run of S1 does: scripts/check-figure.ts (npm run
-// gates) compares every attempt mark, replay marker and outcome pill of both compositions in the
-// built page with the run (review M3).
-const run = simulate({ seed: heroSeed, scenario: heroScenario });
-const choreography = figure1Choreography(run);
+const storeRows = [
+  { label: 'event', count: 1 },
+  { label: 'publish intent', count: 1 },
+  { label: 'deliveries', count: 3 },
+  { label: 'attempts', count: 6 },
+  { label: 'cycles', count: 4 },
+];
 ---
 
-<Wrapper class="lifecycle" data-choreography={animated ? JSON.stringify(choreography) : undefined}>
 <figure class="instrument" aria-labelledby="fig1-title">
   <div class="instrument__bar">
     <p class="instrument__label">
-      <span class="instrument__number">{lifecycle.figureLabel.text}</span>{' '}
+      <span class="instrument__number">{lifecycle.figureLabel.text}</span>
       <span id="fig1-title" class="instrument__title">{lifecycle.title.text}</span>
     </p>
-    <ul class="instrument__legend" aria-label={chrome.legend.text}>
-      <li><StatusGlyph kind="delivered" />{l.delivered.text}</li>
-      <li><StatusGlyph kind="retry" />{l.retryScheduled.text}</li>
-      <li><StatusGlyph kind="dead" />{l.deadLettered.text}</li>
-      <li><StatusGlyph kind="replay" />{l.manualReplay.text}</li>
+    <ul class="instrument__legend" aria-label="Legend">
+      <li><StatusGlyph kind="delivered" />Delivered</li>
+      <li><StatusGlyph kind="retry" />Retry scheduled</li>
+      <li><StatusGlyph kind="dead" />Dead-lettered</li>
     </ul>
     <span class="instrument__tag">{lifecycle.tag.text}</span>
   </div>
 
   <div class="instrument__stage">
-    <svg class="fig fig--wide" viewBox="0 0 1216 352" role="img" aria-labelledby="fig1-title fig1-desc-wide">
+    <svg class="fig fig--wide" viewBox="0 0 1216 364" role="img" aria-labelledby="fig1-title fig1-desc-wide">
       <desc id="fig1-desc-wide">{lifecycle.description.text}</desc>
 
+      <!-- Regions: what you build, what the product runs, and the endpoints it delivers to -->
       <g class="regions">
-        <text class="t-head" x="24" y="28">{l.yourSystem.text}</text>
-        <text class="t-head" x="240" y="28">{l.productRegion.text}</text>
-        <text class="t-head" x="808" y="28">{l.endpoints.text}</text>
-        <Step n={5} x={1052} y={24} />
-        <text class="t-head" x="1066" y="28">{l.outcome.text}</text>
+        <text class="t-head" x="24" y="28">Your system</text>
+        <text class="t-head" x="232" y="28">{brand.productName}</text>
+        <text class="t-head" x="778" y="28">Endpoints</text>
+        <Step n={5} x={906} y={24} />
+        <text class="t-head" x="920" y="28">Signed attempts</text>
+        <text class="t-head" x="1088" y="28">Outcome</text>
         <path class="rule" d="M24 42 H1208" />
-        <path class="rule" d="M216 42 V118 M216 262 V336" />
-        <text class="t-small detail" x="826" y="62" data-k="signed">{l.signed.text}</text>
+        <path class="rule" d="M208 42 V140 M208 262 V352" />
       </g>
 
+      <!-- Ingest: the event, your app, Accept, and the 202 that comes back only after the commit -->
       <g class="ingest">
-        <rect class="node" x="24" y="132" width="152" height="72" rx="6" />
-        <path class="node__highlight" d="M30 132.5 H170" />
-        <text class="t-title" x="40" y="162">{l.yourApp.text}</text>
-        <text class="t-mono" x="40" y="186">{l.post.text}</text>
+        <rect class="row" x="24" y="72" width="136" height="50" rx="4" />
+        <text class="t-mono" x="36" y="93">order.created</text>
+        <text class="t-small" x="36" y="112">+ idempotency key</text>
+        <path class="route route--quiet" d="M92 122 V152" />
 
-        <path class="route route--trunk" d="M176 154 H247" />
-        <polygon class="head head--trunk" points="256,154 247,149.5 247,158.5" />
-        <path class="track" data-path="request" d="M176 154 H252" />
-        <Step n={1} x={216} y={136} />
+        <rect class="node" x="24" y="152" width="136" height="72" rx="6" />
+        <path class="node__highlight" d="M30 152.5 H154" />
+        <text class="t-title" x="40" y="182">Your app</text>
+        <text class="t-mono" x="40" y="206">POST /v1/events</text>
 
-        <g data-k="answer-route">
-          <path class="route route--trunk" d="M256 182 H185" />
-          <polygon class="head head--trunk" points="176,182 185,177.5 185,186.5" />
-        </g>
-        <path class="track" data-path="answer" d="M256 182 H180" />
-        <text class="t-code" x="216" y="224" text-anchor="middle" data-k="answer-label">{l.accepted.text}</text>
-        <Step n={3} x={216} y={244} />
+        <path class="route route--trunk" d="M160 174 H247" />
+        <polygon class="head head--trunk" points="256,174 247,169.5 247,178.5" />
+        <Step n={1} x={208} y={156} />
 
-        <rect class="node" x="256" y="132" width="140" height="72" rx="6" />
-        <path class="node__highlight" d="M262 132.5 H390" />
-        <rect class="halo halo--neutral" data-k="accept" x="256" y="132" width="140" height="72" rx="6" />
-        <text class="t-title" x="272" y="162">{l.accept.text}</text>
-        <text class="t-label" x="272" y="186">{l.validate.text}</text>
+        <path class="route route--trunk" d="M256 202 H169" />
+        <polygon class="head head--trunk" points="160,202 169,197.5 169,206.5" />
+        <text class="t-code" x="208" y="226" text-anchor="middle">202 Accepted</text>
+        <Step n={3} x={208} y={246} />
 
-        <path class="route route--trunk" d="M396 152 H443" />
-        <polygon class="head head--trunk" points="452,152 443,147.5 443,156.5" />
-        <path class="track" data-path="commit" d="M396 152 H452" />
-        <Step n={2} x={424} y={134} />
+        <rect class="node" x="256" y="152" width="140" height="72" rx="6" />
+        <path class="node__highlight" d="M262 152.5 H390" />
+        <text class="t-title" x="272" y="182">Accept</text>
+        <text class="t-label" x="272" y="206">validate, commit</text>
 
-        <g data-k="answer-note">
-          <text class="t-note" x="256" y="244">{l.storedNote1.text}</text>
-          <text class="t-note" x="256" y="262">{l.storedNote2.text}</text>
-        </g>
+        <path class="route route--trunk" d="M396 188 H443" />
+        <polygon class="head head--trunk" points="452,188 443,183.5 443,192.5" />
+        <Step n={2} x={424} y={168} />
+        <text class="t-small" x="424" y="212" text-anchor="middle">commit</text>
+
+        <text class="t-note" x="256" y="272">A 202 means stored,</text>
+        <text class="t-note" x="256" y="290">not yet delivered.</text>
       </g>
 
+      <!-- The durable store -->
       <g class="store">
-        <rect class="node node--store" x="452" y="58" width="200" height="212" rx="6" />
-        <path class="node__highlight" d="M458 58.5 H646" />
-        <rect class="halo halo--neutral" data-k="store-pulse" x="458" y="118" width="188" height="66" rx="5" />
-        <text class="t-title" x="468" y="84">{l.postgres.text}</text>
-        <text class="t-small" x="468" y="112">{l.atAcceptance.text}</text>
-        <path class="bracket" d="M461 124 H458 V178 H461" data-k="store-tx" />
-        <g data-k="store-event">
-          <rect class="row" x="466" y="124" width="174" height="24" rx="3" />
-          <text class="t-mono" x="476" y="140">{l.event.text}</text>
-        </g>
-        <g data-k="store-intent">
-          <rect class="row" x="466" y="154" width="174" height="24" rx="3" />
-          <text class="t-mono" x="476" y="170">{l.publishIntent.text}</text>
-        </g>
-        <path class="rule rule--split" d="M464 194 H640" />
-        <text class="t-small" x="468" y="216">{l.later.text}</text>
-        <g data-k="store-later">
-          <rect class="row row--later" x="466" y="228" width="174" height="24" rx="3" />
-          <text class="t-small" x="476" y="244">{l.deliveries.text}</text>
-        </g>
+        <rect class="node node--store" x="452" y="58" width="188" height="294" rx="6" />
+        <path class="node__highlight" d="M458 58.5 H634" />
+        <text class="t-title" x="466" y="86">PostgreSQL</text>
+        <text class="t-small" x="466" y="104">durable store, one transaction</text>
+        <path class="rule" d="M464 116 H628" />
+        {storeRows.map((row, index) => {
+          const centre = 140 + index * 32;
+          return (
+            <g>
+              <rect class="row" x="464" y={centre - 13} width="164" height="26" rx="3" />
+              <text class="t-mono" x="474" y={centre + 4}>{row.label}</text>
+              <path class="tally" d={tally(row.count, 616, centre)} />
+            </g>
+          );
+        })}
+        <text class="t-small" x="466" y="314">Every delivery’s history</text>
+        <text class="t-small" x="466" y="330">lives as long as its event.</text>
       </g>
 
+      <!-- Fan-out: one delivery per subscribed endpoint -->
       <g class="fanout">
-        <g data-k="fanout-routes">
-          <path class="route route--trunk" d="M652 184 H712" />
-        </g>
-        <path class="track" data-path="fanout" d="M652 184 H712" />
-        <Step n={4} x={680} y={166} />
-        <text class="t-small" x="662" y="208">{l.fanOut.text}</text>
-        <g data-k="fanout-routes">
-          <path class="route" d="M712 184 L796 100 H800" />
-          <path class="route" d="M712 184 H800" />
-          <path class="route" d="M712 184 L790 262 H800" />
-        </g>
-        <path class="track" data-path="fanout-a" d="M712 184 L796 100 H808" />
-        <path class="track" data-path="fanout-b" d="M712 184 H808" />
-        <path class="track" data-path="fanout-c" d="M712 184 L790 262 H808" />
-        <path class="rule" d="M798 142 H1208 M798 228 H1208" />
+        <path class="route route--trunk" d="M640 188 H700" />
+        <Step n={4} x={652} y={208} />
+        <text class="t-small" x="664" y="212">fan-out</text>
+        <path class="route" d="M700 188 L788 100" />
+        <path class="route" d="M700 188 H788" />
+        <path class="route" d="M700 188 L788 276" />
+        <path class="rule" d="M778 144 H1208 M778 240 H1208" />
       </g>
 
       <g class="lanes">
+        <Step n={6} x={920} y={57} />
+
         <g class="lane" data-lane="a">
-          <g data-k="lane-a">
-            <path class="route" d="M808 100 H1032" />
-            <g class="bullet"><circle cx="808" cy="100" r="11" /><text x="808" y="104">A</text></g>
-            <text class="t-label" x="826" y="86">{l.endpointA.text}</text>
-          </g>
-          <path class="track" data-path="a-hop-1" d="M819 100 H900" />
-          <circle class="halo halo--delivered" data-k="a-1-pulse" cx="900" cy="100" r="11" />
-          <g data-k="a-1" data-cycle="0">
-            <Glyph kind="delivered" x={900} y={100} />
-            <text class="t-code detail" x="900" y="124" text-anchor="middle">{l.code200.text}</text>
-          </g>
-          <g data-k="a-pill">
-            <rect class="pill pill--delivered" x="1032" y="88" width="176" height="24" rx="12" />
-            <Glyph kind="delivered" x={1048} y={100} size={0.72} />
-            <text class="pill-text pill-text--delivered" x="1060" y="104">{l.delivered.text}</text>
-          </g>
+          <path class="route" d="M799 100 H1088" />
+          <g class="bullet"><circle cx="788" cy="100" r="11" /><text x="788" y="104">A</text></g>
+          <text class="t-mono" x="806" y="86">{hosts.a}</text>
+          <Glyph kind="delivered" x={920} y={100} />
+          <text class="t-code" x="920" y="126" text-anchor="middle">200</text>
+          <rect class="pill pill--delivered" x="1088" y="88" width="120" height="24" rx="12" />
+          <Glyph kind="delivered" x={1103} y={100} size={0.72} />
+          <text class="pill-text pill-text--delivered" x="1114" y="104">Delivered</text>
         </g>
 
         <g class="lane" data-lane="b">
-          <g data-k="lane-b">
-            <path class="route" d="M808 184 H1032" />
-            <g class="bullet"><circle cx="808" cy="184" r="11" /><text x="808" y="188">B</text></g>
-            <text class="t-label" x="826" y="170">{l.endpointB.text}</text>
-          </g>
-          <path class="track" data-path="b-hop-1" d="M819 184 H900" />
-          <path class="track" data-path="b-hop-2" d="M908 184 H960" />
-          <path class="track" data-path="b-hop-3" d="M968 184 H1020" />
-          <circle class="halo halo--retry" data-k="b-1-pulse" cx="900" cy="184" r="11" />
-          <circle class="halo halo--retry" data-k="b-2-pulse" cx="960" cy="184" r="11" />
-          <circle class="halo halo--delivered" data-k="b-3-pulse" cx="1020" cy="184" r="11" />
-          <g data-k="b-1" data-cycle="0">
-            <Glyph kind="retry" x={900} y={184} />
-            <text class="t-code detail" x="900" y="208" text-anchor="middle">{l.code503.text}</text>
-          </g>
-          <text class="t-gap detail" x="930" y="176" text-anchor="middle" data-k="b-wait-1">{l.wait10s.text}</text>
-          <g data-k="b-2" data-cycle="0">
-            <Glyph kind="retry" x={960} y={184} />
-            <text class="t-code detail" x="960" y="208" text-anchor="middle">{l.timeout.text}</text>
-          </g>
-          <text class="t-gap detail" x="990" y="176" text-anchor="middle" data-k="b-wait-2">{l.wait1min.text}</text>
-          <g data-k="b-3" data-cycle="0">
-            <Glyph kind="delivered" x={1020} y={184} />
-            <text class="t-code detail" x="1020" y="208" text-anchor="middle">{l.code200.text}</text>
-          </g>
-          <text class="t-small detail" x="990" y="222" text-anchor="middle" data-k="b-same-id">{l.sameId.text}</text>
-          <g data-k="b-pill">
-            <rect class="pill pill--delivered" x="1032" y="172" width="176" height="24" rx="12" />
-            <Glyph kind="delivered" x={1048} y={184} size={0.72} />
-            <text class="pill-text pill-text--delivered" x="1060" y="188">{l.delivered.text}</text>
-          </g>
+          <path class="route" d="M799 188 H1088" />
+          <g class="bullet"><circle cx="788" cy="188" r="11" /><text x="788" y="192">B</text></g>
+          <text class="t-mono" x="806" y="174">{hosts.b}</text>
+          <Glyph kind="retry" x={920} y={188} />
+          <text class="t-code" x="920" y="214" text-anchor="middle">503</text>
+          <text class="t-gap" x="955" y="180" text-anchor="middle">≈10 s</text>
+          <Step n={7} x={990} y={162} />
+          <Glyph kind="retry" x={990} y={188} />
+          <text class="t-code" x="990" y="214" text-anchor="middle">timeout</text>
+          <text class="t-gap" x="1025" y="180" text-anchor="middle">≈1 min</text>
+          <Step n={8} x={1060} y={162} />
+          <Glyph kind="delivered" x={1060} y={188} />
+          <text class="t-code" x="1060" y="214" text-anchor="middle">200</text>
+          <text class="t-small" x="1025" y="231" text-anchor="middle">same webhook-id</text>
+          <rect class="pill pill--delivered" x="1088" y="176" width="120" height="24" rx="12" />
+          <Glyph kind="delivered" x={1103} y={188} size={0.72} />
+          <text class="pill-text pill-text--delivered" x="1114" y="192">Delivered</text>
         </g>
 
         <g class="lane" data-lane="c">
-          <g data-k="lane-c">
-            <path class="route" d="M808 262 H1032" />
-            <g class="bullet"><circle cx="808" cy="262" r="11" /><text x="808" y="266">C</text></g>
-            <text class="t-label" x="826" y="248">{l.endpointC.text}</text>
-          </g>
-          <path class="track" data-path="c-hop-1" d="M819 262 H900" />
-          <circle class="halo halo--dead" data-k="c-1-pulse" cx="900" cy="262" r="12" />
-          <g data-k="c-1" data-cycle="0">
-            <Glyph kind="dead" x={900} y={262} />
-            <text class="t-code detail" x="914" y="288">{l.code410.text}</text>
-          </g>
-          <g data-k="c-pill">
-            <rect class="pill pill--dead" x="1032" y="250" width="176" height="24" rx="12" />
-            <Glyph kind="dead" x={1048} y={262} size={0.72} />
-            <text class="pill-text pill-text--dead" x="1060" y="266">{l.deadCycle0.text}</text>
-          </g>
+          <path class="route" d="M799 276 H928 L968 316 H976" />
+          <g class="bullet"><circle cx="788" cy="276" r="11" /><text x="788" y="280">C</text></g>
+          <text class="t-mono" x="806" y="262">{hosts.c}</text>
+          <Glyph kind="dead" x={920} y={276} />
+          <text class="t-code" x="920" y="302" text-anchor="middle">410</text>
+          <rect class="pill pill--dead" x="1088" y="264" width="120" height="24" rx="12" />
+          <Glyph kind="dead" x={1103} y={276} size={0.72} />
+          <text class="pill-text pill-text--dead" x="1114" y="280">Dead-lettered</text>
 
-          {/* The replay branch starts at C's dead-letter marker; its first mark is the replay marker. */}
-          <path class="route route--replay" data-k="c-replay-route" pathLength="1" d="M900 271 V296 Q900 304 908 304 H1032" />
-          <g data-k="c-replay">
-            <Glyph kind="replay" x={932} y={304} />
-            <Step n={6} x={932} y={330} />
-            <text class="t-small t-accent" x="946" y="334">{l.replayCycle1.text}</text>
-          </g>
-          <path class="track" data-path="c-hop-2" d="M941 304 H1000" />
-          <circle class="halo halo--delivered" data-k="c-2-pulse" cx="1000" cy="304" r="11" />
-          <g data-k="c-2" data-cycle="1">
-            <Glyph kind="delivered" x={1000} y={304} />
-            <text class="t-code detail" x="1000" y="292" text-anchor="middle">{l.code200.text}</text>
-          </g>
-          <g data-k="c-final">
-            <rect class="pill pill--delivered pill--final" x="1032" y="292" width="176" height="24" rx="12" />
-            <Glyph kind="delivered" x={1048} y={304} size={0.72} />
-            <text class="pill-text pill-text--delivered" x="1060" y="308">{l.cycle1Delivered.text}</text>
-            <text class="t-small t-final" x="1120" y="334" text-anchor="middle">{l.final.text}</text>
-          </g>
+          <Glyph kind="dead" x={986} y={316} size={0.85} />
+          <text class="t-small" x="986" y="342" text-anchor="middle">dead letter</text>
+          <path class="route route--replay" d="M996 316 H1088" />
+          <Step n={9} x={1004} y={296} />
+          <text class="t-small t-accent" x="1016" y="300">replay, cycle 1</text>
+          <Glyph kind="delivered" x={1060} y={316} />
+          <text class="t-code" x="1060" y="342" text-anchor="middle">200</text>
+          <rect class="pill pill--delivered" x="1088" y="304" width="120" height="24" rx="12" />
+          <Glyph kind="delivered" x={1103} y={316} size={0.72} />
+          <text class="pill-text pill-text--delivered" x="1114" y="320">Delivered</text>
         </g>
       </g>
     </svg>
 
-    <svg class="fig fig--narrow" viewBox="0 0 360 638" role="img" aria-labelledby="fig1-title fig1-desc-narrow">
+    <svg class="fig fig--narrow" viewBox="0 0 360 542" role="img" aria-labelledby="fig1-title fig1-desc-narrow">
       <desc id="fig1-desc-narrow">{lifecycle.description.text}</desc>
 
       <rect class="node" x="12" y="12" width="156" height="60" rx="6" />
-      <text class="t-title" x="26" y="38">{l.yourApp.text}</text>
-      <text class="t-mono" x="26" y="58">{l.post.text}</text>
+      <text class="t-title" x="26" y="38">Your app</text>
+      <text class="t-mono" x="26" y="58">POST /v1/events</text>
       <path class="route route--trunk" d="M168 30 H185" />
       <polygon class="head head--trunk" points="192,30 184,26 184,34" />
-      <path class="track" data-path="request" d="M168 30 H192" />
       <rect class="node" x="192" y="12" width="156" height="60" rx="6" />
-      <rect class="halo halo--neutral" data-k="accept" x="192" y="12" width="156" height="60" rx="6" />
-      <text class="t-title" x="206" y="38">{l.accept.text}</text>
-      <text class="t-label" x="206" y="58">{l.validate.text}</text>
-      <Step n={1} x={180} y={52} />
-      {/* The 202 leaves Accept after the commit (step 2) and returns to your app (step 3). */}
-      <g data-k="answer-route">
-        <path class="route route--trunk" d="M232 72 V88 H60 V81" />
-        <polygon class="head head--trunk" points="60,72 56,81 64,81" />
-      </g>
-      <path class="track" data-path="answer" d="M232 72 V88 H60 V74" />
-      <text class="t-code" x="70" y="104" data-k="answer-label">{l.accepted.text}</text>
-      <Step n={3} x={176} y={100} />
-      <path class="route route--trunk" d="M270 72 V105" />
-      <polygon class="head head--trunk" points="270,112 266,104 274,104" />
-      <path class="track" data-path="commit" d="M270 72 V112" />
-      <Step n={2} x={290} y={92} />
-      <g transform="translate(0 12)">
+      <text class="t-title" x="206" y="38">Accept</text>
+      <text class="t-label" x="206" y="58">validate, commit</text>
+      <path class="route route--trunk" d="M192 54 H175" />
+      <polygon class="head head--trunk" points="168,54 176,50 176,58" />
+      <text class="t-small" x="12" y="90">202 Accepted, only after the commit</text>
+      <path class="route route--trunk" d="M270 72 V93" />
+      <polygon class="head head--trunk" points="270,100 266,92 274,92" />
 
-      <rect class="node node--store" x="12" y="100" width="336" height="150" rx="6" />
-      <rect class="halo halo--neutral" data-k="store-pulse" x="20" y="148" width="320" height="34" rx="5" />
-      <text class="t-title" x="26" y="124">{l.postgres.text}</text>
-      <text class="t-small" x="26" y="146">{l.atAcceptance.text}</text>
-      <g data-k="store-event">
-        <rect class="row" x="26" y="154" width="140" height="22" rx="3" />
-        <text class="t-mono" x="36" y="169">{l.event.text}</text>
-      </g>
-      <g data-k="store-intent">
-        <rect class="row" x="176" y="154" width="158" height="22" rx="3" />
-        <text class="t-mono" x="186" y="169">{l.publishIntent.text}</text>
-      </g>
-      <path class="rule rule--split" d="M24 188 H336" />
-      <text class="t-small" x="26" y="208">{l.later.text}</text>
-      <g data-k="store-later">
-        <rect class="row row--later" x="26" y="216" width="308" height="22" rx="3" />
-        <text class="t-small" x="36" y="231">{l.deliveries.text}</text>
-      </g>
-      <text class="t-small" x="44" y="272" data-k="answer-note">{l.storedNote1.text} {l.storedNote2.text}</text>
-      <g transform="translate(0 54)">
+      <rect class="node node--store" x="12" y="100" width="336" height="96" rx="6" />
+      <text class="t-title" x="26" y="125">PostgreSQL</text>
+      <text class="t-small" x="334" y="125" text-anchor="end">durable store</text>
+      <text class="t-mono" x="26" y="154">event</text>
+      <path class="tally" d={tally(1, 160, 150)} />
+      <text class="t-mono" x="186" y="154">publish intent</text>
+      <path class="tally" d={tally(1, 334, 150)} />
+      <text class="t-mono" x="26" y="180">deliveries</text>
+      <path class="tally" d={tally(3, 160, 176)} />
+      <text class="t-mono" x="186" y="180">attempts</text>
+      <path class="tally" d={tally(6, 334, 176)} />
 
-      <g data-k="fanout-routes">
-        <path class="route route--trunk" d="M30 196 V446" />
-      </g>
-      <path class="track" data-path="fanout" d="M30 196 V240" />
-      <path class="track" data-path="fanout-a" d="M30 240 V286 H44" />
-      <path class="track" data-path="fanout-b" d="M30 240 V366 H44" />
-      <path class="track" data-path="fanout-c" d="M30 240 V446 H44" />
-      <text class="t-small" x="44" y="240">{l.fanOut.text}</text>
-      <text class="t-small detail" x="100" y="240" data-k="signed">{l.signed.text}</text>
+      <path class="route route--trunk" d="M30 196 V446" />
+      <text class="t-small" x="44" y="216">fan-out: one delivery per subscribed endpoint,</text>
+      <text class="t-small" x="44" y="232">every attempt signed afresh</text>
 
-      <g data-k="fanout-routes">
-        <path class="route" d="M30 286 H44" />
-      </g>
-      <g data-k="lane-a">
-        <g class="bullet"><circle cx="54" cy="286" r="10" /><text x="54" y="290">A</text></g>
-        <text class="t-label" x="70" y="262">{l.endpointA.text}</text>
-        <path class="route" d="M64 286 H348" />
-      </g>
-      <g data-k="a-pill">
-        <rect class="pill pill--delivered" x="236" y="248" width="112" height="22" rx="11" />
-        <Glyph kind="delivered" x={250} y={259} size={0.66} />
-        <text class="pill-text pill-text--delivered" x="261" y="263">{l.delivered.text}</text>
-      </g>
-      <path class="track" data-path="a-hop-1" d="M64 286 H120" />
-      <circle class="halo halo--delivered" data-k="a-1-pulse" cx="120" cy="286" r="11" />
-      <g data-k="a-1" data-cycle="0">
-        <Glyph kind="delivered" x={120} y={286} />
-        <text class="t-code detail" x="120" y="310" text-anchor="middle">{l.code200.text}</text>
-      </g>
+      <g transform="translate(0 14)">
+      <path class="route" d="M30 272 H44" />
+      <g class="bullet"><circle cx="54" cy="272" r="10" /><text x="54" y="276">A</text></g>
+      <text class="t-mono" x="70" y="248">{hosts.a}</text>
+      <rect class="pill pill--delivered" x="248" y="232" width="100" height="22" rx="11" />
+      <Glyph kind="delivered" x={262} y={243} size={0.66} />
+      <text class="pill-text pill-text--delivered" x="273" y="247">Delivered</text>
+      <path class="route" d="M64 272 H348" />
+      <Glyph kind="delivered" x={120} y={272} />
+      <text class="t-code" x="120" y="296" text-anchor="middle">200</text>
 
-      <g data-k="fanout-routes">
-        <path class="route" d="M30 366 H44" />
-      </g>
-      <g data-k="lane-b">
-        <g class="bullet"><circle cx="54" cy="366" r="10" /><text x="54" y="370">B</text></g>
-        <text class="t-label" x="70" y="342">{l.endpointB.text}</text>
-        <path class="route" d="M64 366 H348" />
-      </g>
-      <g data-k="b-pill">
-        <rect class="pill pill--delivered" x="236" y="328" width="112" height="22" rx="11" />
-        <Glyph kind="delivered" x={250} y={339} size={0.66} />
-        <text class="pill-text pill-text--delivered" x="261" y="343">{l.delivered.text}</text>
-      </g>
-      <path class="track" data-path="b-hop-1" d="M64 366 H120" />
-      <path class="track" data-path="b-hop-2" d="M128 366 H200" />
-      <path class="track" data-path="b-hop-3" d="M208 366 H280" />
-      <circle class="halo halo--retry" data-k="b-1-pulse" cx="120" cy="366" r="11" />
-      <circle class="halo halo--retry" data-k="b-2-pulse" cx="200" cy="366" r="11" />
-      <circle class="halo halo--delivered" data-k="b-3-pulse" cx="280" cy="366" r="11" />
-      <g data-k="b-1" data-cycle="0">
-        <Glyph kind="retry" x={120} y={366} />
-        <text class="t-code detail" x="120" y="390" text-anchor="middle">{l.code503.text}</text>
-      </g>
-      <text class="t-gap detail" x="160" y="358" text-anchor="middle" data-k="b-wait-1">{l.wait10s.text}</text>
-      <g data-k="b-2" data-cycle="0">
-        <Glyph kind="retry" x={200} y={366} />
-        <text class="t-code detail" x="200" y="390" text-anchor="middle">{l.timeout.text}</text>
-      </g>
-      <text class="t-gap detail" x="240" y="358" text-anchor="middle" data-k="b-wait-2">{l.wait1min.text}</text>
-      <g data-k="b-3" data-cycle="0">
-        <Glyph kind="delivered" x={280} y={366} />
-        <text class="t-code detail" x="280" y="390" text-anchor="middle">{l.code200.text}</text>
-      </g>
-      <text class="t-small detail" x="240" y="405" text-anchor="middle" data-k="b-same-id">{l.sameId.text}</text>
+      <path class="route" d="M30 352 H44" />
+      <g class="bullet"><circle cx="54" cy="352" r="10" /><text x="54" y="356">B</text></g>
+      <text class="t-mono" x="70" y="328">{hosts.b}</text>
+      <rect class="pill pill--delivered" x="248" y="312" width="100" height="22" rx="11" />
+      <Glyph kind="delivered" x={262} y={323} size={0.66} />
+      <text class="pill-text pill-text--delivered" x="273" y="327">Delivered</text>
+      <path class="route" d="M64 352 H348" />
+      <Glyph kind="retry" x={120} y={352} />
+      <text class="t-code" x="120" y="376" text-anchor="middle">503</text>
+      <text class="t-gap" x="160" y="344" text-anchor="middle">≈10 s</text>
+      <Glyph kind="retry" x={200} y={352} />
+      <text class="t-code" x="200" y="376" text-anchor="middle">timeout</text>
+      <text class="t-gap" x="240" y="344" text-anchor="middle">≈1 min</text>
+      <Glyph kind="delivered" x={280} y={352} />
+      <text class="t-code" x="280" y="376" text-anchor="middle">200</text>
 
-      <g data-k="fanout-routes">
-        <path class="route" d="M30 446 H44" />
-      </g>
-      <g data-k="lane-c">
-        <g class="bullet"><circle cx="54" cy="446" r="10" /><text x="54" y="450">C</text></g>
-        <text class="t-label" x="70" y="422">{l.endpointC.text}</text>
-        <path class="route" d="M64 446 H348" />
-      </g>
-      <g data-k="c-pill">
-        <rect class="pill pill--dead" x="196" y="408" width="152" height="22" rx="11" />
-        <Glyph kind="dead" x={210} y={419} size={0.66} />
-        <text class="pill-text pill-text--dead" x="221" y="423">{l.deadCycle0.text}</text>
-      </g>
-      <path class="track" data-path="c-hop-1" d="M64 446 H120" />
-      <circle class="halo halo--dead" data-k="c-1-pulse" cx="120" cy="446" r="12" />
-      <g data-k="c-1" data-cycle="0">
-        <Glyph kind="dead" x={120} y={446} />
-        <text class="t-code detail" x="134" y="474">{l.code410.text}</text>
-      </g>
-      {/* The replay branch starts at C's dead-letter marker; its first mark is the replay marker. */}
-      <path class="route route--replay" data-k="c-replay-route" pathLength="1" d="M120 455 V488 Q120 496 128 496 H348" />
-      <g data-k="c-replay">
-        <Glyph kind="replay" x={150} y={496} />
-        <text class="t-small t-accent" x="166" y="486">{l.replayCycle1.text}</text>
-      </g>
-      <path class="track" data-path="c-hop-2" d="M159 496 H300" />
-      <circle class="halo halo--delivered" data-k="c-2-pulse" cx="300" cy="496" r="11" />
-      <g data-k="c-2" data-cycle="1">
-        <Glyph kind="delivered" x={300} y={496} />
-        <text class="t-code detail" x="324" y="500">{l.code200.text}</text>
-      </g>
-      <g data-k="c-final">
-        <rect class="pill pill--delivered pill--final" x="196" y="520" width="152" height="22" rx="11" />
-        <Glyph kind="delivered" x={210} y={531} size={0.66} />
-        <text class="pill-text pill-text--delivered" x="221" y="535">{l.cycle1Delivered.text}</text>
-        <text class="t-small t-final" x="272" y="558" text-anchor="middle">{l.final.text}</text>
-      </g>
-      </g>
-      </g>
+      <path class="route" d="M30 432 H44" />
+      <g class="bullet"><circle cx="54" cy="432" r="10" /><text x="54" y="436">C</text></g>
+      <text class="t-mono" x="70" y="408">{hosts.c}</text>
+      <rect class="pill pill--dead" x="228" y="392" width="120" height="22" rx="11" />
+      <Glyph kind="dead" x={242} y={403} size={0.66} />
+      <text class="pill-text pill-text--dead" x="253" y="407">Dead-lettered</text>
+      <path class="route" d="M64 432 H130 L180 482 H186" />
+      <Glyph kind="dead" x={120} y={432} />
+      <text class="t-code" x="120" y="458" text-anchor="middle">410</text>
+      <Glyph kind="dead" x={196} y={482} size={0.85} />
+      <text class="t-small" x="196" y="508" text-anchor="middle">dead letter</text>
+      <path class="route route--replay" d="M206 482 H348" />
+      <text class="t-small t-accent" x="214" y="472">replay, cycle 1</text>
+      <Glyph kind="delivered" x={300} y={482} />
+      <text class="t-code" x="300" y="508" text-anchor="middle">200</text>
+          </g>
     </svg>
   </div>
 
-  {/* Playback controls (plan 8.3): in the markup so their space is reserved and the page never
-       shifts; invisible and inert until the script runs, so there is never a dead button. */}
-  {animated && (
-    <>
-  <div class="instrument__controls" data-slot="hero-controls">
-    <div class="player" role="group" aria-label={p.group.text} data-player>
-      {/* Playing or paused: "Pause", a toggle (aria-pressed). At rest: "Play", a plain button. */}
-      <button type="button" class="player__button player__button--toggle" data-action="toggle" aria-pressed="false">
-        <span class="player__face player__face--pause">
-          <svg class="player__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 3h2.5v10H4.5zM9 3h2.5v10H9z" /></svg>
-          <span>{p.pause.text}</span>
-        </span>
-        <span class="player__face player__face--play">
-          <svg class="player__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5v9l7-4.5z" /></svg>
-          <span>{p.play.text}</span>
-        </span>
-      </button>
-      <button type="button" class="player__button" data-action="previous" aria-label={p.previous.text}>
-        <svg class="player__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 3.5 5.5 8l5 4.5z" /></svg>
-        <span class="player__label">{p.previous.text}</span>
-      </button>
-      <button type="button" class="player__button" data-action="next" aria-label={p.next.text}>
-        <span class="player__label">{p.next.text}</span>
-        <svg class="player__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m5.5 3.5 5 4.5-5 4.5z" /></svg>
-      </button>
-      <button type="button" class="player__button" data-action="restart" aria-label={p.restart.text}>
-        <svg class="player__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3a5 5 0 1 1-4.6 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /><path d="M2.2 2.6 3.4 6.4l3.6-1.3z" /></svg>
-        <span class="player__label">{p.restart.text}</span>
-      </button>
-      <ol class="player__track" aria-hidden="true">
-        {p.steps.map((step, index) => <li class="player__chip" data-chip={index + 1}><span class="player__chip-number">{chrome.numerals[index]!.text}</span>{' '}{step.text}</li>)}
-      </ol>
-    </div>
-    <p class="visually-hidden" role="status" data-hero-status></p>
-  </div>
-    </>
-  )}
+  <div class="instrument__controls" data-slot="hero-controls" hidden></div>
 
   <figcaption class="instrument__caption">
-    <p>{lifecycle.caption.text}{animated && <> {lifecycle.compression.text}</>}</p>
-    <div class="instrument__toggles">
-      <label class="switch">
-        <input type="checkbox" class="switch__input" data-figure-details />
-        <span class="switch__track" aria-hidden="true"></span>
-        <span>{lifecycle.detailsToggle.text}</span>
-      </label>
-      <details class="transcript" data-transcript>
-        <summary>{lifecycle.transcriptToggle.text}</summary>
-        <ol>
-          {lifecycle.steps.map((step, index) => <li data-transcript-step={index + 1}>{step.text}</li>)}
-        </ol>
-      </details>
-    </div>
+    <p>{lifecycle.caption.text}</p>
+    <details class="transcript">
+      <summary>{lifecycle.transcriptToggle.text}</summary>
+      <ol>
+        {lifecycle.steps.map((step) => <li>{step.text}</li>)}
+      </ol>
+    </details>
   </figcaption>
 </figure>
-</Wrapper>
-
-{animated && <HeroScript />}
-
 
 <style>
-  .lifecycle {
-    display: block;
-  }
-
-  /* Playback controls: the row's height is reserved with or without JavaScript (no layout shift);
-     the controls stay invisible and inert until the script has wired them (data-ready). */
-  .instrument__controls {
-    display: flex;
-    align-items: center;
-    min-block-size: 3.5rem;
-    padding: var(--hr-space-2) var(--hr-space-4);
-    border-block-start: 1px solid var(--hr-color-border-subtle);
-  }
-
-  .player {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--hr-space-2);
-    inline-size: 100%;
-    visibility: hidden;
-  }
-
-  hero-lifecycle[data-ready] .player {
-    visibility: visible;
-  }
-
-  .player__button {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--hr-space-2);
-    min-block-size: 2.25rem;
-    min-inline-size: 2.25rem;
-    padding: 0 var(--hr-space-3);
-    border: 0;
-    border-radius: var(--hr-radius-control);
-    background: transparent;
-    box-shadow: inset 0 0 0 1px var(--hr-color-border-control);
-    color: var(--hr-color-text-primary);
-    font: inherit;
-    font-size: var(--hr-text-sm);
-    cursor: pointer;
-    transition: background-color var(--hr-duration-fast) var(--hr-easing-standard), box-shadow var(--hr-duration-fast) var(--hr-easing-standard);
-  }
-
-  .player__button:hover {
-    background: var(--hr-color-surface-raised);
-  }
-
-  .player__button:focus-visible {
-    outline: var(--hr-focus-ring-width) solid var(--hr-color-focus-ring);
-    outline-offset: var(--hr-focus-ring-offset);
-  }
-
-  /* Pressed (paused or at rest): an accent outline, quieter than a filled primary action. */
-  .player__button[aria-pressed='true'] {
-    box-shadow: inset 0 0 0 1.5px var(--hr-color-accent-line);
-    color: var(--hr-color-text-link);
-  }
-
-  .player__button[aria-disabled='true'] {
-    color: var(--hr-color-text-tertiary);
-    cursor: default;
-  }
-
-  .player__button[aria-disabled='true']:hover {
-    background: transparent;
-  }
-
-  .player__face {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--hr-space-2);
-  }
-
-  .player__face--play,
-  hero-lifecycle[data-state='rest'] .player__face--pause {
-    display: none;
-  }
-
-  hero-lifecycle[data-state='rest'] .player__face--play {
-    display: inline-flex;
-  }
-
-  .player__icon {
-    inline-size: 1rem;
-    block-size: 1rem;
-    flex: none;
-    fill: currentColor;
-  }
-
-  /* On narrow pages the step and restart buttons show their icon only; their name (aria-label)
-     is the same text the wide layout shows, so nothing is clipped and nothing is lost. */
-  @container page (max-width: 37.49rem) {
-    .player__label {
-      display: none;
-    }
-  }
-
-  .player__track {
-    display: none;
-    flex: 1;
-    gap: var(--hr-space-1);
-    margin: 0 0 0 var(--hr-space-3);
-    padding: 0;
-    list-style: none;
-    font-size: var(--hr-text-xs);
-    color: var(--hr-color-text-tertiary);
-  }
-
-  .player__chip {
-    flex: 1;
-    min-inline-size: 0;
-    padding-block-start: var(--hr-space-2);
-    border-block-start: 2px solid var(--hr-color-border-subtle);
-    /* A longer label wraps inside its own step instead of running into the next (rebase review L2). */
-    overflow-wrap: anywhere;
-    transition: color var(--hr-duration-fast) var(--hr-easing-standard), border-color var(--hr-duration-fast) var(--hr-easing-standard);
-  }
-
-  .player__chip-number {
-    font-family: var(--hr-font-mono);
-  }
-
-  .player__chip[data-state='done'] {
-    border-block-start-color: var(--hr-color-text-tertiary);
-    color: var(--hr-color-text-secondary);
-  }
-
-  .player__chip[data-state='current'] {
-    border-block-start-color: var(--hr-color-accent-line);
-    color: var(--hr-color-text-primary);
-  }
-
-  /* The step track needs the width of a desktop page; narrower pages (and enlarged text) keep the
-     transcript's aria-current and the step buttons instead, never a clipped label. */
-  @container page (min-width: 75rem) {
-    .player__track {
-      display: flex;
-    }
-  }
-
-  /* The transcript step that is playing or shown. */
-  .transcript li[aria-current='step'] {
-    color: var(--hr-color-text-primary);
-    font-weight: var(--hr-weight-medium);
-  }
-
-  .transcript li[aria-current='step']::marker {
-    color: var(--hr-color-text-link);
-  }
-
   .instrument {
     position: relative;
     border-radius: var(--hr-radius-instrument);
@@ -643,27 +305,12 @@ const choreography = figure1Choreography(run);
 
   .instrument__label {
     display: flex;
+    min-inline-size: 0;
+    white-space: nowrap;
     align-items: baseline;
     gap: var(--hr-space-3);
-    min-inline-size: 0;
     margin-inline-end: auto;
-    white-space: nowrap;
     font-size: var(--hr-text-sm);
-  }
-
-  @container page (max-width: 24rem) {
-    .instrument__label {
-      flex-wrap: wrap;
-      white-space: normal;
-    }
-  }
-
-  /* The narrowest pages (enlarged text; base.css): the tag moves below the label instead of being
-     clipped by the figure. */
-  @container page (max-width: 15rem) {
-    .instrument__bar {
-      flex-wrap: wrap;
-    }
   }
 
   .instrument__number {
@@ -692,7 +339,6 @@ const choreography = figure1Choreography(run);
   }
 
   .instrument__tag {
-    flex: none;
     padding: 0.125rem var(--hr-space-3);
     border-radius: var(--hr-radius-full);
     box-shadow: inset 0 0 0 1px var(--hr-color-border-strong);
@@ -701,7 +347,7 @@ const choreography = figure1Choreography(run);
   }
 
   .instrument__stage {
-    padding: var(--hr-space-4) var(--hr-space-2) var(--hr-space-2);
+    padding: var(--hr-space-4) var(--hr-space-3) var(--hr-space-2);
   }
 
   .fig--wide {
@@ -717,25 +363,13 @@ const choreography = figure1Choreography(run);
     margin-inline: auto;
   }
 
-  /* The detail layer: hidden in the overview, revealed by the switch (no JavaScript needed). The
-     same facts are always in the transcript, so nothing depends on seeing them in the drawing. */
-  .fig :global(.detail) {
-    visibility: hidden;
-    opacity: 0;
-  }
-
-  .instrument:has(.switch__input:checked) .fig :global(.detail) {
-    visibility: visible;
-    opacity: 1;
+  /* Meaningful hover: pointing at a lane brings it forward and quiets the others. */
+  .fig :global(.lane) {
     transition: opacity var(--hr-duration-base) var(--hr-easing-standard);
   }
 
-  /* Pointing at a lane brings it forward and quiets the others: emphasis only, no information. */
-  @media (hover: hover) {
-    .fig:has(:global(.lane:hover)) :global(.lane:not(:hover)) {
-      opacity: 0.38;
-      transition: opacity var(--hr-duration-base) var(--hr-easing-standard);
-    }
+  .fig:has(:global(.lane:hover)) :global(.lane:not(:hover)) {
+    opacity: 0.32;
   }
 
   .instrument__caption {
@@ -747,70 +381,7 @@ const choreography = figure1Choreography(run);
     color: var(--hr-color-text-secondary);
   }
 
-  .instrument__toggles {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: start;
-    gap: var(--hr-space-3) var(--hr-space-8);
-  }
-
-  .switch {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--hr-space-3);
-    min-block-size: 2rem;
-    color: var(--hr-color-text-primary);
-    cursor: pointer;
-  }
-
-  .switch__input {
-    position: absolute;
-    opacity: 0;
-    inline-size: 1px;
-    block-size: 1px;
-  }
-
-  .switch__track {
-    position: relative;
-    flex: none;
-    inline-size: 2.125rem;
-    block-size: 1.25rem;
-    border-radius: var(--hr-radius-full);
-    box-shadow: inset 0 0 0 1px var(--hr-color-border-control);
-    background: var(--hr-color-surface-page);
-  }
-
-  .switch__track::after {
-    content: '';
-    position: absolute;
-    inset-block-start: 0.1875rem;
-    inset-inline-start: 0.1875rem;
-    inline-size: 0.875rem;
-    block-size: 0.875rem;
-    border-radius: var(--hr-radius-full);
-    background: var(--hr-color-text-secondary);
-  }
-
-  .switch__input:checked + .switch__track {
-    background: var(--hr-color-accent-fill);
-    box-shadow: none;
-  }
-
-  .switch__input:checked + .switch__track::after {
-    inset-inline-start: auto;
-    inset-inline-end: 0.1875rem;
-    background: var(--hr-color-text-on-accent);
-  }
-
-  .switch__input:focus-visible + .switch__track {
-    outline: var(--hr-focus-ring-width) solid var(--hr-color-focus-ring);
-    outline-offset: var(--hr-focus-ring-offset);
-  }
-
   .transcript summary {
-    display: inline-flex;
-    align-items: center;
-    min-block-size: 2rem;
     inline-size: fit-content;
     color: var(--hr-color-text-link);
     cursor: pointer;
@@ -820,10 +391,6 @@ const choreography = figure1Choreography(run);
   .transcript summary:hover {
     color: var(--hr-color-text-link-hover);
     text-decoration: underline;
-  }
-
-  .transcript[open] {
-    flex-basis: 100%;
   }
 
   .transcript ol {
@@ -841,7 +408,7 @@ const choreography = figure1Choreography(run);
     color: var(--hr-color-text-tertiary);
   }
 
-  @container page (min-width: 56.25rem) {
+  @media (min-width: 56.25em) {
     .fig--wide {
       display: block;
     }
@@ -860,10 +427,6 @@ const choreography = figure1Choreography(run);
 
     .instrument__stage {
       padding: var(--hr-space-5) var(--hr-space-4) var(--hr-space-3);
-    }
-
-    .instrument__caption {
-      padding-inline: var(--hr-space-6);
     }
   }
 </style>

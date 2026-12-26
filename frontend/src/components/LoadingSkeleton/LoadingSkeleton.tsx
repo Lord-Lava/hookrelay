@@ -16,7 +16,7 @@ export interface LoadingSkeletonProps {
 /**
  * The loading state of docs/design/dashboard.md section D.18: the `PageHeader` text that is
  * already known (`title`, the page's h1; a block when the title comes from the page's data), static
- * skeleton blocks (`surface-hover`, `radius-sm`, no shimmer) for the breadcrumb and five rows, a
+ * skeleton blocks (`surface-sunken`, `radius-sm`, no shimmer) for the breadcrumb and five rows, a
  * visually hidden "Loading…" status, and `aria-busy="true"` on the shell's `<main>` while it is
  * shown (set from the browser, because `<main>` belongs to the layout; without JavaScript the
  * status text remains). Its root carries `data-loading-skeleton`, in the server's HTML too: while

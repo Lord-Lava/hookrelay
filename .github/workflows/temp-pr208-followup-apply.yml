@@ -1,0 +1,43 @@
+name: Temporary PR208 follow-up application
+on:
+  push:
+    branches:
+      - ops/pr208-followup-apply-20261226
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply the supplied three-commit patch series
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat .tmp/pr208-followup-*.b64 > "$RUNNER_TEMP/pr208-followup.gz.b64"
+          base64 --decode "$RUNNER_TEMP/pr208-followup.gz.b64" | gzip -dc > "$RUNNER_TEMP/pr208-followup.patch"
+          git config user.name "Snehil Sinha"
+          git config user.email "76536776+Lord-Lava@users.noreply.github.com"
+          git fetch --no-tags origin marketing/mw5-preview-deploy
+          git switch -C marketing/mw5-preview-deploy FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "05c30d0d3ec25806fc014351f4841a1d74671843"
+          git am "$RUNNER_TEMP/pr208-followup.patch"
+          test "$(git rev-list --count 05c30d0d3ec25806fc014351f4841a1d74671843..HEAD)" = "3"
+          git diff --check 05c30d0d3ec25806fc014351f4841a1d74671843..HEAD
+          expected="$(printf '%s\n' \
+            brand/README.md \
+            docs/dependency-review.md \
+            marketing-site/docs/dependency-review.md \
+            marketing-site/scripts/llms-txt.ts \
+            marketing-site/test/scan-deploy-output.test.ts \
+            marketing-site/scripts/check-deployment-in-container.sh \
+            marketing-site/test/deployment-container.test.ts | sort)"
+          actual="$(git diff-tree --no-commit-id --name-only -r HEAD~3..HEAD | sort -u)"
+          test "$actual" = "$expected"
+          echo "PATCH_HEAD=$(git rev-parse HEAD)"
+          git log -3 --format='PATCH_COMMIT %H %s'
+          git push origin HEAD:refs/heads/marketing/mw5-preview-deploy
+          echo "PUSHED_HEAD=$(git rev-parse HEAD)"

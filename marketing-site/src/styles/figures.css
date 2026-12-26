@@ -3,7 +3,6 @@
    the status words that sit inside their outcome pill next to the glyph. */
 .fig text {
   font-family: var(--hr-font-sans);
-  text-rendering: geometricPrecision;
   fill: var(--hr-color-text-primary);
 }
 
@@ -65,34 +64,3 @@
   .glyph__ring,
   .glyph__hands { stroke: CanvasText; }
 }
-
-/* The store's two compartments: the acceptance transaction (bracketed rows) and the records that
-   delivery writes later (an outlined row, drawn open because they do not exist at acceptance). */
-.fig .bracket { stroke: var(--hr-color-text-secondary); stroke-width: 1.25; fill: none; }
-.fig .rule--split { stroke: var(--hr-color-border-strong); }
-.fig .row--later { fill: none; stroke: var(--hr-color-node-edge); stroke-width: 1; stroke-dasharray: 3 3; }
-.fig .t-quiet { fill: var(--hr-color-text-tertiary); }
-.fig .pill--final { stroke-width: 2; }
-.fig .t-final { fill: var(--hr-color-text-secondary); font-weight: 620; letter-spacing: 0.04em; text-transform: uppercase; }
-
-/* The replay marker: a human action, in the accent colour (never a status colour). */
-.glyph--replay .glyph__fill,
-.status-glyph--replay .glyph__fill { fill: var(--hr-color-accent-line); }
-
-@media (forced-colors: active) {
-  .glyph--replay .glyph__fill { fill: LinkText; }
-}
-
-/* Motion layer of the animated figures (MW.3). Tracks are the invisible routes particles travel;
-   halos are invisible rings a cue flashes once; particles are created by the director. None of them
-   carries information, and none is visible in the static frame. */
-.fig .track { fill: none; stroke: none; }
-.fig .halo { fill: none; stroke-width: 1.5; opacity: 0; transform-box: fill-box; transform-origin: center; pointer-events: none; }
-.fig .halo--neutral { stroke: var(--hr-color-text-secondary); }
-.fig .halo--delivered { stroke: var(--hr-color-status-success); }
-.fig .halo--retry { stroke: var(--hr-color-status-warning); }
-.fig .halo--dead { stroke: var(--hr-color-status-danger); }
-.fig .halo--accent { stroke: var(--hr-color-accent-line); }
-.fig .particle { fill: var(--hr-color-text-primary); opacity: 0; pointer-events: none; }
-.fig .particle--accent { fill: var(--hr-color-accent-line); }
-.fig .particle__trail { fill: none; stroke: var(--hr-color-text-primary); stroke-width: 2; stroke-linecap: round; opacity: 0; }

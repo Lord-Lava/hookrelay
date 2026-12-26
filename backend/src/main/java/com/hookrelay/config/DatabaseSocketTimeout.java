@@ -8,7 +8,7 @@ import java.util.OptionalInt;
 
 /**
  * The pgjdbc {@code socketTimeout} of the application pool (defect R9.1-D1, step R3.4 follow-up):
- * where it is configured and which values pgjdbc 42.7.15 honours. pgjdbc applies the setting only
+ * where it is configured and which values pgjdbc 42.7.14 honours. pgjdbc applies the setting only
  * when it is greater than 0 and multiplies it by 1000 as an {@code int}, so a negative value
  * silently disables it and a value above {@value #MAX_SECONDS} overflows; {@link
  * DatabaseSocketTimeoutValidator} and production rule CFG-17 ({@link ProductionConfigurationGuard})

@@ -17,7 +17,6 @@ import { listEndpoints } from '#server/dal/endpoints.ts';
 import { load } from '#server/dal/pages.ts';
 import { loadProjectContext, projectParam } from '#server/dal/project-pages.ts';
 import { can } from '#server/permissions.ts';
-import { brand } from '#lib/brand.ts';
 
 import styles from '../operations.module.css';
 import { createEndpointAction } from './actions.ts';
@@ -121,7 +120,7 @@ export default async function EndpointsPage({ params, searchParams }: Props) {
       <PageHeader title={title} crumbs={crumbs} />
       {list}
       {empty ? (
-        <EmptyState icon={Webhook} title="No endpoints yet" text={`An endpoint is the HTTPS URL ${brand.productName} delivers your events to. An owner, admin or developer can add one.`} />
+        <EmptyState icon={Webhook} title="No endpoints yet" text="An endpoint is the HTTPS URL HookRelay delivers your events to. An owner, admin or developer can add one." />
       ) : null}
     </PageStatusProvider>
   );

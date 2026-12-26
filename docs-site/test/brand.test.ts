@@ -2,19 +2,10 @@
 // appears literally in this file: the fixtures build it from src/brand.ts or from two halves, so
 // this file passes the check it tests.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { describe, test } from 'node:test';
 import { applyBrand, applyBrandTokens, brand, wireContract } from '../src/brand.ts';
-import { brandNames, brandPatterns, check, findings, normalise } from '../scripts/check-brand.ts';
-import { REPO_ROOT } from '../scripts/lib/paths.ts';
+import { brandNames, check, findings, normalise } from '../scripts/check-brand.ts';
 import { tree } from './support.ts';
-
-/** The cases the repository-wide check's matcher (scripts/brand_registry.py) runs too. */
-interface MatcherFixture {
-  names: { names: string[]; domains: string[] };
-  cases: { name: string; text: string; findings: [number, string][] }[];
-}
 
 const NAME = ['Hook', 'Relay'].join('');
 
@@ -155,22 +146,6 @@ describe('brand check', () => {
 
     // When / Then
     assert.deepEqual(check(root, { 'src/brand.ts': 'the module' }), []);
-  });
-});
-
-describe('shared matcher cases', () => {
-  test('givenSharedFixture_whenMatched_thenEveryCaseAgreesWithTheRepositoryCheck', () => {
-    // Given: brand/test-fixtures/brand-matcher.json, a fictitious brand
-    const fixture = JSON.parse(readFileSync(path.join(REPO_ROOT, 'brand', 'test-fixtures', 'brand-matcher.json'), 'utf8')) as MatcherFixture;
-    const patterns = brandPatterns(fixture.names);
-    for (const entry of fixture.cases) {
-      // When
-      const found = findings(entry.text, patterns).map((finding) => [finding.line, finding.match]);
-
-      // Then
-      assert.deepEqual(found, entry.findings, entry.name);
-    }
-    assert.ok(fixture.cases.length >= 20);
   });
 });
 

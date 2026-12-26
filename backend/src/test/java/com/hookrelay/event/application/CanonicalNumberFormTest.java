@@ -57,7 +57,7 @@ class CanonicalNumberFormTest {
 
   static Stream<Arguments> mappers() {
     return Stream.of(
-        Arguments.of("Jackson 3.1.9 defaults", JsonMapper.builder().build(), DoubleNode.class),
+        Arguments.of("Jackson 3.1.7 defaults", JsonMapper.builder().build(), DoubleNode.class),
         Arguments.of(
             "DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS (the configured key)",
             JsonMapper.builder().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).build(),

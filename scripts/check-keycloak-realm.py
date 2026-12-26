@@ -50,14 +50,8 @@ Rules (each prints "<file>: <rule>: <detail>"):
                       holder-of-key-enforcer executor (D-A15)
   no-secrets          no key named secret, password, credentials or ending in secret or password has a
                       value, and the file defines no users
-  brand-names         the realm's displayName and the client names of hookrelay-dashboard ("<name>
-                      dashboard") and hookrelay-backend-admin ("<name> backend user administration")
-                      take the name from the brand registry: the token @BRAND_PRODUCT_NAME@ in the
-                      template (render-realm.py replaces it), productName of brand/brand.json in the
-                      local file (scripts/build-brand.py writes it)
-  local-drift         the local file equals the template, with the registry's product name for its
-                      token, except for the dashboard origin (http://localhost:3001) and verifyEmail
-                      false
+  local-drift         the local file equals the template except for the dashboard origin
+                      (http://localhost:3001) and verifyEmail false
 
 Usage: scripts/check-keycloak-realm.py [--file FILE --profile deploy|local]. Exit status 1 on any
 violation. Standard library only.
@@ -68,16 +62,11 @@ import sys
 from collections import namedtuple
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import brand_registry  # noqa: E402
-
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / 'deploy' / 'keycloak' / 'realm' / 'hookrelay-realm.json'
 LOCAL = ROOT / 'config' / 'keycloak' / 'hookrelay-realm.local.json'
 DASHBOARD_ORIGINS = {'deploy': '@HOOKRELAY_DASHBOARD_ORIGIN@', 'local': 'http://localhost:3001'}
 VERIFY_EMAIL = {'deploy': True, 'local': False}
-BRAND_TOKEN = '@BRAND_PRODUCT_NAME@'
-CLIENT_NAMES = {'hookrelay-dashboard': '{name} dashboard', 'hookrelay-backend-admin': '{name} backend user administration'}
 
 Violation = namedtuple('Violation', 'rule detail')
 
@@ -388,36 +377,17 @@ def check_secrets(realm):
     return found
 
 
-def display_name(profile):
-    """The name a realm file must carry: the render token in the template, the registry's in the local file."""
-    return BRAND_TOKEN if profile == 'deploy' else brand_registry.load_brand()['productName']
-
-
-def check_brand_names(realm, profile):
-    name = display_name(profile)
-    problems = []
-    if realm.get('displayName') != name:
-        problems.append(Violation('brand-names', f'displayName must be {name!r}'))
-    for client_id, pattern in CLIENT_NAMES.items():
-        found = clients(realm).get(client_id)
-        if found is not None and found.get('name') != pattern.format(name=name):
-            problems.append(Violation('brand-names', f'{client_id}: name must be {pattern.format(name=name)!r}'))
-    return problems
-
-
 def check_realm(realm, profile):
     """Every rule for one parsed realm file; profile is deploy or local."""
     if not isinstance(realm, dict):
         return [Violation('realm-settings', 'the file is not a JSON object')]
     return (check_keys(realm) + check_settings(realm, profile) + check_default_roles(realm) + check_required_actions(realm)
             + check_dashboard(realm, profile) + check_backend_admin(realm) + check_clients(realm)
-            + check_client_policies(realm) + check_secrets(realm) + check_brand_names(realm, profile))
+            + check_client_policies(realm) + check_secrets(realm))
 
 
 def check_local_drift(template, local):
     """The local file must equal the template apart from its two local exemptions."""
-    name = display_name('local')
-    template = json.loads(json.dumps(template).replace(BRAND_TOKEN, json.dumps(name)[1:-1]))
     normalised = json.loads(json.dumps(local).replace(DASHBOARD_ORIGINS['local'], DASHBOARD_ORIGINS['deploy']))
     normalised['verifyEmail'] = template.get('verifyEmail')
     if normalised != template:

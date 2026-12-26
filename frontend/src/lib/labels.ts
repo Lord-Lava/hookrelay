@@ -1,7 +1,6 @@
 // Type-only (the generated contract types): erased from every bundle, so no code of src/server
 // reaches a client component that imports this module.
 import type { components } from '#server/backend/types.gen.ts';
-import { brand } from '#lib/brand.ts';
 
 /**
  * Status labels of docs/design/dashboard.md section D.7: the text is always present, and the tone
@@ -124,8 +123,8 @@ export function attemptOutcomeLabel(outcome: string): StatusLabel {
 }
 
 const DNS = 'The host name could not be resolved (retried).';
-const INTERNAL_RETRY = `${brand.productName} retried internally before the attempt could finish or start.`;
-const NOT_PREPARED = `${brand.productName} could not prepare the request (retried after about 60 seconds).`;
+const INTERNAL_RETRY = 'HookRelay retried internally before the attempt could finish or start.';
+const NOT_PREPARED = 'HookRelay could not prepare the request (retried after about 60 seconds).';
 
 /**
  * The error-code legend of design section F.6: the codes of the backend (`DeliveryErrorCodes`,
@@ -148,7 +147,7 @@ const ERROR_CODES: Readonly<Record<string, string>> = {
   DNS_INTERRUPTED: DNS,
   DNS_CAPACITY_UNAVAILABLE: DNS,
   TRANSPORT_FAILURE: 'The connection was refused, reset or returned no valid response (retried).',
-  SSRF_REJECTED: `The URL or its address is not allowed by ${brand.productName}'s outbound policy (permanent).`,
+  SSRF_REJECTED: "The URL or its address is not allowed by HookRelay's outbound policy (permanent).",
   RETRY_EXHAUSTED: 'Every attempt of the cycle failed.',
   RETRY_HORIZON_EXPIRED: 'No retry fitted before the cycle deadline.',
   ENDPOINT_DISABLED_HORIZON_EXPIRED: 'The cycle deadline passed while the endpoint was disabled.',
@@ -157,7 +156,7 @@ const ERROR_CODES: Readonly<Record<string, string>> = {
   LEASE_BUDGET_EXHAUSTED: INTERNAL_RETRY,
   WORKER_SATURATED: INTERNAL_RETRY,
   SIGNING_UNAVAILABLE: NOT_PREPARED,
-  FANOUT_BODY_MISSING: `${brand.productName} could not prepare the request because the delivery's stored body is missing (permanent).`,
+  FANOUT_BODY_MISSING: "HookRelay could not prepare the request because the delivery's stored body is missing (permanent).",
   PREFLIGHT_FAILED: NOT_PREPARED,
 };
 
@@ -216,12 +215,12 @@ export function auditActionLabel(action: string): AuditActionLabel {
 
 /**
  * An audit row's actor (docs/FRONTEND_PLAN.md F.7 H, design E.19): a user's email, "Deleted user"
- * for a user without one (account deletion pending or done), the product name for the system and
+ * for a user without one (account deletion pending or done), "HookRelay" for the system and
  * "Operator" for the operator.
  */
 export function auditActorLabel(actor: { readonly type: string; readonly email: string | null }): string {
   if (actor.type === 'SYSTEM') {
-    return brand.productName;
+    return 'HookRelay';
   }
   if (actor.type === 'OPERATOR') {
     return 'Operator';

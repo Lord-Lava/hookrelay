@@ -64,15 +64,13 @@ LABEL org.opencontainers.image.title="hookrelay-api" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.version="${APP_VERSION}"
 # Ubuntu security fixes newer than the pinned Temurin JRE 25.0.5+8 Noble base (Trivy on
-# hookrelay-api): glibc (libc6, libc-bin, locales; CVE-2026-136270 / USN-9730-1) and shadow (login,
-# passwd; CVE-2026-150246, CI run 50794762077). The floors make the build fail rather than ship an
-# unfixed package.
+# hookrelay-api, CVE-2026-136270 / USN-9730-1): glibc (libc6, libc-bin, locales). The floors make
+# the build fail rather than ship an unfixed package.
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get update; \
-    apt-get install -y --no-install-recommends --only-upgrade libc-bin libc6 locales login passwd; \
-    for floor in libc-bin=2.39-0ubuntu8.13 libc6=2.39-0ubuntu8.13 locales=2.39-0ubuntu8.13 \
-        login=1:4.13+dfsg1-4ubuntu3.4 passwd=1:4.13+dfsg1-4ubuntu3.4; do \
+    apt-get install -y --no-install-recommends --only-upgrade libc-bin libc6 locales; \
+    for floor in libc-bin=2.39-0ubuntu8.13 libc6=2.39-0ubuntu8.13 locales=2.39-0ubuntu8.13; do \
         installed=$(dpkg-query -W -f='${Version}' "${floor%%=*}"); \
         dpkg --compare-versions "$installed" ge "${floor#*=}" || { echo "${floor%%=*} $installed is below ${floor#*=}" >&2; exit 1; }; \
     done; \

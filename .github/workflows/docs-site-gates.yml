@@ -24,12 +24,9 @@ name: Docs site gates
 # docs-site/sample-images.trivyignore.yaml; the database cache is restored, never saved);
 # docs-site-e2e serves the build with its generated headers and runs axe, CSP-violation,
 # foreign-request, keyboard, reflow and performance-budget checks in Chromium and Firefox in the
-# pinned Playwright image, and Lighthouse (the scores and budget of Section 10) on every page in
-# the same image's Chromium, after a self-test that must fail an over-budget fixture page; the
-# three run at the same time, one matrix leg each (check: chromium, firefox and lighthouse, each on
-# its own runner with the same build; fail-fast off, so one leg's failure never stops another), and
-# the job succeeds only when every leg did. Lighthouse results stay in the lighthouse leg's
-# artifact and are never uploaded anywhere else.
+# pinned Playwright image, then Lighthouse (the scores and budget of Section 10) on every page in
+# the same image's Chromium, after a self-test that must fail an over-budget fixture page;
+# Lighthouse results stay in the job's artifacts and are never uploaded anywhere else.
 # docs-site-deploy-tools installs the deploy jobs' Wrangler tree (docs-site/deploy/, step DD.5) the
 # same way and runs its signature check, npm ls --all and the audit gate.
 # ASTRO_TELEMETRY_DISABLED=1 everywhere; no npm cache is restored.
@@ -181,21 +178,11 @@ jobs:
             backend/build/reports/trivy-secrets.json
           retention-days: 14
   docs-site-e2e:
-    # One leg per check (see the header): the Playwright suite of one browser project, or Lighthouse.
-    # The legs share nothing but the docs-site job's build artifact, so they run in parallel; they
-    # ran one after the other in a single job before (about 7 and 4.5 minutes).
     needs: docs-site
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        check:
-          - chromium
-          - firefox
-          - lighthouse
     defaults:
       run:
         working-directory: docs-site
@@ -214,24 +201,18 @@ jobs:
         with:
           name: docs-site-dist
           path: docs-site/dist
-      - name: Axe, CSP violations, foreign requests, keyboard, reflow and budget in ${{ matrix.check }}
-        # The project of playwright.config.ts named by the leg; the two browser legs together run
-        # every test of e2e/ in both projects, as the single job did.
-        if: matrix.check != 'lighthouse'
-        env:
-          PROJECT: ${{ matrix.check }}
-        run: scripts/e2e-in-container.sh --project "$PROJECT"
+      - name: Axe, CSP violations, foreign requests, keyboard, reflow and budget in Chromium and Firefox
+        run: scripts/e2e-in-container.sh
       - name: Lighthouse scores and budget on every page (self-test on an over-budget fixture first)
         # Section 10 (D-DD15 as amended on 2026-12-12): performance, accessibility, best practices
         # and SEO of at least 95 each in mobile emulation, and the byte budget; offline, in the
-        # Playwright image's Chromium. Results: docs-site/build/lighthouse/. A leg of its own, so it
-        # runs whatever the Playwright legs' outcome, as it did after a failed suite before.
-        if: matrix.check == 'lighthouse'
+        # Playwright image's Chromium. Results: docs-site/build/lighthouse/.
+        if: ${{ !cancelled() }}
         run: scripts/lighthouse-in-container.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: docs-site-e2e-${{ matrix.check }}
+          name: docs-site-e2e
           path: |
             docs-site/build/e2e/
             docs-site/build/lighthouse/

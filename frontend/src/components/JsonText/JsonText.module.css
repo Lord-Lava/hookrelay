@@ -11,7 +11,7 @@
   padding: var(--hr-space-4);
   overflow: auto;
   border-radius: var(--hr-radius-md);
-  background: var(--hr-color-surface-hover);
+  background: var(--hr-color-surface-sunken);
   font-family: var(--hr-font-mono);
   font-size: var(--hr-font-size-sm);
   line-height: var(--hr-line-height-sm);

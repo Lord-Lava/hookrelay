@@ -470,41 +470,6 @@ class CheckKeycloakRealmTest(unittest.TestCase):
         # Then
         self.assertIn('client-policies', rules(violations))
 
-    # ==================== BRAND NAMES ====================
-
-    def test_givenTemplateWithLiteralDisplayName_whenChecked_thenBrandNamesViolation(self):
-        # Given: the template must take the name from the registry (render-realm.py's token)
-        realm = template()
-        realm['displayName'] = 'Literal Name'
-
-        # When
-        violations = check.check_realm(realm, 'deploy')
-
-        # Then
-        self.assertIn('brand-names', rules(violations))
-
-    def test_givenClientNameWithoutBrandToken_whenChecked_thenBrandNamesViolation(self):
-        # Given
-        realm = template()
-        client(realm, 'hookrelay-dashboard')['name'] = 'Literal dashboard'
-
-        # When
-        violations = check.check_realm(realm, 'deploy')
-
-        # Then
-        self.assertIn('brand-names', rules(violations))
-
-    def test_givenLocalDisplayNameOtherThanTheRegistry_whenChecked_thenBrandNamesViolation(self):
-        # Given
-        local = copy.deepcopy(LOCAL)
-        local['displayName'] = 'Other Name'
-
-        # When
-        violations = check.check_realm(local, 'local')
-
-        # Then
-        self.assertIn('brand-names', rules(violations))
-
     # ==================== REPOSITORY FILES ====================
 
     def test_givenRepositoryRealmFiles_whenChecked_thenNoViolation(self):

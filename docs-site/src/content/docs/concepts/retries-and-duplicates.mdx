@@ -5,7 +5,6 @@ since: 0.3.1
 ---
 
 import Claim from '../../../components/Claim.astro';
-import Since from '../../../components/Since.astro';
 
 ## At-least-once delivery
 
@@ -28,7 +27,6 @@ import Since from '../../../components/Since.astro';
 <Claim id="only-2xx-delivered" /> <Claim id="retried-outcomes" />
 
 <Claim id="retry-schedule" /> <Claim id="retry-intervals" /> <Claim id="retry-after" />
-<Since version="0.4.2"><Claim id="project-start-rate-delay" /></Since>
 <Claim id="attempt-resigned" />
 
 When the cycle ends without a successful attempt, the delivery is dead-lettered and can be

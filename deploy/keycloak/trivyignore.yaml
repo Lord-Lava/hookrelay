@@ -1,6 +1,6 @@
 # Trivy exceptions for hookrelay-keycloak, the dashboard sign-in image built from
 # deploy/keycloak/Dockerfile (step A.1 of docs/AUTH_PLAN.md; record: docs/dependency-review.md,
-# "Keycloak 26.8.2" and "Image and npm advisories of 2026-12-26").
+# "Keycloak 26.8.2").
 #
 # STATUS: APPROVED by the maintainer on 2026-12-06 (the first scan of the image, CI run 47678878411
 # on pull request #48; the maintainer chose reviewed, expiring exceptions; AGENTS.md section 4.5).
@@ -10,14 +10,23 @@
 #
 # Scope. scripts/scan-containers.sh loads this file only for an image named hookrelay-keycloak
 # (verify.yml and release.yml pass it); the application image is never scanned with an ignore file.
-# Source: Trivy 0.76.2 on CI run 47678878411. The entry is a HIGH advisory in the official
-# quay.io/keycloak/keycloak image, which HookRelay re-packages with `kc.sh build` only; the image has no
-# package manager, so a fix comes from a Keycloak rebuild or release. On 2026-12-26 the pin moved to
-# 26.8.4 (rebuild 26.8.4-2, sha256:d6fa62cd…), which ships fixed Guava and glibc packages, so those two
-# entries were deleted; its java-21-openjdk-headless has the same version, so the entry below still
-# matches. It is scoped to that exact version and expires on 2027-01-04: re-run the scan monthly, take
-# Keycloak's newer digest, and drop or re-review it.
+# Source: Trivy 0.76.2 on CI run 47678878411. Every entry is a HIGH advisory in the official
+# quay.io/keycloak/keycloak:26.8.2 image (first reviewed on digest sha256:7e66a96e…, rebuild 26.8.2-3 of
+# 2026-11-19, the newest image of the newest release on 2026-12-06; on 2026-12-11 the pin moved to
+# Keycloak's rebuild 26.8.2-4 of 2026-12-07, sha256:b12c63c2…, whose only package change is sqlite-libs 3.34.1-12.el9_9, so the
+# three sqlite-libs entries were removed), which HookRelay re-packages with
+# `kc.sh build` only; the image has no package manager, so a fix comes from a Keycloak rebuild or
+# release. Each entry is scoped to the exact package version, so it stops matching once Keycloak
+# ships a fixed package, and expires on 2027-01-04 (the glibc entry on 2027-01-13): re-run the scan
+# monthly, take Keycloak's newer digest, and drop or re-review the rest.
 vulnerabilities:
+  - id: CVE-2026-102554
+    paths: [opt/keycloak/lib/lib/main/com.google.guava.guava-33.6.0-jre.jar]
+    purls:
+      - pkg:maven/com.google.guava/guava@33.6.0-jre
+    statement: >-
+      HIGH, memory exhaustion when Java deserialization reads crafted CompactHashMap, CompactHashSet or MapMakerInternalMap objects; Keycloak does not Java-deserialize Guava collections from untrusted input (upstream issue keycloak/keycloak#54855, labelled status/not-vulnerable, backport to 26.8 planned), HookRelay adds no extension, and the container has a 1,024 MiB memory limit. Fixed in Guava 33.7.2.
+    expired_at: 2027-01-04
   # deploy/bin/deploy.sh refuses KEYCLOAK_SMTP_ENABLED=true while a statement says "Re-review before
   # SMTP", "pending", "proposed", "not approved", "not yet approved" or "withdrawn", or mentions SMTP,
   # egress, the Internet, outbound traffic, a relay or mail without the sentence "APPROVED by the
@@ -33,3 +42,11 @@ vulnerabilities:
     statement: >-
       HIGH, the JDK still trusts eMudhra intermediate CA certificates that should be distrusted; Red Hat marks it will_not_fix, and Trivy matches the package version, so the finding outlives the mitigation below. Exposure with SMTP on (re-reviewed 2026-12-12 for Resend, AUTH_PLAN Q-A03; SMTP on the beta and staging, never production, D-A24): Keycloak opens TLS to smtp.resend.com:465 (implicit TLS) through kc-egress, which the host policy limits to TCP 465 on public addresses; a mis-issued certificate chaining to eMudhra would let an on-path attacker read verification and password-reset links and the relay's API key. Mitigation (D-A21): the final stage of deploy/keycloak/Dockerfile deletes the one eMudhra root (emSign Root CA - G1) from the image's Java trust store, the store Keycloak's truststore SPI hands to its SMTP client, and adds to the JDK's blocked.certs the seven eMudhra-branded intermediates that Sectigo's USERTrust RSA and ECC roots, still trusted, certify (not revoked, valid to 2029-05-13; a PKIX validation in the built image answers "Untrusted certificate" for each); the build fails unless exactly one root is removed and every fingerprint is blocked, and scripts/check-keycloak-trust.py checks the built image in CI and the running one in the live smoke. configure-realm.sh refuses to write SMTP settings while the running image still trusts eMudhra. CCADB check, the maintainer's condition (the public report AllCertificateRecordsCSVFormatv4, read 2026-12-12, against the built image's trust-store listing): 162 records of eMudhra and emSign (16 roots, 146 intermediates); the only parents that are not eMudhra roots are USERTrust RSA and ECC (those seven intermediates, blocked) and AAA Certificate Services (32 intermediates, all revoked, whose root this image's trust store does not hold; the build and scripts/check-keycloak-trust.py fail if it does). Walking every eMudhra record upwards through parent links and key identifiers (cross-certificates included, revocation ignored), no eMudhra intermediate reaches a root the image trusts beyond the seven blocked. Hostname verification stays on (tls-hostname-verifier DEFAULT, never overridden; scripts/verify-compose-prod.py refuses trust options and mounts). smtp.resend.com's certificate is issued by Amazon Trust Services, per Certificate Transparency logs on 2026-12-12; the realm has no identity provider and no remote JWKS URL, and HookRelay's backend validates tokens on its own Java 25 runtime. Residual: an eMudhra-branded intermediate certified by another trusted root after the CCADB snapshot of 2026-12-12 (re-check the CCADB at each re-review). Owner: maintainer. APPROVED by the maintainer on 2026-12-12. Removal: a Keycloak image whose JDK distrusts these intermediates; delete this entry and the Dockerfile's distrust list in that pull request.
     expired_at: 2027-01-04
+  - id: CVE-2026-136270
+    purls:
+      - pkg:rpm/redhat/glibc@2.34-290.el9_9
+      - pkg:rpm/redhat/glibc-common@2.34-290.el9_9
+      - pkg:rpm/redhat/glibc-langpack-en@2.34-290.el9_9
+    statement: >-
+      HIGH (RHEL 9: RHSA-2026:110819, glibc 2.34-290.el9_9.2 of 2026-12-09; RHEL 10: RHSA-2026:110775; USN-9730-1), OUTPUT_CHARSET environment-variable handling in gettext() for privileged AT_SECURE programs; Red Hat: the attacker must influence the environment and be able to execute setuid programs (CVSS 3.1 7.8, local). quay.io/keycloak/keycloak:26.8.2 ships no package manager and has no rebuild with the fixed glibc yet: on 2026-12-12 no Keycloak release after 26.8.2 exists (GitHub releases, Quay tags), the newest image is still the 26.8.2-4 rebuild of 2026-12-07 (2.34-290.el9_9 on amd64 and arm64), and Trivy's database of 2026-12-12 reports this CVE for these packages again. The UBI 9 images of 2026-12-10 carry 2.34-290.el9_9.2, and Keycloak rebuilds its images once a base fix exists (keycloak/keycloak#55644). The container guide's two-stage RPM pattern is documented for adding packages, not for upgrading a base package such as glibc, and its COPY of the installroot would replace the image's RPM database, so it is not used. Not reachable: the image has no setuid or setgid file and no file capability (the official image and the image built from deploy/keycloak/Dockerfile, amd64 and arm64, 2026-12-12), so no program in it runs privileged or in AT_SECURE mode; Keycloak runs as 1000:0 with a read-only root file system, all capabilities dropped, no-new-privileges, and no published host port (reachable only on the internal edge network behind Caddy). Reviewed 2026-12-09, re-reviewed 2026-12-12 (owner: maintainer); the renewal to 2027-01-13 is APPROVED by the maintainer on 2026-12-12. Removal condition: pin a rebuilt upstream Keycloak digest carrying a UBI 9 glibc rebuild, and delete this entry in that same PR.
+    expired_at: 2027-01-13

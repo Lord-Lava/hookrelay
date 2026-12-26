@@ -39,7 +39,7 @@ import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
  * docs/AUTH_PLAN.md}, H.2; ADR-029).
  *
  * <p>Keys. Nimbus {@link JWKSourceBuilder} (nimbus-jose-jwt 10.9.1, the version Spring Security
- * 7.1.4 resolves; method names and millisecond units checked in its source): a cache of {@code
+ * 7.1.2 resolves; method names and millisecond units checked in its source): a cache of {@code
  * jwks-cache-ttl}, refresh-ahead off (no background executor: the only fetches are the ones a
  * request triggers), rate limiting with {@code jwks-min-refetch-interval} (at most two fetches per
  * interval, so an unknown-{@code kid} flood costs two fetches), outage tolerance of {@code
@@ -139,7 +139,7 @@ public class ConsoleJwtDecoderFactory {
 
   /**
    * Refuses a token without {@code iat} before Spring Security converts its claims: {@code
-   * MappedJwtClaimSetConverter} (7.1.4) fills a missing {@code iat} with {@code exp} minus one
+   * MappedJwtClaimSetConverter} (7.1.2) fills a missing {@code iat} with {@code exp} minus one
    * second, which would defeat the {@code iat} validator below and push the provisioning watermark
    * ahead of the token's real issue time.
    */

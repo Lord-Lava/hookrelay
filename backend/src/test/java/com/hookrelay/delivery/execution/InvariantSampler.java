@@ -132,18 +132,13 @@ final class InvariantSampler implements AutoCloseable {
     return new InvariantSampler(jdbc, poolByOwner, interval);
   }
 
-  /**
-   * Largest {@code IN_PROGRESS} count observed for {@code owner}, 0 if never seen; fails with the
-   * first violation if sampling has stopped at one.
-   */
+  /** Largest {@code IN_PROGRESS} count observed for {@code owner}, 0 if never seen. */
   int maxInFlight(String owner) {
-    requireNoViolation();
     return maxInFlightByOwner.getOrDefault(owner, 0);
   }
 
   /** Largest number of rows observed with {@code last_error_code = 'WORKER_SATURATED'}. */
   int maxWorkerSaturatedRows() {
-    requireNoViolation();
     return maxWorkerSaturatedRows.get();
   }
 
@@ -158,7 +153,7 @@ final class InvariantSampler implements AutoCloseable {
         + " maxInFlight="
         + new HashMap<>(maxInFlightByOwner)
         + " maxWorkerSaturatedRows="
-        + maxWorkerSaturatedRows.get()
+        + maxWorkerSaturatedRows()
         + " violation="
         + violation.get();
   }
@@ -178,17 +173,6 @@ final class InvariantSampler implements AutoCloseable {
     String first = violation.get();
     if (first != null) {
       throw new AssertionError("Execution invariant violated: " + first);
-    }
-  }
-
-  /**
-   * Sampling stops at the first violation, so a maximum read after one is incomplete: fail with the
-   * violation instead of letting a scenario fail later on a smaller count without its reason.
-   */
-  private void requireNoViolation() {
-    String first = violation.get();
-    if (first != null) {
-      throw new AssertionError("Execution invariant violated: " + first + " (" + summary() + ")");
     }
   }
 

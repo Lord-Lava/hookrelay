@@ -154,9 +154,7 @@ Given the `webhook-id`, `webhook-timestamp` and `webhook-signature` headers and 
   retries about 10 s, 1 min, 5 min, 30 min, 2 h, 5 h and 10 h apart (each within +/-50 %), the
   last one about 17.6 hours after the first and always within 24 hours of the cycle's start. The
   gap is from the start of one attempt to the start of the next; an attempt that takes longer than
-  a second, or a backlog of earlier deliveries to the same endpoint, makes it longer. So do the
-  dispatcher's per-project limits on attempts started per second and in flight: while the sending
-  project's due deliveries exceed them, a retry can start later than its scheduled time. A
+  a second, or a backlog of earlier deliveries to the same endpoint, makes it longer. A
   `Retry-After` up to 1 hour is honoured, also when the response body after it cannot be read or is
   cut off by the deadline: the next attempt is not made before the time it asks for
   (delay-seconds count from when HookRelay received the response), unless the cycle's 24-hour

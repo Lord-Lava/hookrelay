@@ -78,9 +78,7 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
                         proxies only to backend:8080 and strips client forwarded headers; Caddy's own
                         503 answers the API's database problem (R9.2-D2) and its own 413, 502 and
                         504 keep their status and empty body with the edge headers (a header-only error
-                        route, follow-up of R9.2-D2); the smoke Caddyfile shares the same site snippet;
-                        the caddy service's CPU limit is more than 0 and at most 0.5 CPU, the control that
-                        confines a handshake CPU-exhaustion attack to the edge (CVE-2026-97044)
+                        route, follow-up of R9.2-D2); the smoke Caddyfile shares the same site snippet
   caddy-dashboard-site  the dashboard site of F.3 (H.3): HSTS, nosniff and its own Referrer-Policy
                         same-origin (never no-referrer, so never hookrelay-site.caddy), no Server or Via,
                         a body cap of at most 1MB and of at most 1KiB for /invitations/stash*, only
@@ -100,8 +98,7 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
                         outside the special-purpose ranges (kc-egress, obs, alert-egress, restore) has an
                         inbound drop that comes before every other bridge's chain
   staging-receiver      deploy/staging-receiver/compose.yml: hardened services, only its Caddy
-                        publishes 80/443, the receiver runs --plain-http, no production network, and
-                        its Caddy has a CPU cap of at most 0.5 CPU like the production edge
+                        publishes 80/443, the receiver runs --plain-http, no production network
   deploy-scripts        every shell script under deploy/ is executable and parses (bash -n)
   secret-storage        ADR-025's tmpfs decision (step R8.4b): deploy/.env.prod.example puts
                         HOOKRELAY_SECRETS_DIR under /run/ (tmpfs), render-secrets.sh has no default
@@ -477,25 +474,6 @@ def environment_of(service):
     if isinstance(environment, list):
         return dict(item.split('=', 1) if '=' in item else (item, None) for item in environment)
     return environment
-
-
-def cpu_limit_problem(service, maximum):
-    """Why the service's CPU limit (deploy.resources.limits.cpus) is not more than 0 and at most
-    maximum CPUs, or None."""
-    limits = ((service.get('deploy') or {}).get('resources') or {}).get('limits') or {}
-    try:
-        cpus = float(limits.get('cpus'))
-    except (TypeError, ValueError):
-        cpus = 0.0
-    if 0 < cpus <= maximum:
-        return None
-    return f'CPU limit is {limits.get("cpus")!r}, expected more than 0 and at most {maximum:g}'
-
-
-def configured_nano_cpus(service):
-    """The service's configured CPU limit in nano-CPUs (docker inspect's HostConfig.NanoCpus), or None."""
-    cpus = ((service.get('deploy') or {}).get('resources') or {}).get('limits', {}).get('cpus')
-    return round(float(cpus) * 1e9) if cpus else None
 
 
 def memory_limit(service):
@@ -1053,8 +1031,7 @@ def check_config(config, networks=None, addresses=None, consumers=None):
     """Every compose-level rule; returns the list of violations (empty = compliant)."""
     return (check_ports(config) + check_networks(config, networks, addresses) + check_secrets(config, consumers)
             + check_backend(config) + check_containers(config) + check_images(config) + check_postgres(config)
-            + check_readiness(config) + check_keycloak(config) + check_frontend(config) + check_caddy_mounts(config)
-            + check_caddy_cpu(config))
+            + check_readiness(config) + check_keycloak(config) + check_frontend(config) + check_caddy_mounts(config))
 
 
 # ==================== MONITORING (ADR-040; pure, scripts/test_verify_compose_prod.py) ====================
@@ -1151,9 +1128,12 @@ def check_monitoring(config, runtime_dir):
             if service.get(key):
                 problem(f'sets {key}')
         limits = ((service.get('deploy') or {}).get('resources') or {}).get('limits') or {}
-        cpu_problem = cpu_limit_problem(service, 1)
-        if cpu_problem:
-            problem(cpu_problem)
+        try:
+            cpus = float(limits.get('cpus'))
+        except (TypeError, ValueError):
+            cpus = 0.0
+        if not 0 < cpus <= 1:
+            problem(f'CPU limit is {limits.get("cpus")!r}, expected more than 0 and at most 1')
         if not limits.get('pids'):
             problem('has no process limit')
         expected = MONITORING_MOUNTS[name]
@@ -2299,25 +2279,6 @@ def check_caddy_structure(caddyfiles, files):
     return found
 
 
-# The Caddy services' CPU cap: below the 40 % base (0.8 vCPU) of the hosts' Standard_B2s_v2, so a saturated
-# edge cannot spend the CPU credits the rest of the host needs.
-CADDY_MAX_CPUS = 0.5
-
-
-def caddy_cpu_problem(service):
-    """Why the Caddy service has no CPU cap of more than 0 and at most CADDY_MAX_CPUS, or None. The cap
-    confines a CPU-exhaustion attack on the public TLS handshake to the edge (deploy/trivyignore.yaml,
-    CVE-2026-97044: Caddy 2.11.9 remains exposed to a public-edge availability issue), so
-    the services behind it keep their CPU."""
-    problem = cpu_limit_problem(service, CADDY_MAX_CPUS)
-    return f'caddy {problem} (CVE-2026-97044 compensating control)' if problem else None
-
-
-def check_caddy_cpu(config):
-    problem = caddy_cpu_problem(config.get('services', {}).get('caddy') or {})
-    return [Violation('caddy-edge', problem)] if problem else []
-
-
 def check_caddy_mounts(config):
     """Every file the Caddyfiles import is bind-mounted read-only into caddy at /etc/caddy/<file>."""
     caddy = config.get('services', {}).get('caddy') or {}
@@ -3227,7 +3188,6 @@ def check_staging_receiver(config):
         joined = set(service.get('networks') or {})
         if joined != {'receiver'}:
             found.append(Violation('staging-receiver', f'{name} joins {sorted(joined)}, expected only receiver'))
-    found += [Violation('staging-receiver', violation.detail) for violation in check_caddy_cpu(config)]
     command = (services.get('receiver') or {}).get('command') or []
     if '--plain-http' not in command:
         found.append(Violation('staging-receiver', 'the receiver does not run in --plain-http mode behind Caddy'))
@@ -3531,7 +3491,7 @@ LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live
                    'live-backend-keycloak-by-name',
                    'live-keycloak-trusted-proxy', 'live-api-without-keycloak', 'live-error-log-redaction',
                    'live-dashboard-edge', 'live-dashboard-stash-cap', 'live-dashboard-log-redaction',
-                   'live-frontend-hardening', 'live-edge-cpu-cap', 'live-monitoring', 'live-grafana', 'live-email-one-mail',
+                   'live-frontend-hardening', 'live-monitoring', 'live-grafana', 'live-email-one-mail',
                    'live-edge-own-503', 'live-alert-routed', 'live-email-failure-signal', 'live-no-secrets-in-logs')
 # The smoke's host names (compose.smoke.yml): Caddy's internal CA issues both certificates.
 API_HOST = 'api.localhost'
@@ -4493,15 +4453,9 @@ def monitoring_checks(live, helpers, report, values, rule_names):
     for name in MONITORING_USERS:
         host_config = live.inspect(name)['HostConfig']
         applied[name] = (host_config.get('Memory'), host_config.get('NanoCpus'))
-        wanted[name] = (memory_limit(resolved[name]), configured_nano_cpus(resolved[name]))
+        cpus = ((resolved[name].get('deploy') or {}).get('resources') or {}).get('limits', {}).get('cpus')
+        wanted[name] = (memory_limit(resolved[name]), round(float(cpus) * 1e9) if cpus else None)
     limits_applied = all(applied[name] == wanted[name] and None not in wanted[name] for name in MONITORING_USERS)
-    # The edge's CPU cap (rule caddy-edge), as the engine applied it.
-    caddy_nano_cpus = live.inspect('caddy')['HostConfig'].get('NanoCpus')
-    caddy_wanted = configured_nano_cpus(resolved['caddy'])
-    report.check('live-edge-cpu-cap',
-                 caddy_wanted is not None and caddy_nano_cpus == caddy_wanted
-                 and caddy_cpu_problem(resolved['caddy']) is None,
-                 f'caddy NanoCpus {caddy_nano_cpus}, configured {caddy_wanted}')
     usage = subprocess.run(['docker', 'stats', '--no-stream', '--format', '{{.Name}} {{.MemUsage}} {{.CPUPerc}}',
                             *(live.container(name) for name in MONITORING_USERS)],
                            text=True, capture_output=True, check=False, timeout=60).stdout.split('\n')

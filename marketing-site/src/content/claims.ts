@@ -1,8 +1,8 @@
-// The shared reliability-claims register at MARKETING_CONTRACT_REF (plan A.3): the site renders a
-// claim's sentence verbatim and never copies its wording. An unknown id or a claim that is not
-// published throws, so the build fails (plan COPY-1).
+// The shared reliability-claims register (docs-site/claims.json, plan A.3). The marketing site reads
+// it; it never copies a claim's wording. An unknown id or a claim that is not published throws, so
+// the build fails (plan COPY-1).
+import register from '../../../docs-site/claims.json';
 import { applyBrandTokens } from '../config/site.ts';
-import { contractFile } from './contract.ts';
 
 export interface Claim {
   id: string;
@@ -10,7 +10,7 @@ export interface Claim {
   status: string;
 }
 
-export const claims: readonly Claim[] = (JSON.parse(contractFile('docs-site/claims.json')) as { claims: Claim[] }).claims;
+export const claims: readonly Claim[] = register.claims;
 
 export function publishedClaim(id: string): Claim {
   const claim = claims.find((entry) => entry.id === id);

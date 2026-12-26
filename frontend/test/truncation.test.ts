@@ -6,7 +6,7 @@ import type { TruncationEnvironment } from '#components/TruncatedText/truncation
 
 // TruncatedText's measurement (F.9 PR reviews 2 and 6): a value is a Tab stop with a description and
 // a tooltip only while it is cut, measured again when its box changes and when web fonts finish
-// loading (the web font's swap widens the text without changing a box already at its maximum width).
+// loading (the Inter swap widens the text without changing a box already at its maximum width).
 
 /** An element whose widths the test sets. */
 function element(scrollWidth: number, clientWidth: number): Element & { scrollWidth: number; clientWidth: number } {
@@ -86,7 +86,7 @@ describe('truncation', () => {
     const reports: boolean[] = [];
     watchTruncation(value, (cut) => reports.push(cut), fake.env);
 
-    // When: the web font loads and the text is wider, the box unchanged
+    // When: Inter loads and the text is wider, the box unchanged
     value.scrollWidth = 340;
     fake.fontsLoaded();
     fake.ready();
