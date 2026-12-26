@@ -258,12 +258,13 @@ reader parses. Whichever of the two changes merges second does the following:
 4. The marketing rebrand test joins the rehearsal.
 
 The registry holds what an `llms.txt` index (MW-Q30, decided 2026-12-16: generated at build time and
-published on each site at its public launch, only while that site's indexing flag is true) needs: the product name, each
-site's description (`docs.siteDescription`, `marketing.description`), the origins (the docs host
-and `marketing.origin`) and the indexing flags, so a file is published only while its site's flag is
-`true`. Today the documentation module exports the name, the description and the origins; the
-marketing site reads its values once step 1 above generates its module. Neither site has an
-`llms.txt` yet.
+published on each site at its public launch, only while that site's indexing flag is true) needs: the
+product name, each site's description (`docs.siteDescription`, `marketing.description`), the origins
+(the docs host and `marketing.origin`) and the indexing flags. The documentation site generates its
+index from `docs.siteTitle`, `docs.siteDescription` and the docs host through its brand module
+(`docs-site/scripts/llms-txt.ts`) and publishes it only in an indexable build (`docs-site/src/launch.ts`
+and the build's `release.json`; `indexing.docs` records the same launch for the registry). The
+marketing site reads its values once step 1 above generates its module.
 
 ## Rebrand procedure
 

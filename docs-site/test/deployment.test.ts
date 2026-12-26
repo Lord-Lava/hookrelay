@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { check, MISSING_PATH, NOT_FOUND_CACHE_CONTROL, policyInvariantProblems, productionOrigins, requestPath, unsafeCharacter, type Fetched, type Fetcher } from '../scripts/check-deployment.ts';
 import { ASSET_CACHE_CONTROL, ASSET_PATTERN, expectedPolicy, headersFor, PAGE_HEADERS, parseHeaders } from '../scripts/lib/headers-policy.ts';
+import { origins } from '../src/brand.ts';
 
 const TAG = 'v0.3.3';
 const COMMIT = 'c'.repeat(40);
@@ -72,6 +73,54 @@ describe('post-deploy check', () => {
   test('givenTreeFiles_whenRequested_thenTheirPrettyRoutesAndThe404PageOnlyThroughAMissingPath', () => {
     assert.deepEqual(['index.html', 'api/index.html', '404.html', 'other.html', '_astro/a.js'].map(requestPath),
       ['/', '/api/', null, '/other', '/_astro/a.js']);
+  });
+
+  // ==================== LLMS.TXT (DECISION MW-Q30) ====================
+
+  /** The tree of an indexable build that publishes an llms.txt listing `urls`. */
+  function indexed(urls: string[], indexable = true): Map<string, Buffer> {
+    const files = tree();
+    files.set('release.json', Buffer.from(JSON.stringify({ tag: TAG, commit: COMMIT, preview: false, indexable })));
+    files.set('llms.txt', Buffer.from(`# Docs\n\n> Summary.\n\n## Pages\n\n${urls.map((url) => `- [Page](${url}): x\n`).join('')}`));
+    return files;
+  }
+
+  test('givenLlmsTxtListingPagesOfTheTree_whenChecked_thenEveryListedUrlIsRequestedAndPasses', async () => {
+    // Given
+    const files = indexed([`${origins.docs}/`, `${origins.docs}/api/`]);
+    const requested: string[] = [];
+
+    // When
+    const problems = await run('https://docs-project.pages.dev', host(files, (pathname) => { requested.push(pathname); }), files);
+
+    // Then
+    assert.deepEqual(problems, []);
+    assert.ok(['/', '/api/', '/llms.txt'].every((pathname) => requested.includes(pathname)), requested.join(' '));
+  });
+
+  test('givenLlmsTxtListingAPageOutsideTheTreeOrAnotherHost_whenChecked_thenFails', async () => {
+    // Given
+    const files = indexed([`${origins.docs}/gone/`, 'https://staging.example.test/api/']);
+
+    // When
+    const problems = await run('https://docs-project.pages.dev', host(files), files);
+
+    // Then
+    assert.deepEqual(problems, [
+      `deployment: llms.txt lists ${origins.docs}/gone/, which is not a page of the uploaded tree`,
+      `deployment: llms.txt lists https://staging.example.test/api/, which is not on ${origins.docs}`,
+    ].sort());
+  });
+
+  test('givenLlmsTxtInATreeThatIsNotIndexable_whenChecked_thenFails', async () => {
+    // Given
+    const files = indexed([`${origins.docs}/api/`], false);
+
+    // When
+    const problems = await run('https://docs-project.pages.dev', host(files), files);
+
+    // Then
+    assert.deepEqual(problems, ['deployment: the uploaded tree has an llms.txt but its root build is not indexable']);
   });
 
   // ==================== RED-FIRST FIXTURES OF ACCEPTANCE CRITERION 4 ====================

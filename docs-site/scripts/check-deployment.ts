@@ -24,7 +24,10 @@
 //   - every response from a pages.dev host carries X-Robots-Tag: noindex (Section 8.4), and so does
 //     every response while DIR's root build is not indexable (before the launch, DD.6);
 //   - the served release.json names the tag and the docs commit, and is not a preview; the served
-//     versions.json equals DIR's, and its latest artefact has the given SHA-256.
+//     versions.json equals DIR's, and its latest artefact has the given SHA-256;
+//   - an llms.txt (decision MW-Q30, scripts/llms-txt.ts) is in DIR only when its root build is
+//     indexable, and lists only URLs on the docs origin whose path is a page of DIR, so each listed
+//     page is one of the requests above and must answer 200 with its uploaded bytes.
 // It needs no credential and changes nothing. Exit status 1 on any problem.
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -162,6 +165,22 @@ async function pool<T>(items: readonly T[], size: number, run: (item: T) => Prom
   }));
 }
 
+/** The problems of the uploaded tree's llms.txt (none without one): see the header. */
+export function llmsProblems(files: Map<string, Buffer>, pages: ReadonlySet<string>, noindexEverywhere: boolean): string[] {
+  const index = files.get('llms.txt');
+  if (index === undefined) return [];
+  if (noindexEverywhere) return ['deployment: the uploaded tree has an llms.txt but its root build is not indexable'];
+  const problems: string[] = [];
+  for (const [, url] of index.toString('utf8').matchAll(/\]\(([^()\s]+)\)/g)) {
+    if (!url!.startsWith(`${origins.docs}/`)) {
+      problems.push(`deployment: llms.txt lists ${clean(url!)}, which is not on ${origins.docs}`);
+    } else if (!pages.has(new URL(url!).pathname)) {
+      problems.push(`deployment: llms.txt lists ${clean(url!)}, which is not a page of the uploaded tree`);
+    }
+  }
+  return problems;
+}
+
 export async function check(inputs: DeploymentInputs): Promise<string[]> {
   const problems: string[] = [];
   const origin = new URL(inputs.origin);
@@ -176,6 +195,7 @@ export async function check(inputs: DeploymentInputs): Promise<string[]> {
   const notFound = inputs.files.get('404.html');
   const requests = [...inputs.files.keys()].filter((file) => file !== '_headers').sort()
     .flatMap((file) => { const pathname = requestPath(file); return pathname === null ? [] : [{ pathname, expected: inputs.files.get(file)!, status: 200 }]; });
+  problems.push(...llmsProblems(inputs.files, new Set(requests.map((request) => request.pathname)), noindexEverywhere));
   if (notFound) requests.push({ pathname: MISSING_PATH, expected: notFound, status: 404 });
   const served = new Map<string, Buffer>();
   await pool(requests, inputs.concurrency ?? 8, async (request) => {
