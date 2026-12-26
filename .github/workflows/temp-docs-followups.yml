@@ -1,0 +1,46 @@
+name: Temporary docs follow-ups PR creation
+on:
+  push:
+    branches:
+      - ops/docs-followups-apply-20261226
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply docs follow-up and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          tr -d '[:space:]' < .tmp/docs-followups.patch.b64 | base64 --decode > "$RUNNER_TEMP/docs-followups.patch"
+          test "$(grep -c '^From [0-9a-f]\{40\} ' "$RUNNER_TEMP/docs-followups.patch")" = "1"
+          git config user.name "Snehil Sinha"
+          git config user.email "76536776+Lord-Lava@users.noreply.github.com"
+          git fetch --no-tags origin main
+          git switch -c docs/release-log-v0.4.2-postgres-major-policy FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "62aa47f5909993b3e96b2624320920914b702907"
+          git am "$RUNNER_TEMP/docs-followups.patch"
+          test "$(git rev-list --count 62aa47f5909993b3e96b2624320920914b702907..HEAD)" = "1"
+          git diff --check 62aa47f5909993b3e96b2624320920914b702907..HEAD
+          expected="$(printf '%s\n' \
+            .github/dependabot.yml \
+            brand/README.md \
+            docs/release-process.md \
+            marketing-site/test/deployment-container.test.ts | sort)"
+          actual="$(git diff-tree --no-commit-id --name-only -r HEAD~1..HEAD | sort)"
+          test "$actual" = "$expected"
+          python3 scripts/check-docs-placeholders.py
+          python3 scripts/check-brand.py
+          python3 scripts/check-config-hygiene.py
+          (cd scripts && python3 -m unittest test_release_workflow)
+          ruby -e 'require "yaml"; YAML.load_file(".github/dependabot.yml"); puts "Dependabot YAML: valid"'
+          echo "PATCH_HEAD=$(git rev-parse HEAD)"
+          echo "PATCH_TREE=$(git rev-parse 'HEAD^{tree}')"
+          git show --stat --oneline --no-renames HEAD
+          git push origin HEAD:refs/heads/docs/release-log-v0.4.2-postgres-major-policy
+          echo "PUSHED_HEAD=$(git rev-parse HEAD)"
