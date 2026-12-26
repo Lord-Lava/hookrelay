@@ -1,7 +1,8 @@
 // The lock-file policy of the marketing site (decision 134's condition): every package entry equals
 // an entry already admitted in docs-site/package-lock.json (same version, resolved URL and
 // integrity), resolves on https://registry.npmjs.org/, carries a sha512 integrity and a licence on
-// the allowlist below, and only the allowlisted optional package declares an install script.
+// the allowlist below, and only the allowlisted optional package declares an install script. The
+// "overrides" of package.json equal docs-site's, whose one value scripts/check-docs-site.py reviews.
 // The same policy applies to marketing-site/deploy (MW-D32): the waitlist Worker's Wrangler, whose
 // lock must equal docs-site/deploy's (DD.5 admitted it) entry for entry, whose manifest holds the one
 // dependency and no scripts, and whose .npmrc pins the public registry and ignore-scripts.
@@ -39,6 +40,13 @@ export function lockProblems(lock: Lock, admitted: Lock): string[] {
   return problems;
 }
 
+/** The npm overrides equal docs-site's exactly (none when docs-site has none), so one review covers both. */
+export function overrideProblems(manifest: Record<string, unknown>, admitted: Record<string, unknown>): string[] {
+  const own = JSON.stringify(manifest.overrides ?? null);
+  const other = JSON.stringify(admitted.overrides ?? null);
+  return own === other ? [] : [`package.json: overrides ${own} differ from docs-site's ${other}; ${REMEDY}`];
+}
+
 /** docs-site/deploy's licences (docs/dependency-review.md, DD.5): the site's plus Wrangler's dual licence. */
 export const DEPLOY_LICENCES = new Set([...LICENCES, 'MIT OR Apache-2.0']);
 /** The deploy packages that declare an install script; none runs (ignore-scripts), and workerd and
@@ -72,9 +80,11 @@ export function deployProblems(lock: Lock, admitted: Lock, manifest: Record<stri
 if (import.meta.main) {
   const site = path.resolve(import.meta.dirname, '..');
   const read = (file: string): Lock => JSON.parse(readFileSync(file, 'utf8')) as Lock;
+  const manifest = (file: string): Record<string, unknown> => JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
   process.exitCode = report('check-lock', [
     ...lockProblems(read(path.join(site, 'package-lock.json')), read(path.join(site, '..', 'docs-site', 'package-lock.json'))),
+    ...overrideProblems(manifest(path.join(site, 'package.json')), manifest(path.join(site, '..', 'docs-site', 'package.json'))),
     ...deployProblems(read(path.join(site, 'deploy', 'package-lock.json')), read(path.join(site, '..', 'docs-site', 'deploy', 'package-lock.json')),
-      JSON.parse(readFileSync(path.join(site, 'deploy', 'package.json'), 'utf8')) as Record<string, unknown>, readFileSync(path.join(site, 'deploy', '.npmrc'), 'utf8')),
+      manifest(path.join(site, 'deploy', 'package.json')), readFileSync(path.join(site, 'deploy', '.npmrc'), 'utf8')),
   ]);
 }

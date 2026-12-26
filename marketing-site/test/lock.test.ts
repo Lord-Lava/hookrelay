@@ -3,7 +3,7 @@
 // integrity hash and a licence on the allowlist.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { lockProblems, type Lock } from '../scripts/check-lock.ts';
+import { lockProblems, overrideProblems, type Lock } from '../scripts/check-lock.ts';
 
 const entry = { version: '1.0.0', resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz', integrity: 'sha512-AAA', license: 'MIT' };
 const admitted: Lock = { packages: { '': {}, 'node_modules/a': entry } };
@@ -28,4 +28,13 @@ test('givenMirrorUrlOrMissingIntegrityOrLicence_whenChecked_thenEachFails', () =
   const problems = lockProblems({ packages: { '': {}, 'node_modules/a': { ...entry, resolved: 'https://mirror.example/a.tgz', integrity: '', license: 'SSPL-1.0' } } },
     { packages: { 'node_modules/a': { ...entry, resolved: 'https://mirror.example/a.tgz', integrity: '', license: 'SSPL-1.0' } } });
   assert.equal(problems.length, 3);
+});
+
+test('givenOverridesEqualToOrDifferentFromDocsSite_whenChecked_thenOnlyADifferenceFails', () => {
+  const reviewed = { overrides: { 'svgo@4.1.0': { 'css-select': '7.0.0' } } };
+  assert.deepEqual(overrideProblems(reviewed, reviewed), []);
+  assert.deepEqual(overrideProblems({}, {}), []);
+  for (const [own, other] of [[reviewed, {}], [{}, reviewed], [{ overrides: { 'svgo@4.1.0': { 'css-select': '8.0.0' } } }, reviewed]] as const) {
+    assert.match(overrideProblems(own, other).join('\n'), /^package\.json: overrides .* differ from docs-site's /);
+  }
 });

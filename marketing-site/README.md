@@ -242,7 +242,8 @@ in the same pull request:
 A Dependabot pull request for docs-site alone fails the required `build` check on lock parity until
 this lock follows; push the marketing change to the same branch. A Dependabot pull request for
 `/marketing-site` alone fails in the same way until docs-site has admitted the same entries; close
-it, or let it follow the docs-site update. Do not relax the check.
+it, or let it follow the docs-site update. Do not relax the check. The `overrides`
+of `package.json` follow the same rule: they equal docs-site's.
 
 ## Commands
 
