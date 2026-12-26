@@ -198,15 +198,18 @@ def parse_date(value):
         return None
 
 
-def check_manifest(project, package, violations, overrides_reason):
-    """Rules 1 and 8 (the overrides key) for project/package.json."""
+def check_manifest(project, package, violations, overrides_reason, reviewed_overrides=None):
+    """Rules 1 and 8 (the overrides key) for project/package.json.
+
+    reviewed_overrides is the exact value with an admission record; any other value is a violation.
+    """
     relative = f'{project}/package.json'
     for section in DEPENDENCY_SECTIONS:
         for name, specification in (package.get(section) or {}).items():
             if not isinstance(specification, str) or not EXACT_VERSION.fullmatch(specification):
                 violations.append(Violation(1, relative, f'{section}.{name} "{specification}" is not an '
                                                          'exact stable x.y.z version'))
-    if 'overrides' in package:
+    if 'overrides' in package and (reviewed_overrides is None or package['overrides'] != reviewed_overrides):
         violations.append(Violation(8, relative, f'has an "overrides" key ({overrides_reason})'))
 
 

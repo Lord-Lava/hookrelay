@@ -7,7 +7,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
  * Tomcat connector attributes pinned by HookRelay ({@code hookrelay.http.tomcat.*}; ruling X-08,
- * remediation step R8.1). Spring Boot 4.1.2 has no {@code server.tomcat.*} property for these three
+ * remediation step R8.1). Spring Boot 4.1.4 has no {@code server.tomcat.*} property for these three
  * attributes, so they are bound here and applied by {@link TomcatHardeningConfiguration}. Every key
  * is required ({@code application.yml} sets all three); an unknown key under the prefix fails
  * startup. Migrate to {@code server.tomcat.*} equivalents if a later Boot release adds them.

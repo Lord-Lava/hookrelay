@@ -9,7 +9,7 @@ GdBrowserFakeDashboardTest and GdBrowserAdminConsoleTest run the steps for real 
 Playwright image when HOOKRELAY_GD_BROWSER_TESTS=1, Docker and frontend/node_modules are available:
 against scripts/fixtures/game-day/fake_dashboard.py on an internal Docker network (as
 app.staging.hook-relay.dev and auth.staging.hook-relay.dev; nothing leaves the machine), and against
-the admin console of the pinned Keycloak 26.8.2 image. Their configuration adds only
+the admin console of the pinned Keycloak 26.8.4 image. Their configuration adds only
 ignoreHTTPSErrors for the fake's throw-away certificate. All values are synthetic sentinels, and
 every run asserts that none reached the output."""
 import contextlib
@@ -34,7 +34,7 @@ gdlib = case.gdlib
 browser = case.load('gd_browser', case.GAME_DAY / 'gd-browser.py')
 BROWSER_DIR = case.GAME_DAY / 'browser'
 PYTHON_IMAGE = 'python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5'
-KEYCLOAK_IMAGE = 'quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43'
+KEYCLOAK_IMAGE = 'quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165'
 
 
 class GdBrowserStaticTest(case.GameDayCase):
@@ -362,7 +362,7 @@ class GdBrowserFakeDashboardTest(BrowserCase):
 
 @unittest.skipIf(_browser_prerequisites(), _browser_prerequisites() or '')
 class GdBrowserAdminConsoleTest(BrowserCase):
-    """G-A2's console sign-in against the pinned Keycloak 26.8.2 (start-dev, no network): the browser
+    """G-A2's console sign-in against the pinned Keycloak 26.8.4 (start-dev, no network): the browser
     joins Keycloak's network namespace, so the console is http://localhost:8080 as through the tunnel."""
 
     def setUp(self):

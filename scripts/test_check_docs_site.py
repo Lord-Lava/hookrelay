@@ -164,6 +164,22 @@ class CheckDocsSiteTest(unittest.TestCase):
         self.assertViolation(8, 'sets legacy-peer-deps')
         self.assertViolation(8, 'has an "overrides" key')
 
+    def test_givenReviewedOverrideOnly_whenChecked_thenNoViolation(self):
+        self.package['overrides'] = {'svgo@4.1.0': {'css-select': '7.0.0'}}
+        self.assertEqual([], self.violations())
+
+    def test_givenChangedOrExtendedReviewedOverride_whenChecked_thenViolation(self):
+        for overrides in ({'svgo@4.1.0': {'css-select': '7.0.1'}}, {'svgo': {'css-select': '7.0.0'}},
+                          {'svgo@4.1.0': {'css-select': '7.0.0'}, 'yaml': '2.9.1'}, {}):
+            with self.subTest(overrides=overrides):
+                self.reset()
+                self.package['overrides'] = overrides
+                self.assertViolation(8, 'has an "overrides" key')
+
+    def test_givenReviewedOverrideInDeployProject_whenChecked_thenViolation(self):
+        self.deploy_package['overrides'] = {'svgo@4.1.0': {'css-select': '7.0.0'}}
+        self.assertViolation(8, 'has an "overrides" key')
+
     def test_givenExpiredAuditException_whenChecked_thenViolation(self):
         self.files['docs-site/audit-exceptions.json'] = json.dumps([dict(EXCEPTION, reviewBy='2026-11-01',
                                                                          expires='2026-12-01')])

@@ -834,7 +834,8 @@ authoritative for the details.
     Keycloak's mail client deserializes nothing, and no privileged local program is reachable.
   - Abuse: the four paths of D-A19 (registration, password reset, verification resend, email change).
     Keycloak throttles only the last two, per user (`emailResendCooldownSeconds`, 120 s since D-A26;
-    its default is 30 s); the user-initiated action lifespan stays at its default of 300 s;
+    its default is 30 s; since the upgrade to Keycloak 26.8.4 also password reset, one email per
+    user every 30 s); the user-initiated action lifespan stays at its default of 300 s;
     brute-force protection covers sign-in only; Resend's team rate limit (10 requests per second,
     SMTP included) caps the volume for every component that shares the team, which is one team for
     all environments. The risk on the beta and staging: Accepted (maintainer, 2026-12-12) (D-A19, D-A24:

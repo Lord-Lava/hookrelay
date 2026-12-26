@@ -688,7 +688,8 @@ The explicit `com.rabbitmq:amqp-client` 5.34.0 override is justified in "Securit
 above (four High advisories fixed by 5.33.0 to 5.34.0; the Boot 4.1.2 BOM manages 5.31.0) and by the
 comment in `backend/build.gradle.kts`. State on 2026-12-04: three newer MODERATE advisories apply to
 5.34.0 (see "Software-composition scanning without an NVD key"); removal condition: a Boot release
-that manages a fixed `amqp-client`, or the next reviewed upgrade to 5.36.1 or later.
+that manages a fixed `amqp-client`, or the next reviewed upgrade to 5.36.1 or later. Removed on
+2026-12-26 with Spring Boot 4.1.4 (section "Spring Boot 4.1.4" below).
 
 ### Netty decision
 
@@ -735,6 +736,7 @@ test report were kept on the workstation and are not committed), and no `NettyAb
 exists. Tracking obligation: the eleven jars stay in the SBOM and in every scan; `scripts/check-dependency-records.py`
 requires this section. Revisit when `amqp-client` no longer touches Netty classes in its constructor
 or Netty becomes optional upstream; re-run the experiment in the amqp-client upgrade step.
+Update 2026-12-26: 5.37.1 meets this condition; see "Spring Boot 4.1.4" below for the follow-up.
 
 ### Provenance re-review of the verification metadata
 
@@ -1653,6 +1655,11 @@ all 28 entries (AGENTS.md section 4.5). Owner: the maintainer.
 | `eclipse-temurin:25.0.5_8-jdk-noble` | CVE-2026-136270 (USN-9730-1, glibc `gettext()` `OUTPUT_CHARSET` handling in privileged AT_SECURE programs; fixed in 2.39-0ubuntu8.13) | `pkg:deb/ubuntu/libc-bin@2.39-0ubuntu8.12`, `libc6@2.39-0ubuntu8.12`, `locales@2.39-0ubuntu8.12` | Exploitation needs a setuid program run with attacker-chosen environment; the samples run `javac`, `java` and `openssl` as the caller and never run a setuid program, and `no-new-privileges` with no capabilities means none could gain privileges. | A Temurin image with glibc 2.39-0ubuntu8.13 or later. |
 | `golang:1.27.5-alpine3.25` | none (the Go toolchain binaries and Alpine 3.25 packages have no HIGH or CRITICAL finding) | | | |
 
+**Added on 2026-12-26, until 2027-01-09** (approved by the maintainer, decision 432; reasons and controls in
+"Image and npm advisories of 2026-12-26"): CVE-2026-124747 (BusyBox; Node.js, Python and Go images, so Go
+has a finding now), CVE-2026-119586 (`sqlite-libs`; Python), CVE-2026-127109 (`promzard`; Node.js) and
+CVE-2026-150246 (`login`, `passwd`; Temurin).
+
 **Evidence (2026-12-12, macOS arm64, Docker Engine 29.9.3).** `scripts/scan-docs-sample-images.sh`
 with the ignore file: Node.js 0 unsuppressed and 22 suppressed findings, Python 0 and 5, Go 0 and
 0. Temurin: the full scan stopped locally because Trivy's Java database cannot be downloaded through
@@ -2412,3 +2419,420 @@ MW.2 (decision 133; its record is in `marketing-site/docs/dependency-review.md` 
 | Owner | The maintainer. |
 | Review date | 2027-03-16 (90 days), and whenever Google Fonts changes or removes the family. |
 | Removal condition and fallback | Remove the face if Google Fonts withdraws or replaces the family, if an advisory names this file, or if the maintainer declines this exception; the fallback is IBM Plex Sans (OFL), one change to `font.sans` and `brand/tools/fonts/SOURCES` plus a rebuild. |
+
+## Spring Boot 4.1.4 - 2026-12-26 (Spring Boot, Tomcat and Spring Security advisories)
+
+Security upgrade of the backend from Spring Boot 4.1.2 to 4.1.4 (AGENTS.md sections 2.1, 2.2 and
+4.2 to 4.5). It supersedes "Fixed: RabbitMQ AMQP client" and "Override record - amqp-client 5.34.0"
+above: the override is gone.
+
+### Advisories and reason
+
+OSV `querybatch` over the 164 coordinates of `backend/gradle.lockfile`, 2026-12-26:
+
+| Component | Advisory | Severity (OSV) | Fixed in | Before | After |
+|---|---|---|---|---|---|
+| `spring-boot-security` | CVE-2026-59414, GHSA-qrf8-rpgm-gx6r | Critical | 4.1.3 | 4.1.2 | 4.1.4 |
+| `tomcat-embed-core` | CVE-2026-118028, GHSA-hjgg-fgrg-v37h | Critical | 11.0.29 | 11.0.27 | 11.0.30 |
+| `spring-security-web` | CVE-2026-59273, GHSA-jvvm-h938-83p5 | Moderate | 7.1.3 | 7.1.2 | 7.1.4 |
+| `amqp-client` | CVE-2026-106123, GHSA-h6w7-qmcm-q6xr | Moderate | 5.35.0 | 5.34.0 | 5.37.1 |
+| `amqp-client` | CVE-2026-106122, GHSA-7822-rcf6-97fx | Moderate | 5.36.0 | 5.34.0 | 5.37.1 |
+| `amqp-client` | CVE-2026-106121, GHSA-cqgh-8p3p-mx4m | Moderate | 5.36.1 | 5.34.0 | 5.37.1 |
+
+Six OSV findings before, none after. Spring Boot 4.1.3 is not enough: its BOM still manages Tomcat
+11.0.27. 4.1.4 (2026-12-18) is the latest 4.1.x patch; the 4.2 line is a separate decision.
+
+The vendors' release notes name further fixes that OSV did not match to these coordinates on
+2026-12-26 (it had no record under these CVE numbers). The upgrade takes all of them. The last column
+is a search of `backend/src/main` for the affected feature, not an exploitability analysis:
+
+| Release | CVEs | Feature and use in HookRelay |
+|---|---|---|
+| Spring Framework 7.0.11 | CVE-2026-59389, -59393, -59418 | WebFlux: not used. |
+| | CVE-2026-59390, -59391, -59392 | WebSocket and STOMP: not used. |
+| | CVE-2026-59430, -59431 | User-supplied SpEL: none found. |
+| | CVE-2026-59394 | `UrlHandlerFilter`: not used. |
+| | CVE-2026-59374 | `DataBinder` allowed or disallowed fields: none configured. |
+| | CVE-2026-59398 | Media type from a query parameter: not configured. |
+| | CVE-2026-59429 | `PathPattern` with a `{name:regex}` variable: no mapping uses one. |
+| | CVE-2026-59419 | Observations of HTTP client requests whose method comes from untrusted input: HookRelay uses `RestClient` with methods fixed in code, as far as this search shows. |
+| Spring Security 7.1.3 | CVE-2026-59330, -59331, -59333 | WebAuthn, RSocket, `IpAddressMatcher`: not used. |
+| | CVE-2026-59329 | No description found on 2026-12-26: not assessed. |
+| Spring AMQP 4.1.3 | CVE-2026-59404 | Conversion of nested message headers: the fan-out consumer's listener container converts message properties. Possibly relevant; publishing needs broker credentials. |
+| | CVE-2026-59395, -59403 | Mapping to Spring Messaging headers, `@AmqpListener`: not used. |
+| Spring AMQP 4.1.4 | CVE-2026-59474 | State cache of the stateful retry interceptor: not used. |
+| | CVE-2026-59476, -59477 | Fatal messages and conversion failures in consumers; no advisory text found: not assessed, treat as possibly relevant. |
+| pgJDBC 42.7.15 | A "Security" section without CVE numbers | The driver is used for every query, with parameterized SQL. Not assessed item by item. |
+
+### Versions
+
+| Component | Previous | New |
+|---|---|---|
+| Spring Boot (BOM, starters, Gradle plugin) | 4.1.2 | 4.1.4 |
+| Spring Framework | 7.0.10 | 7.0.12 |
+| Spring Security | 7.1.2 | 7.1.4 |
+| Spring AMQP | 4.1.2 | 4.1.4 |
+| Tomcat (embed core, el, websocket) | 11.0.27 | 11.0.30 |
+| Jackson | 3.1.7 | 3.1.9 |
+| Micrometer | 1.17.2 | 1.17.4 |
+| PostgreSQL JDBC | 42.7.14 | 42.7.15 |
+| RabbitMQ `amqp-client` | 5.34.0 (override) | 5.37.1 (BOM) |
+| Netty (eleven jars) | 4.2.19.Final | 4.2.22.Final |
+| Hibernate Validator | 9.1.5.Final | 9.1.6.Final |
+| Log4j API and `log4j-to-slf4j` | 2.25.5 | 2.25.6 |
+| Byte Buddy, json-smart and accessors-smart, ASM (test only) | 1.18.15, 2.6.0, 9.7.1 | 1.18.17, 2.6.1, 9.11.1 |
+
+Unchanged: Flyway 12.4.0, HikariCP 7.0.2, nimbus-jose-jwt 10.9.1, Testcontainers 2.0.5, Apache
+HttpClient 5.6.5.
+
+Release notes: Spring Boot [4.1.3](https://github.com/spring-projects/spring-boot/releases/tag/v4.1.3)
+and [4.1.4](https://github.com/spring-projects/spring-boot/releases/tag/v4.1.4); Spring Framework
+[7.0.11](https://github.com/spring-projects/spring-framework/releases/tag/v7.0.11) and
+[7.0.12](https://github.com/spring-projects/spring-framework/releases/tag/v7.0.12); Spring Security
+[7.1.3](https://github.com/spring-projects/spring-security/releases/tag/7.1.3) and
+[7.1.4](https://github.com/spring-projects/spring-security/releases/tag/7.1.4); Spring AMQP
+[4.1.3](https://github.com/spring-projects/spring-amqp/releases/tag/v4.1.3) and
+[4.1.4](https://github.com/spring-projects/spring-amqp/releases/tag/v4.1.4);
+[pgJDBC 42.7.15](https://github.com/pgjdbc/pgjdbc/releases/tag/REL42.7.15);
+[RabbitMQ Java client 5.37.1](https://github.com/rabbitmq/rabbitmq-java-client/releases/tag/v5.37.1)
+(and 5.35.0, 5.36.0, 5.37.0); Tomcat 11.0.30 changelog (`webapps/docs/changelog.xml` of the
+`apache/tomcat` tag). Compatibility: the
+[Spring Boot 4.1 system requirements](https://docs.spring.io/spring-boot/4.1/system-requirements.html)
+state Java 17 to 27 and Gradle 8.14 or later and 9.x; Java 25 and Gradle 9.9.3 are unchanged.
+
+### Reachability of the three framework advisories in 4.1.2
+
+A static reading of the source, the published library sources and the advisories. Nothing was
+reproduced or probed, and no test sends input shaped for these advisories.
+
+- **CVE-2026-59414** (`EndpointRequest`, `PathRequest`): no use in `backend/src`. Spring Boot itself
+  uses `EndpointRequest` in one servlet auto-configuration, `ManagementWebSecurityAutoConfiguration`,
+  which `@ConditionalOnDefaultServletWebSecurity` switches off when the application declares a
+  `SecurityFilterChain` bean. `SecurityConfiguration.defaultSecurityFilterChain` always declares
+  one, with `AnyRequestMatcher`; the console chain matches with `HttpSecurity.securityMatcher` path
+  patterns. Read as not reachable.
+- **CVE-2026-118028** (`RewriteValve`): no valve is added in `backend/src`, and no class of the
+  resolved Spring Boot 4.1.4 jars refers to `RewriteValve`. Read as not reachable.
+- **CVE-2026-59273** (`ELRequestMatcher`): no use in `backend/src`; in the resolved Spring Security
+  7.1.4 jars only the class itself, its context and `RequestMatcherEditor` (a property editor for
+  string values) refer to it. Read as not reachable.
+
+The upgrade does not depend on this reading: a later configuration change could make any of them
+reachable.
+
+### Overrides re-checked
+
+- **`amqp-client`: override removed.** It was added on 2026-11-20 because the 4.1.2 BOM managed a
+  client with four High advisories (fixed by 5.33.0 to 5.34.0). The 4.1.2 BOM manages 5.30.0, and
+  `spring-rabbit` 4.1.2 raised the resolved version to 5.31.0, which the older records name. The
+  4.1.4 BOM manages 5.37.1, above every fixed version. Removed with it: the catalog key
+  `rabbitmqAmqpClient`, the three exceptions of
+  `backend/osv-scanner.toml`, and the key's entries in `scripts/check-dependency-records.py` and
+  `scripts/check-stack-versions.py`. The client is still a compile dependency through
+  `spring-boot-starter-amqp`, and its row in `docs/stack-versions.md` is still compared with the lockfile.
+- **`httpclient5` 5.6.5: kept.** The 4.1.4 BOM manages the same 5.6.5, so the pin changes nothing and
+  keeps its recorded purpose, a floor for the SSRF-critical client ("Admission review - httpclient5
+  5.6.5").
+- **Lombok 1.18.48: kept.** Not managed by the BOM.
+- **Netty: still on the classpath.** "Netty decision" above rests on the 5.34.0 `ConnectionFactory`
+  constructor loading a Netty class. 5.35.0 added the possibility to exclude Netty, and the 5.37.1
+  source creates `NettyConfiguration` lazily, so the condition for revisiting that decision is met.
+  The exclusion experiment was not repeated in this security upgrade, which changes versions only.
+  Follow-up owner: platform engineering; proposed review date 2027-01-31 (the date the removed
+  `amqp-client` exceptions carried).
+- **Dependency-Check suppression for `spring-boot-loader-tools`: moved, not widened.** The entry for
+  the confirmed false positive CVE-2022-31691 matches one SHA-1, so 4.1.4 would have escaped it. It
+  now names the SHA-1 published for 4.1.4 (`14dd4b60…27fb`); CVE, owner and expiry (2027-02-20) are
+  unchanged. The other suppressed components did not change.
+
+### Behaviour changes reviewed
+
+| Change | Effect on HookRelay |
+|---|---|
+| Boot 4.1.4: gRPC reflection is off by default (the only "Attention Required" item) | None: no gRPC. |
+| Boot 4.1.3: ECS logs omit empty `service` and `service.node` objects | A process without `HOSTNAME` no longer writes `"node":{}`. Containers set `HOSTNAME`, so deployed logs keep `service.node.name`. `docs/observability.md` updated. |
+| Boot 4.1.3: new `server.tomcat.max-locale-count`, default 10 | Same limit as Tomcat 11.0.27; since 11.0.28 further locales are ignored instead of raising an exception. No HookRelay code reads the locale. It is the only `server.tomcat.*` key added since 4.1.2, so `hookrelay.http.tomcat.*` stays necessary. |
+| Boot 4.1.3: RabbitMQ address parsing, TLS default port and SSL-bundle handling | None: HookRelay sets `host` and `port`, not `addresses`, and uses no TLS to the broker in the packaged configuration. |
+| Boot 4.1.3 and 4.1.4: config-tree values are decoded with a fixed charset, and hidden paths are judged relative to the imported directory | None expected: `application-prod.yml` imports `/run/secrets/`, and Java 25 already defaults to UTF-8. |
+| Tomcat 11.0.30: a request target too long for the request-line buffer is answered 414 instead of 400 | Visible to such a client only. Tomcat answers before the application; no HookRelay document or test names the old status. |
+| pgJDBC 42.7.15: an `ssl` value other than `true`, `false` or empty is refused | None: the packaged URLs set no `ssl` parameter. The code that reads `socketTimeout` is unchanged. |
+| `amqp-client` 5.35.0 to 5.37.1: a channel is closed after an RPC timeout; TLS 1.3 preferred | No code change. Channels are managed by Spring AMQP; the broker tests cover publishing, confirms and consumption. |
+| Spring AMQP 4.1.3 and 4.1.4: limits on header nesting, consumers survive conversion failures, connection-limit fixes | No code change; covered by the broker tests. |
+| Jackson 3.1.8 and 3.1.9: number-length limits when a string node is coerced to a number | None found: float handling (`USE_BIG_DECIMAL_FOR_FLOATS`) is unchanged and `CanonicalNumberFormTest` passes. |
+
+Deprecations: compilation with `-Xlint:all` reports none in a Spring Boot, Spring Framework, Spring
+Security, Spring AMQP or `amqp-client` API. The `[deprecation]` warnings in the transport are Apache
+HttpClient's, whose version did not change.
+
+### Lock state and verification metadata
+
+- `./gradlew dependencies --write-locks`: the coordinates and their configurations are the same as
+  before in `gradle.lockfile` (164) and `buildscript-gradle.lockfile` (147); only versions differ,
+  and each new version is the BOM's or comes from a managed library's own metadata (ASM from
+  `accessors-smart` 2.6.1). `settings-gradle.lockfile` is unchanged.
+- `--write-verification-metadata sha256`: 122 components (370 artifacts) added, the 121 components
+  they replace removed, no checksum of a kept entry changed; 1,315 artifacts in total. Gradle does
+  not record the POMs of modules that publish Gradle metadata, nor source jars, although the
+  previous entries had them and `dependencyCheckAnalyze` resolves the POMs; 66 POMs and 82 source jars
+  were therefore resolved through Gradle with a local init script. The additional BOM and parent
+  POMs (`groovy-bom` 4.0.33, `jackson-bom` 2.19.4, `jackson-parent` 2.19.3, `com.fasterxml:oss-parent`
+  69) come from the Log4j 2.25.6 parent POM.
+- Provenance: before the replaced entries were removed, `scripts/verify-dependency-provenance.py`
+  matched **1,684 of 1,684** artifacts with the official repositories: 1,198 against the published
+  `.sha256`, 486 by hashing the official download (no `.sha256` is published for them). As in the earlier
+  reviews, `fetch` was routed through `curl` with certificate verification on, because Python's TLS
+  store does not trust the workstation's inspection proxy; CI runs the script as is.
+- An independent generation from empty metadata and an empty Gradle cache produced no component or
+  hash that the committed file lacks, and a build with the committed file, an empty cache and
+  strict verification passed.
+
+### Verification (2026-12-26, macOS arm64, Temurin 25.0.5+8, Docker Engine 29.9.3)
+
+| Command | Result |
+|---|---|
+| `./gradlew --no-daemon --no-build-cache clean check bootJar` | Passed: `test` 5,405 tests, `e2eTest` 51 tests, zero failures, errors and skips (PostgreSQL 18.7, RabbitMQ 4.4.1 and Keycloak containers) |
+| `./gradlew cyclonedxBom resolveDependencies` | Passed |
+| `bootJar` content | Contains `tomcat-embed-core` 11.0.30, `spring-boot-security` 4.1.4, `spring-security-web` 7.1.4, `amqp-client` 5.37.1 and `postgresql` 42.7.15 |
+| OSV API `querybatch` over `backend/gradle.lockfile` | 0 findings (6 before) |
+| The `scripts/check-*.py` gates of the `verify.yml` step list | Passed |
+| `python3 -m unittest discover -s scripts -p 'test_*.py'` | 1,985 tests, 283 failures or errors on this macOS workstation, all in the deploy and game-day script tests, which this change does not touch. Each of them also fails on the unchanged base commit there. The tests of the changed checkers pass; CI (Linux) is the authority for the rest |
+
+Not verified locally: `dependencyCheckAnalyze` (no NVD database or key on the workstation), the
+OSV-Scanner action (the OSV API was queried instead), the application image build, its Trivy scan
+and the Compose smoke tests. CI runs all of them.
+
+Remaining findings: none for the application lockfile. The OSV query over the build-plugin
+classpath (`backend/buildscript-gradle.lockfile`, which the CI `osv-lockfile` job does not scan)
+reports three, the same before and after this upgrade: `guava` 33.7.1-jre (CVE-2026-102554, High),
+`jsoup` 1.23.1 (CVE-2026-75140, High) and `org.json` 20260522 (CVE-2026-59171, Moderate). They come from
+Gradle plugins, not from Spring Boot, and are not in the application or its image. Their handling is a
+separate change.
+
+## Image and npm advisories of 2026-12-26
+
+Triggered by the `image-scans` and documentation-site jobs of `Verify`, red on `main` since 2026-12-21
+(runs 50794762077 and 51169877323). Upgrades come first; a finding without a fixed image needs
+an expiring exception that the maintainer approves. Owner: the maintainer.
+
+**CI showed only part of the problem.** After the first failing scan the `image-scans` job skips the
+PostgreSQL, Keycloak and dashboard scans. Run on images built from `main`, the PostgreSQL scan has 18
+unsuppressed findings and the Keycloak scan 11. This section covers them too.
+
+The section of 2026-12-16 lists the two Debian entries of `hookrelay-postgres` (CVE-2026-91094 and
+CVE-2026-119586) as proposed. The maintainer approved them that day, until 2026-12-30 (decision 366).
+
+### Findings on `main` (Trivy database of 2026-12-26 01:21 UTC)
+
+| Image | Unsuppressed | Components |
+|---|---:|---|
+| backend (`hookrelay-review`) | 2, plus Tomcat | `login`, `passwd` 1:4.13+dfsg1-4ubuntu3.2 (CVE-2026-150246). The Tomcat finding belongs to the separate Spring Boot upgrade |
+| `hookrelay-postgres` | 18 | glibc (CVE-2026-146838), krb5 (CVE-2026-137717, -144713, -144715), `libsqlite3-0` (CVE-2026-154739, -154740) |
+| `hookrelay-keycloak` 26.8.2 | 11 | glibc (CVE-2026-146838), NSS and NSPR (CVE-2026-149235), `sqlite-libs` (CVE-2026-154739, -154740) |
+| Caddy 2.11.9 | 8 | BusyBox (CVE-2026-124747, -38754), Go 1.27.3 (CVE-2026-97050), x/net (CVE-2026-97044, exception lapsed on 2026-12-23) |
+| Grafana 13.3.3 | 21 | BusyBox (the same two), Go in the server and 14 plugins (CVE-2026-97050) |
+| Prometheus v3.16.0, Alertmanager v0.35.1 | 2 each | Go (CVE-2026-97050) |
+| RabbitMQ 4.4.1-management | 3 | `pebble`'s Go (CVE-2026-97050), `login.defs` and `passwd` (CVE-2026-150246) |
+| `python:3.13.18-alpine` | 4 | BusyBox (CVE-2026-124747), `sqlite-libs` (CVE-2026-119586) |
+| sample images Node.js, Go, Temurin JDK | 4, 3, 2 | BusyBox (CVE-2026-124747); npm's bundled `promzard` (CVE-2026-127109, Node.js only); `login` and `passwd` (CVE-2026-150246) |
+| documentation-site npm tree | 2 | `domutils` 3.2.2 (GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr) |
+
+CVE-2026-127109 is a flaw of `promzard`, a package that the npm command line bundles, not of the Node.js
+runtime. The dashboard and Newman images delete npm, so neither has the finding, and the Node.js
+baseline (26.15.0) stays: 26.15.1 bundles the same `promzard` 3.0.1.
+
+### Fix availability (read on 2026-12-26)
+
+Each candidate was pulled by the digest of its linux/amd64 member and scanned with the repository's gate.
+
+| Image | Candidates | Result |
+|---|---|---|
+| Keycloak | 26.8.2 rebuild `sha256:8671e6d0…`; 26.8.4-1 `sha256:2fb894a2…` (Dependabot #191); 26.8.4 `sha256:d6fa62cd…` (rebuild 26.8.4-2, 2026-12-23) | 11; 6; **0: adopted** |
+| Grafana | 13.3.4 `sha256:c6919b5b…`; 13.4.1 `sha256:57335446…` | 93 findings in all against 106 for 13.3.3: **adopted**; 98 |
+| Caddy | none: v2.11.9 is the newest release and its tag is not rebuilt | unchanged |
+| Prometheus | v3.17.0 `sha256:a6f2ddb4…` (Dependabot #129, #130) | 12 findings with Go 1.27.4 and x/net 0.63.0: no gain |
+| Alertmanager | none: v0.35.1 is the newest release, tag not rebuilt | unchanged |
+| RabbitMQ | 4.4.1-management rebuild `sha256:73dca939…`; 4.4.2-management `sha256:55a4d0c7…` (Dependabot #187, #189) | the same 3 and 7 suppressed: no gain |
+| Python | rebuild `sha256:2dafa4c9…` (Alpine 3.25.1); 3.15.3-alpine (Dependabot #194); 3.13.18-alpine3.24 | the same 4; 4; 10: no gain |
+| Node.js sample | rebuild `sha256:df75aada…`; 26.15.1-alpine3.25 | the same 4 each: no gain |
+| Go sample | rebuild `sha256:8a75a689…` | the same 3: no gain |
+| Temurin JDK sample | tag not rebuilt; 25.0.5.1_2-jdk-noble; 25.0.5_8-jdk-resolute | `login` and `passwd` unfixed in all three |
+| `postgres:18.7` | rebuild `sha256:5bf055c7…` (Dependabot #193), not scanned | Debian's tracker lists no trixie fix for the six advisories, so no rebuild can carry one |
+
+### Upgrade evidence (AGENTS.md section 2.2)
+
+**Keycloak 26.8.2 to 26.8.4** (`deploy/keycloak/Dockerfile`, both stages).
+
+- Release notes: [26.8.3](https://github.com/keycloak/keycloak/releases/tag/26.8.3) (2026-12-15),
+  [26.8.4](https://github.com/keycloak/keycloak/releases/tag/26.8.4) (2026-12-21); compatibility:
+  [upgrading guide](https://www.keycloak.org/docs/latest/upgrading/index.html).
+- Reason: a security upgrade. Beyond the 11 findings of the base packages, the two releases fix flaws of
+  Keycloak itself that Trivy does not list, among them account takeovers (CVE-2026-114461,
+  CVE-2026-127227), an unauthenticated heap exhaustion (CVE-2026-112206) and bypasses of required actions.
+- Changes that touch HookRelay: the "Forgot password" form sends at most one email per user every 30
+  seconds; event log lines escape backslashes; an email address with a non-ASCII domain is refused
+  while the realm's "Allow UTF-8" is off. Every client update now validates all protocol mappers and URI
+  fields of the client, and `configure-realm.sh` updates three clients. The realm file has one ordinary
+  audience mapper and plain HTTPS URIs, and its import passes, but the update of an existing realm was
+  not tested: watch the first `configure-realm.sh` run after the upgrade. New default length limits apply
+  to authorization and logout parameters; the end-to-end sign-in tests pass with them.
+- The other breaking changes concern features that the realm does not use: pushed authorization requests,
+  CIBA, the device grant, SAML, SCIM, organizations, identity brokering, LDAP, fine-grained admin
+  permissions and the `auth-flow-enforcer` and `secure-redirect-uris-enforcer` executors.
+- The guide also recommends a limit on the total size of a pushed authorization request
+  (`add-req-params-max-overall-size`), which has none by default. The realm's paths are public and
+  HookRelay does not use that endpoint; setting it is a follow-up, not part of this change.
+- **Keycloak migrates its database at the first start, and an older version cannot run on it
+  afterwards.** Take the dump of the [runbook](runbooks/keycloak-operations.md#upgrade), step 3, first.
+- The JDK package has the same version, so the CVE-2026-91403 exception, approved for 26.8.2, still
+  matches. The CCADB check behind that approval was not repeated. The trust-store stage removed the one
+  eMudhra root and blocked the seven intermediates, as before.
+
+**Grafana 13.3.3 to 13.3.4** (`deploy/compose.prod.yml` and `docker-compose.yml`).
+
+- [Release notes](https://github.com/grafana/grafana/releases/tag/v13.3.4) (2026-12-22): a patch release
+  with seven security fixes, among them CVE-2026-142621 (critical, memory corruption in SQL expressions)
+  and CVE-2026-130389 (high, script execution through a crafted Explore link). No migration step or
+  removed option that HookRelay uses; the bundled plugins are the same 15.
+- The approved Alpine and Tempo exceptions name 13.3.3 and match 13.3.4 too, with the same versions.
+- 13.4.1, a minor release of the same day, has more findings and brings no advantage here.
+
+**Package upgrades in HookRelay's own images.**
+
+- `backend/Dockerfile`: `login` and `passwd` to 1:4.13+dfsg1-4ubuntu3.4
+  ([USN-9867-1](https://ubuntu.com/security/CVE-2026-150246)), through the existing `--only-upgrade`
+  step with version floors. No account tool runs in the container after the build.
+- `frontend/Dockerfile` and `postman/newman/Dockerfile`: the BusyBox floors rise from 1.37.0-r32 to
+  1.37.0-r35. CI's builds already install r35; the floor makes a build with an older package fail.
+
+### Deleted exceptions
+
+They match nothing any more: every CVE-2026-97047 entry (Trivy's database now rates it MEDIUM, below
+the gate), CVE-2026-137181 (OpenFGA; Grafana 13.3.4 no longer reports it), all Go and x/net entries of
+Grafana 13.3.3, and Keycloak's CVE-2026-102554 (Guava) and CVE-2026-136270 (glibc).
+
+### Verification of the upgrades (2026-12-26, macOS arm64, Docker Engine 29.9.3, Trivy 0.76.2)
+
+The Trivy databases came from the configured source, `mirror.gcr.io/aquasec/trivy-db:2` (`UpdatedAt`
+2026-12-26 01:21 UTC, layer `sha256:8725406d…`) and `trivy-java-db:1` (01:02 UTC, layer
+`sha256:1b0bde3f…`). They were fetched on the host, because containers do not trust this network's TLS
+proxy, and used only after their SHA-256 matched the manifest. HookRelay's images were built for
+linux/arm64; CI builds linux/amd64.
+
+| Command | Result |
+|---|---|
+| `scripts/scan-containers.sh` on `hookrelay-keycloak` built from this branch, with its ignore file | exit 0: 0 findings, 1 suppressed (11 before) |
+| `scripts/check-keycloak-trust.py` on that image | exit 0: no eMudhra root among 117; 7 intermediates blocked |
+| `./gradlew e2eTest` for `KeycloakRealmImportE2ETest` and `ConsoleKeycloakE2ETest`, on the 26.8.4 image | 20 tests, 0 failed |
+| the gate on the runtime stage of `backend/Dockerfile` without the application jar, no ignore file | exit 0: 0 findings (`login` and `passwd` before) |
+| the gate on the dashboard and Newman images built without their Alpine step | only the BusyBox and OpenSSL findings that the step fixes, and Newman's `@faker-js/faker`, which has an approved exception; no `promzard` |
+| the script tests, `scripts/test_*.py` | 1,819 tests on macOS without `test_deploy_staging`: 15 failures. Four were in `test_scan_docs_sample_images`, since fixed and rerun; the other 11 are in the `test_game_day_*` modules `mailbox`, `values` and `quiet`. Those three modules (32 tests), `test_deploy_staging` (169) and `test_verify_compose_prod` (235) pass on Linux (`python:3.13.18-slim-trixie`) |
+| `scripts/verify-compose-prod.py` (static) | 34 of 34 rules pass |
+| `check-stack-versions.py`, `check-image-pins.py`, `check-dependency-records.py`, `check-docs-placeholders.py`, `check-suppression-expiry.py`, `check-docs-site.py` | exit 0 each |
+
+Not verified here: the complete backend image with its jar (the Spring Boot upgrade is a separate
+change); the Alpine step of the dashboard and Newman images, because containers here do not trust the TLS
+proxy in front of Alpine's package index (the log of CI run 51169877323 shows that it installs BusyBox 1.37.0-r35 and OpenSSL
+3.5.10-r0 in both); and the live Compose smoke. CI covers all three.
+
+### npm override: `svgo` 4.1.0 with `css-select` 7.0.0
+
+`domutils` 3.2.2 is reached only through `astro` 7.5.1, `svgo` 4.1.0 and `css-select` 6.0.0. It has no fix
+in the 3.x line; both HIGH advisories are fixed in 4.1.0. No parent release helps: `svgo` 4.1.0 is the
+newest, and the newest `astro` (7.5.3) still asks for `svgo ^4.1.0`. `npm audit` proposes an older `astro`
+major instead, which is not acceptable.
+
+`docs-site/package.json` therefore has one override, `"svgo@4.1.0": {"css-select": "7.0.0"}`, which
+resolves `domutils` to 4.1.2. The lock file changes only in the subtree of `css-select`.
+**Approved by the maintainer on 2026-12-26 (decision 433),** for docs-site only: Section 7.5 of
+DEVELOPER_DOCS_PLAN.md allowed no override before. `scripts/check-docs-site.py` now accepts exactly this value (`REVIEWED_OVERRIDES`) and still
+refuses any other, and any override of the deploy project.
+
+- **Identity and licence:** `css-select` 7.0.0 (2026-03-22, BSD-2-Clause), `domutils` 4.1.2
+  (2026-12-04), `domhandler` 6.0.1, `domelementtype` 3.0.0, `css-what` 8.1.0 and `nth-check` 3.0.1 (all
+  BSD-2-Clause), `dom-serializer` 3.2.0 (MIT) and `boolbase` 2.0.0 (ISC). All have the same npm
+  maintainer (`fb55`) and come from `https://registry.npmjs.org/`.
+- **Compatibility:** `css-select` 7 is ESM-only (Node.js 20.19 or later), removes deprecated exports and
+  narrows `:enabled` ([release notes](https://github.com/fb55/css-select/releases/tag/v7.0.0)). `svgo`
+  4.1.0 imports only `is`, `selectAll` and `selectOne`, with its own adapter.
+- **Exposure:** `svgo` is Astro's optional SVG optimizer. The site does not configure it, so neither
+  version runs in a build; `docs-site/test/svgo-override.test.ts` runs it on the site's favicon and runs
+  the style inliner, which selects elements through `css-select`.
+- **Removal:** delete the override, the constant and the test when `svgo` resolves a fixed version itself.
+
+Verification (2026-12-26): the audit gate exits 0 (2 HIGH before); `npm audit signatures` and `npm ls
+--all` exit 0; lint and 345 unit tests pass in `scripts/run-in-container.sh`; the type check, projection,
+build, gates, rebrand test and internal link check pass in the same pinned image without network.
+
+### Exceptions
+
+**Approved by the maintainer on 2026-12-26:** the Caddy x/net entry by decision 431, every other entry of
+this table by decision 432. A new or widened entry needs a new approval. Owner: the maintainer. Decision 386 covered the Go and x/net entries
+of 2026-12-16 only until 2026-12-30. Each entry names one advisory and exact package versions, and is
+limited to the exact paths where the component is a file in the image.
+
+| File | Image | Advisories | Reachable | Expires |
+|---|---|---|---|---|
+| `deploy/trivyignore.yaml` | Caddy 2.11.9 | CVE-2026-97044 in `golang.org/x/net@v0.60.0` | **yes**, availability only | 2027-01-05 |
+| the same | Caddy 2.11.9 | CVE-2026-97044, -97048, -97049, -97050, -97053 in Go 1.27.3 | no | 2027-01-09 |
+| the same | Caddy 2.11.9 | CVE-2026-116591 (`klauspost/compress`; renewal from 2026-12-30) | no | 2027-01-09 |
+| the same | Caddy 2.11.9, Grafana 13.3.4 | CVE-2026-124747, CVE-2026-38754 (BusyBox 1.37.0-r31) | no | 2027-01-09 |
+| the same | Prometheus v3.16.0, Alertmanager v0.35.1 | the five Go advisories in Go 1.27.3 and 1.27.4; CVE-2026-97044 also in x/net v0.61.0 | not by an untrusted party | 2027-01-09 |
+| the same | Grafana 13.3.4, 13 bundled plugins | the five in Go 1.27.3 (12 plugins) and 1.27.4 (one); CVE-2026-97044 also in x/net v0.62.0 (seven) and v0.63.0 (six) | no | 2027-01-09 |
+| the same | RabbitMQ 4.4.1-management | the five in `usr/bin/pebble`; CVE-2026-150246 (`login.defs`, `passwd`) | no | 2027-01-09 |
+| the same | `python:3.13.18-alpine` | CVE-2026-124747 (BusyBox 1.38.0-r9), CVE-2026-119586 (`sqlite-libs`) | no | 2027-01-09 |
+| `deploy/postgres/trivyignore.yaml` | `hookrelay-postgres` | CVE-2026-146838 (glibc), CVE-2026-137717, -144713, -144715 (krb5), CVE-2026-154739, -154740 (sqlite3) | no | 2027-01-09 |
+| the same | `hookrelay-postgres` | CVE-2026-91094 (dpkg), CVE-2026-119586 (sqlite3): renewals; approved until 2026-12-30 (decision 366) | no | 2027-01-09 |
+| `docs-site/sample-images.trivyignore.yaml` | Node.js, Python, Go and Temurin sample images | CVE-2026-124747, CVE-2026-119586, CVE-2026-127109 (`promzard`), CVE-2026-150246 | no | 2027-01-09 |
+
+### Reachability
+
+All of it is read from source, configuration, package lists and advisories. Nothing was reproduced.
+
+- **Caddy, x/net CVE-2026-97044: reachable.** The risk is availability only. The control is unchanged from
+  2026-12-16: Caddy's CPU limit (0.5 CPU on the app edge, 0.25 CPU on the staging receiver) keeps the
+  backend, the database, the broker and the alerts running while the edge itself can be saturated. It
+  applies only where a release that carries it is deployed. That is v0.4.2, which is not released yet
+  (the newest is v0.4.1), so until then every edge depends on the interim `docker update` command of
+  "Image advisories of 2026-12-16". The maintainer confirmed on 2026-12-26 that this limit is set on the
+  beta and staging Caddy containers and on the staging receiver (decision 431). HookRelay does not build its own Caddy (decision 397), so only an
+  upstream release removes the flaw. The previous entry lapsed on 2026-12-23, and `main` has had no valid
+  exception since.
+- **Caddy, encoding/json CVE-2026-97050: not reachable.** Every `json.Unmarshal` and `NewDecoder` call of
+  the v2.11.9 source reads Caddy's own configuration, its storage volume, the admin API (`admin off`),
+  a command-line helper, the front matter of a template (handler not configured) or a reply of an ACME CA
+  over verified TLS. No configured handler decodes a
+  request or a proxied response.
+- **Content-Type parsing (CVE-2026-97048).** Caddy parses the header of each proxied response, and
+  Prometheus that of each scrape. Both come only from HookRelay's own services.
+- **Prometheus and Alertmanager.** The decoding code exists (Alertmanager's v2 API; Prometheus's
+  relabel-steps parameter), so the argument is exposure: no published port, and the host policy
+  (`deploy/egress/hookrelay-egress.nft`) admits only Prometheus to Alertmanager and Grafana to Prometheus,
+  besides an operator's SSH tunnel. The webhook and email notifiers decode no reply.
+- **Grafana.** The server binary has no Go or x/net finding any more. Of the 13 plugins with findings only
+  the Prometheus data source is enabled; it talks to HookRelay's Prometheus and to Grafana.
+- **BusyBox.** CVE-2026-124747 needs an FTP download that `wget` resumes; the health checks fetch loopback
+  HTTP addresses only. CVE-2026-38754 is in the shell; Caddy starts none, and Grafana's start script reads
+  only the operator's environment and secret file.
+- **shadow (CVE-2026-150246).** It needs a privileged caller of an account tool. RabbitMQ and the samples
+  run without privileges, with `no-new-privileges`, and call none.
+- **hookrelay-postgres.** The krb5 flaws are in the KDC, `kadmind` and `auth_to_local` rules: the image has
+  only the client libraries, no `krb5.conf` and no `gss` authentication, and no PostgreSQL or pgBackRest
+  binary refers to the name-mapping functions. The glibc flaw needs a CP1255 or CP1258 locale; the image has
+  only C, POSIX and UTF-8 ones. No process opens a SQLite database.
+- **Sample images.** They run in CI and on developer machines only, without network, capabilities or a
+  writable root file system, and never start npm, `wget`, `sqlite3` or an account tool.
+
+Removal conditions are in each entry. Entries of the same files that are not in the table keep their
+approval and dates; several expire on 2027-01-04 and need a review before then.
+
+### Verification of the exceptions (2026-12-26)
+
+| Command | Result |
+|---|---|
+| the gate on every image of `scripts/scan-deploy-images.sh --list` with `deploy/trivyignore.yaml`, linux/amd64 and linux/arm64 | exit 0 each: Caddy 0 (22 suppressed), Grafana 0 (93), Prometheus 0 (14), Alertmanager 0 (14), Python 0 (9), RabbitMQ 0 (10) |
+| the gate on every sample image with `docs-site/sample-images.trivyignore.yaml`, both platforms | exit 0 each: Node.js 0 (26), Python 0 (9), Go 0 (3), Temurin 0 (5) |
+| the gate on `hookrelay-postgres` built from this branch with `deploy/postgres/trivyignore.yaml` | exit 0: 0 (79 suppressed) |
+| every entry of the three files compared with the reports of its images | each matches at least one finding |
+
+The images were scanned by the digest of each platform's member, as on 2026-12-16. The process list of a
+running RabbitMQ was not repeated: the pinned digest has not changed since it was read.
