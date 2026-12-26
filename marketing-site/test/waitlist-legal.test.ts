@@ -102,6 +102,13 @@ describe('the built form', () => {
     assert.deepEqual(consentPageProblems({ 'early-access/index.html': page('n1', sentence), 'faq/index.html': '<p>no form</p>' }, 'n1', sentence), []);
   });
 
+  test('givenSentenceWithEntitiesAndInlineMarkup_whenChecked_thenComparedAsTheReaderSeesIt', () => {
+    const quoted = `You agree to "updates" & we'll email you.`;
+    assert.deepEqual(consentPageProblems({ 'a.html': page('n1', 'You agree to <em>&quot;updates&quot;</em> &amp; we&#39;ll\n  email you.') }, 'n1', quoted), []);
+    // An entity encoded twice shows its code to the reader, so it is not the registered sentence.
+    assert.match(consentPageProblems({ 'a.html': page('n1', 'You agree to &amp;quot;updates&amp;quot; &amp; we&#39;ll email you.') }, 'n1', quoted)[0]!, /needs a new notice version/);
+  });
+
   test('givenBuiltFormWithEditedSentenceOrOldVersion_whenChecked_thenFails', () => {
     assert.match(consentPageProblems({ 'a.html': page('n1', `${sentence} Also.`) }, 'n1', sentence)[0]!, /needs a new notice version/);
     assert.match(consentPageProblems({ 'a.html': page('n0', sentence) }, 'n1', sentence)[0]!, /carries version n0/);

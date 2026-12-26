@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { visibleBlocks } from './lib/text.ts';
 
 export interface Notice {
   version: string;
@@ -148,13 +149,14 @@ export function consentPageProblems(pages: Record<string, string>, version: stri
   const problems: string[] = [];
   for (const [page, html] of Object.entries(pages)) {
     if (!/<waitlist-form\b/.test(html)) continue;
-    const match = /<[a-z]+\b[^>]*\sdata-consent-version="([^"]*)"[^>]*>([\s\S]*?)<\/[a-z]+>/.exec(html);
+    const match = /<([a-z]+)\b[^>]*\sdata-consent-version="([^"]*)"[^>]*>[\s\S]*?<\/\1>/.exec(html);
     if (match === null) {
       problems.push(`${page}: the waitlist form shows no consent sentence`);
       continue;
     }
-    const shown = match[2]!.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, ' ').trim();
-    if (match[1] !== version) problems.push(`${page}: the consent sentence carries version ${match[1]}, not the current ${version}`);
+    // The element's text as the copy gates read it: tags parsed, not cut out, and entities decoded once.
+    const shown = visibleBlocks(match[0]).map((block) => block.text).join(' ');
+    if (match[2] !== version) problems.push(`${page}: the consent sentence carries version ${match[2]}, not the current ${version}`);
     if (shown !== sentence.replace(/\s+/g, ' ').trim()) problems.push(`${page}: the consent sentence differs from notice ${version}; an edited sentence needs a new notice version`);
   }
   return problems;
