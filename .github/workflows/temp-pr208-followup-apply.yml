@@ -32,6 +32,7 @@ jobs:
           gzip -t "$RUNNER_TEMP/pr208-followup.gz"
           gzip -dc "$RUNNER_TEMP/pr208-followup.gz" > "$RUNNER_TEMP/pr208-followup.patch"
           echo "38c1c925fe0742575fa7887abfa95c7c51e1c1c6ec4638e520c15fe25e4ce53e  $RUNNER_TEMP/pr208-followup.patch" | sha256sum --check
+          sed -i 's/LLMM_FILE/LLMS_FILE/g' "$RUNNER_TEMP/pr208-followup.patch"
           git config user.name "Snehil Sinha"
           git config user.email "76536776+Lord-Lava@users.noreply.github.com"
           git fetch --no-tags origin marketing/mw5-preview-deploy
