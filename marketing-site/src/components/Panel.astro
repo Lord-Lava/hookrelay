@@ -1,0 +1,94 @@
+---
+// An instrument panel (Graphite's depth on Datasheet's palette): a raised face with a top light
+// edge and one long soft shadow, holding listings and figures. `number` and `title` label it.
+interface Props {
+  number?: string;
+  title: string;
+  tag?: string;
+  titleId?: string;
+  as?: 'figure' | 'div' | 'section';
+}
+
+const { number, title, tag, titleId, as: Element = 'div' } = Astro.props;
+---
+
+<Element class="panel" aria-labelledby={titleId}>
+  <div class="panel__bar">
+    <p class="panel__label">
+      {number && <span class="panel__number">{number}</span>}{' '}
+      <span id={titleId} class="panel__title">{title}</span>
+    </p>
+    {tag && <span class="panel__tag">{tag}</span>}
+    <slot name="tools" />
+  </div>
+  <slot />
+</Element>
+
+<style>
+  .panel {
+    position: relative;
+    min-inline-size: 0;
+    border-radius: var(--hr-radius-instrument);
+    background: var(--hr-color-surface-instrument);
+    box-shadow: var(--hr-shadow-instrument);
+    overflow: hidden;
+  }
+
+  .panel::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto;
+    block-size: 1px;
+    background: var(--hr-highlight-top);
+    pointer-events: none;
+  }
+
+  .panel__bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--hr-space-2) var(--hr-space-4);
+    padding: var(--hr-space-3) var(--hr-space-5);
+    border-block-end: 1px solid var(--hr-color-border-subtle);
+  }
+
+  /* The narrowest pages (enlarged text; base.css): a tighter bar and tag, so the tag's longest word
+     fits instead of being clipped by the panel. */
+  @container page (max-width: 15rem) {
+    .panel__bar {
+      padding-inline: var(--hr-space-3);
+    }
+
+    .panel__tag {
+      padding-inline: var(--hr-space-2);
+    }
+  }
+
+  .panel__label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--hr-space-3);
+    min-inline-size: 0;
+    margin-inline-end: auto;
+    font-size: var(--hr-text-sm);
+  }
+
+  .panel__number {
+    font-family: var(--hr-font-mono);
+    font-size: var(--hr-text-xs);
+    color: var(--hr-color-text-tertiary);
+  }
+
+  .panel__title {
+    font-weight: var(--hr-weight-semibold);
+  }
+
+  .panel__tag {
+    padding: 0.125rem var(--hr-space-3);
+    border-radius: var(--hr-radius-full);
+    box-shadow: inset 0 0 0 1px var(--hr-color-border-strong);
+    font-size: var(--hr-text-xs);
+    color: var(--hr-color-text-secondary);
+  }
+</style>

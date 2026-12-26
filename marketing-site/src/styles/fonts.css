@@ -1,0 +1,38 @@
+/* Self-hosted faces (tools/fonts/build-fonts.sh; sums in public/fonts/SHA256SUMS; licences in
+   legal/fonts/ and /third-party-notices.txt). Both are variable subsets for Latin and Latin Extended.
+   Only the sans is preloaded (src/layouts/Base.astro). The fallback faces carry metric overrides
+   measured from the subsets (avg. advance 0.447 em, ascender 0.984, descender 0.316 for the sans;
+   0.600 em, 1.020 and 0.300 for the mono), so swapping in the web font barely moves text. */
+@font-face {
+  font-family: "Atkinson Hyperlegible Next";
+  src: url("/fonts/atkinson-hyperlegible-next-latin-wght.woff2") format("woff2");
+  font-weight: 400 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/jetbrains-mono-latin-wght.woff2") format("woff2");
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Atkinson Fallback";
+  src: local("Arial"), local("Helvetica Neue"), local("Helvetica");
+  size-adjust: 101%;
+  ascent-override: 97%;
+  descent-override: 31%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "JetBrains Mono Fallback";
+  src: local("Menlo"), local("Consolas"), local("DejaVu Sans Mono"), local("Courier New");
+  size-adjust: 100%;
+  ascent-override: 102%;
+  descent-override: 30%;
+  line-gap-override: 0%;
+}

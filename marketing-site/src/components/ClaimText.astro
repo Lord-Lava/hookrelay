@@ -1,0 +1,14 @@
+---
+// Renders one published claim of docs-site/claims.json verbatim (plan A.3.1, COPY-1); the marketing
+// twin of docs-site's Claim.astro. An unknown or unpublished id fails the build.
+import { claimText } from '../content/claims.ts';
+
+interface Props {
+  id: string;
+}
+
+const { id } = Astro.props;
+const text = claimText(id);
+---
+
+<span data-claim={id}>{text}</span>

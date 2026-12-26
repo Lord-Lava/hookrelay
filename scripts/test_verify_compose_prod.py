@@ -2257,8 +2257,8 @@ class KeycloakPolicyTest(unittest.TestCase):
                                                   .replace('keytool -delete', 'keytool -list'), scripts),
             'a distrusted intermediate dropped': (env_example, dockerfile.replace(
                 '18FCE092FA3DDE4554223AE79B0C499A20F4114C363079D23D8EAFDC96739369', ''), scripts),
-            'stages on different bases': (env_example, dockerfile.replace('keycloak:26.8.2@sha256:', 'keycloak:26.8.3@sha256:', 1),
-                                          scripts),
+            'stages on different bases': (env_example, re.sub(r'keycloak:[0-9.]+@sha256:', 'keycloak:0.0.0@sha256:',
+                                                               dockerfile, count=1), scripts),
         }
         for label, (env_text, dockerfile_text, script_texts) in mutations.items():
             with self.subTest(label):

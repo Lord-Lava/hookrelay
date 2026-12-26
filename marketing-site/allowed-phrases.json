@@ -1,0 +1,4 @@
+{
+  "$comment": "Honest negative sentences that the forbidden list would refuse, registered verbatim (plan A.3.1, MW-D02): each entry names its ledger row, its reviewer and the approving decision. A built block that equals a registered sentence passes the forbidden gate; nothing else does. Published claims (for example at-least-once, which reads \"does not deliver exactly once\") need no entry. None is needed yet.",
+  "phrases": []
+}

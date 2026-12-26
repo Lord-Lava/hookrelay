@@ -118,6 +118,10 @@
       "route": "/changelog/v0.4.1/"
     },
     {
+      "file": "docs-site/src/content/docs/changelog/v0.4.2.mdx",
+      "route": "/changelog/v0.4.2/"
+    },
+    {
       "file": "docs-site/src/content/docs/support.mdx",
       "route": "/support/"
     }
@@ -282,6 +286,7 @@
     "sitemap-index.xml",
     "sitemap-0.xml",
     "robots.txt",
+    "llms.txt",
     "release.json",
     "_headers",
     "third-party-notices.txt",

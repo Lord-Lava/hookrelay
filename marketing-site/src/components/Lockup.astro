@@ -1,0 +1,53 @@
+---
+// The mark plus the live-text wordmark (creative direction 3.11). The mark is the one swappable
+// asset src/assets/brand/mark.svg; the wordmark text comes from src/config/site.ts.
+import Mark from '../assets/brand/mark.svg';
+import { brand } from '../config/site.ts';
+
+interface Props {
+  href?: string;
+}
+
+const { href = '/' } = Astro.props;
+---
+
+<a class="lockup" href={href}>
+  <span class="lockup__tile" aria-hidden="true"><Mark class="lockup__mark" /></span>
+  <span class="lockup__word">{brand.wordmark}</span>
+</a>
+
+<style>
+  .lockup {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    color: var(--hr-color-text-primary);
+    text-decoration: none;
+    border-radius: var(--hr-radius-control);
+  }
+
+  .lockup:hover {
+    color: var(--hr-color-text-primary);
+  }
+
+  .lockup__tile {
+    display: grid;
+    place-items: center;
+    inline-size: 1.75rem;
+    block-size: 1.75rem;
+    border-radius: 4px;
+    background: var(--hr-color-mark-tile);
+    color: var(--hr-color-mark-ink);
+  }
+
+  .lockup__tile :global(.lockup__mark) {
+    inline-size: 1.75rem;
+    block-size: 1.75rem;
+  }
+
+  .lockup__word {
+    font-size: 1.0625rem;
+    font-weight: 680;
+    letter-spacing: -0.012em;
+  }
+</style>

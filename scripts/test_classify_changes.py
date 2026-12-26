@@ -126,8 +126,8 @@ class ClassifyChangesTest(unittest.TestCase):
 
             # Then
             self.assertEqual(0, status)
-            results = ('docs_site=false\ndocs_quickstart=false\nfrontend_or_docs_site_only=true\ndocs_site_only=true\n'
-                       'docs_only=true\n')
+            results = ('docs_site=false\nmarketing_site=false\ndocs_quickstart=false\nfrontend_or_docs_site_only=true\n'
+                       'docs_site_only=true\ndocs_only=true\n')
             self.assertEqual('earlier=1\n' + results, output_file.read_text())
             self.assertTrue(stdout.getvalue().endswith(results))
 
@@ -191,6 +191,62 @@ class ClassifyChangesTest(unittest.TestCase):
         # Then
         self.assertTrue(documentation_only)
         self.assertFalse(classify_changes.docs_site_needed(['docs/testing.md', 'README.md'], documentation_only))
+
+    # ==================== MARKETING SITE TESTS ====================
+
+    def test_givenMarketingSiteContentOnly_whenClassified_thenMarketingGatesOnly(self):
+        cases = {
+            'the copy registry': ['marketing-site/src/content/home.ts'],
+            'copy and a guide': ['marketing-site/src/content/pages.ts', 'docs/testing.md'],
+        }
+        for case, paths in cases.items():
+            with self.subTest(case):
+                # When
+                documentation_only, _ = classify_changes.decide(paths)
+
+                # Then: the backend, dashboard and docs jobs are skipped, the marketing gates run
+                self.assertTrue(documentation_only)
+                self.assertTrue(classify_changes.marketing_site_needed(paths, documentation_only))
+                self.assertFalse(classify_changes.docs_site_needed(paths, documentation_only))
+
+    def test_givenMarketingSiteCodeOrSharedInput_whenClassified_thenFullRunWithTheMarketingGates(self):
+        for path in ('marketing-site/package.json', 'marketing-site/src/components/Listing.astro', 'marketing-site/README.md',
+                     'docs-site/package.json', 'docs-site/package-lock.json', 'docs-site/deploy/package-lock.json',
+                     'docs-site/scripts/lib/internal-references.ts', 'docs-site/scripts/lib/tar.ts', 'frontend/scripts/audit-gate.mjs',
+                     'scripts/marketing-site-sbom.sh', 'scripts/marketing-site-secret-scan.sh', 'scripts/trivy-summary.py',
+                     '.github/workflows/marketing-site-gates.yml'):
+            with self.subTest(path):
+                # When
+                documentation_only, _ = classify_changes.decide([path])
+
+                # Then
+                self.assertFalse(documentation_only)
+                self.assertTrue(classify_changes.marketing_site_needed([path], documentation_only))
+
+    def test_givenBrandRegistryChange_whenClassified_thenEverySiteOutputIsSet(self):
+        for path in ('brand/brand.json', 'brand/README.md'):
+            with self.subTest(path):
+                # When
+                documentation_only, _ = classify_changes.decide([path])
+
+                # Then
+                self.assertTrue(classify_changes.marketing_site_needed([path], documentation_only))
+                self.assertTrue(classify_changes.docs_site_needed([path], documentation_only))
+                self.assertTrue(classify_changes.docs_quickstart_needed([path], documentation_only))
+
+    def test_givenEverySharedMarketingInput_whenLookedUp_thenItExists(self):
+        root = Path(classify_changes.__file__).resolve().parent.parent
+        for entry in classify_changes.MARKETING_SITE_INPUTS:
+            with self.subTest(entry):
+                self.assertTrue((root / entry).exists(), entry)
+
+    def test_givenMarkdownOutsideTheSites_whenClassified_thenNoMarketingGates(self):
+        # When
+        documentation_only, _ = classify_changes.decide(['docs/testing.md', 'README.md'])
+
+        # Then
+        self.assertTrue(documentation_only)
+        self.assertFalse(classify_changes.marketing_site_needed(['docs/testing.md', 'README.md'], documentation_only))
 
     # ==================== SCRIPTED QUICKSTART TESTS ====================
 
@@ -277,6 +333,8 @@ class ClassifyChangesTest(unittest.TestCase):
             'Postman collection': ['postman/HookRelay API.postman_collection.json'],
             'Keycloak local realm': ['config/keycloak/hookrelay-realm.local.json'],
             'workflow': ['frontend/src/app/page.tsx', '.github/workflows/verify.yml'],
+            'marketing site code': ['frontend/src/app/page.tsx', 'marketing-site/package.json'],
+            'brand registry': ['docs-site/src/brand.ts', 'brand/brand.json'],
             'OpenAPI contract': ['docs/openapi.yaml'],
             'Gradle test input in Markdown': ['frontend/src/app/page.tsx', 'docs/runbooks/outbox-backlog.md'],
             'a name that only starts like the dashboard': ['frontend-tools/x.ts'],
@@ -442,8 +500,9 @@ class VerifyPathFilterWorkflowTest(unittest.TestCase):
         text = '\n'.join(changes.lines)
 
         # Then
-        for output in ('frontend_or_docs_site_only', 'docs_site_only'):
+        for output in ('marketing_site', 'frontend_or_docs_site_only', 'docs_site_only'):
             self.assertIn(f'{output}: ${{{{ steps.classify.outputs.{output} }}}}', text)
+        self.assertIn("printf 'marketing_site=true\\n' >> \"$GITHUB_OUTPUT\"", text)
         self.assertIn("printf 'frontend_or_docs_site_only=false\\ndocs_site_only=false\\n' >> \"$GITHUB_OUTPUT\"", text)
 
     def test_givenBackendTestShards_whenConditionsRead_thenSkippedOnlyForTheDashboardOrDocsSiteClass(self):
@@ -482,7 +541,7 @@ class VerifyPathFilterWorkflowTest(unittest.TestCase):
         request run, changed by overrides; returns (exit status, output)."""
         step = self.verify.jobs['build'].steps[0]
         environment = {name: 'success' for name in step.maps['env']}
-        environment.update(DOCS_ONLY='false', DOCS_SITE_NEEDED='true', DOCS_QUICKSTART_NEEDED='true',
+        environment.update(DOCS_ONLY='false', DOCS_SITE_NEEDED='true', MARKETING_SITE_NEEDED='true', DOCS_QUICKSTART_NEEDED='true',
                            FRONTEND_OR_DOCS_SITE_ONLY='false', DOCS_SITE_ONLY='false', CALLED_FROM='Verify')
         environment.update(overrides)
         environment['PATH'] = '/usr/bin:/bin'
@@ -538,11 +597,38 @@ class VerifyPathFilterWorkflowTest(unittest.TestCase):
     def test_givenDocumentationOnlyChange_whenTheOthersWereSkipped_thenBuildStillPasses(self):
         # Given: a Markdown-only change, which is also of both narrower classes
         skipped = ['GRADLE_DEPENDENCIES', *SHARD_ENV, 'SBOM', 'IMAGES', 'IMAGE_SMOKE', 'IMAGE_TOPOLOGY', 'IMAGE_SCANS', 'FRONTEND',
-                   'FRONTEND_E2E', 'STATIC_ANALYSIS_TYPESCRIPT', 'DOCS_SITE', 'DOCS_SITE_QUICKSTART']
+                   'FRONTEND_E2E', 'STATIC_ANALYSIS_TYPESCRIPT', 'DOCS_SITE', 'MARKETING_SITE', 'DOCS_SITE_QUICKSTART']
 
         # When
-        status, output = self._build(DOCS_ONLY='true', DOCS_SITE_NEEDED='false', DOCS_QUICKSTART_NEEDED='false',
+        status, output = self._build(DOCS_ONLY='true', DOCS_SITE_NEEDED='false', MARKETING_SITE_NEEDED='false', DOCS_QUICKSTART_NEEDED='false',
                                      FRONTEND_OR_DOCS_SITE_ONLY='true', DOCS_SITE_ONLY='true', **{name: 'skipped' for name in skipped})
+
+        # Then
+        self.assertEqual(0, status, output)
+
+    def test_givenMarketingContentOnlyChange_whenBuildRuns_thenTheMarketingGatesAndCodeQlAreRequired(self):
+        # Given: the site's copy only, so documentation-only for every other job (and of both narrower classes)
+        skipped = ['GRADLE_DEPENDENCIES', *SHARD_ENV, 'SBOM', 'IMAGES', 'IMAGE_SMOKE', 'IMAGE_TOPOLOGY', 'IMAGE_SCANS', 'FRONTEND',
+                   'FRONTEND_E2E', 'DOCS_SITE', 'DOCS_SITE_QUICKSTART']
+        change = dict(DOCS_ONLY='true', DOCS_SITE_NEEDED='false', DOCS_QUICKSTART_NEEDED='false',
+                      FRONTEND_OR_DOCS_SITE_ONLY='true', DOCS_SITE_ONLY='true', **{name: 'skipped' for name in skipped})
+        cases = {'both succeeded': ({}, 0), 'the gates skipped': (dict(MARKETING_SITE='skipped'), 1),
+                 'the gates failed': (dict(MARKETING_SITE='failure'), 1),
+                 'CodeQL skipped': (dict(STATIC_ANALYSIS_TYPESCRIPT='skipped'), 1)}
+        for case, (overrides, expected) in cases.items():
+            with self.subTest(case):
+                # When
+                status, output = self._build(**{**change, **overrides})
+
+                # Then
+                self.assertEqual(expected, status, output)
+
+    def test_givenReleaseRun_whenTheSiteGatesWereSkipped_thenBuildPasses(self):
+        # Given: Release never runs either site's gates or the scripted quickstart (D-DD25)
+        skipped = dict(DOCS_SITE='skipped', MARKETING_SITE='skipped', DOCS_SITE_QUICKSTART='skipped')
+
+        # When
+        status, output = self._build(CALLED_FROM='Release', **skipped)
 
         # Then
         self.assertEqual(0, status, output)

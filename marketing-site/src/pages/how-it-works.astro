@@ -1,0 +1,156 @@
+---
+// /how-it-works: the delivery contract in full (plan 6.3), every reliability sentence verbatim,
+// with a contents list that stays in view on wide screens (native sticky positioning, no script).
+import Base from '../layouts/Base.astro';
+import ClaimList from '../components/ClaimList.astro';
+import LifecycleFigure from '../components/LifecycleFigure.astro';
+import Panel from '../components/Panel.astro';
+import RetryTimeline from '../components/RetryTimeline.astro';
+import '../styles/figures.css';
+import { howItWorks as h } from '../content/pages.ts';
+import { retries } from '../content/home.ts';
+---
+
+<Base title={h.title.text} description={h.meta.text}>
+  <div class="wrap">
+    <header class="page-head">
+      <h1 class="display-1 page-title">{h.heading.text}</h1>
+      <p class="lead">{h.lead.text}</p>
+    </header>
+    <div class="hiw__figure"><LifecycleFigure animated={false} /></div>
+    <div class="hiw">
+      <nav class="toc" aria-labelledby="toc-title">
+        <p id="toc-title" class="toc__title">{h.contents.text}</p>
+        <ol>
+          {h.chapters.map((chapter) => <li><a href={`#${chapter.id}`}>{chapter.title.text}</a></li>)}
+          <li><a href="#promises">{h.promisesTitle.text}</a></li>
+        </ol>
+      </nav>
+      <div class="hiw__chapters">
+        {h.chapters.map((chapter, index) => (
+          <section class="hiw__chapter" id={chapter.id} aria-labelledby={`${chapter.id}-heading`}>
+            <p class="hiw__number">{String(index + 1)}</p>
+            <h2 id={`${chapter.id}-heading`} class="hiw__heading">{chapter.title.text}</h2>
+            <p class="hiw__intro">{chapter.intro.text}</p>
+            {chapter.id === 'retries' && (
+              <div class="hiw__panel">
+                <Panel as="figure" number={retries.figureLabel.text} title={retries.figureTitle.text} titleId="fig3-title">
+                  <div class="hiw__stage"><RetryTimeline /></div>
+                </Panel>
+              </div>
+            )}
+            <ClaimList ids={chapter.claims.map((entry) => entry.id!)} />
+          </section>
+        ))}
+        <section class="hiw__chapter" id="promises" aria-labelledby="promises-heading">
+          <h2 id="promises-heading" class="hiw__heading">{h.promisesTitle.text}</h2>
+          <ClaimList ids={h.promises.map((entry) => entry.id!)} />
+        </section>
+      </div>
+    </div>
+  </div>
+</Base>
+
+<style>
+  .page-title {
+    font-size: clamp(2.25rem, 1.2rem + 3.6vw, 4.25rem);
+  }
+
+  .hiw__figure {
+    margin-block: var(--hr-space-6) var(--hr-space-16);
+  }
+
+  .hiw {
+    display: grid;
+    gap: var(--hr-space-10) var(--hr-gutter);
+  }
+
+  .toc__title {
+    margin-block-end: var(--hr-space-3);
+    font-size: var(--hr-text-xs);
+    font-weight: var(--hr-weight-semibold);
+    color: var(--hr-color-text-tertiary);
+  }
+
+  .toc ol {
+    display: grid;
+    gap: var(--hr-space-1);
+    padding-inline-start: 1.4em;
+    font-size: var(--hr-text-sm);
+  }
+
+  .toc li::marker {
+    font-family: var(--hr-font-mono);
+    color: var(--hr-color-text-tertiary);
+  }
+
+  .toc a {
+    display: inline-flex;
+    min-block-size: 2rem;
+    align-items: center;
+    color: var(--hr-color-text-nav);
+    text-decoration: none;
+  }
+
+  .toc a:hover {
+    color: var(--hr-color-text-primary);
+    text-decoration: underline;
+  }
+
+  .hiw__chapters {
+    display: grid;
+    gap: var(--hr-space-16);
+    min-inline-size: 0;
+  }
+
+  .hiw__number {
+    font-family: var(--hr-font-mono);
+    font-size: var(--hr-text-xs);
+    color: var(--hr-color-text-tertiary);
+  }
+
+  .hiw__heading {
+    margin-block: var(--hr-space-2) var(--hr-space-3);
+    font-size: var(--hr-text-display-3);
+    letter-spacing: -0.015em;
+  }
+
+  .hiw__intro {
+    margin-block-end: var(--hr-space-6);
+    max-inline-size: 36em;
+    font-size: var(--hr-text-lead);
+    color: var(--hr-color-text-secondary);
+  }
+
+  .hiw__panel {
+    margin-block-end: var(--hr-space-6);
+  }
+
+  .hiw__stage {
+    padding: var(--hr-space-5) var(--hr-space-4) var(--hr-space-4);
+  }
+
+  @container page (min-width: 64rem) {
+    .hiw {
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+    }
+
+    .toc {
+      grid-column: 1 / span 3;
+      align-self: start;
+      position: sticky;
+      inset-block-start: calc(var(--hr-header-height) + var(--hr-space-8));
+    }
+
+    .hiw__chapters {
+      grid-column: 4 / -1;
+    }
+  }
+
+  @media print {
+    .toc,
+    .hiw__figure {
+      display: none;
+    }
+  }
+</style>

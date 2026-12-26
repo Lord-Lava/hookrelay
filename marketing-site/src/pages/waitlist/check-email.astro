@@ -1,0 +1,36 @@
+---
+// /waitlist/check-email: after a submission (MW.4; plan 6.2, 6.4, 11.5). A utility page; the address
+// is never put into the URL. The delayed-delivery line shows while the send budget is exhausted.
+import Base from '../../layouts/Base.astro';
+import ProgrammeText from '../../components/ProgrammeText.astro';
+import { checkEmail as k } from '../../content/waitlist.ts';
+import '../../styles/waitlist.css';
+---
+
+<Base title={k.title.text} description={k.meta.text}>
+  <div class="wrap wl-page">
+    <header class="page-head">
+      <h1 class="display-1 wl-title">{k.heading.text}</h1>
+    </header>
+    <div class="wl-stack wl-body prose">
+      <p class="lead">{k.sent.text}</p>
+      <p class="wl-state wl-state--problem" data-delayed hidden>{k.delayed.text}</p>
+      <p>{k.newest.text}</p>
+      <p>{k.later.text}</p>
+      <p><ProgrammeText id={k.noAccess.id!} /></p>
+    </div>
+  </div>
+</Base>
+
+<script src="../../scripts/check-email.ts"></script>
+
+<style>
+  .wl-title {
+    font-size: clamp(2.25rem, 1.2rem + 3.6vw, 4.25rem);
+  }
+
+  .wl-body {
+    max-inline-size: 40rem;
+    margin-block-end: var(--hr-space-16);
+  }
+</style>

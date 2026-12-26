@@ -12,12 +12,12 @@
   "packageManager": "npm@11.21.3",
   "scripts": {
     "dev": "astro dev --host 127.0.0.1",
-    "build": "astro build && node scripts/archive-links.ts && node scripts/third-party-notices.ts && node scripts/csp.ts",
+    "build": "astro build && node scripts/archive-links.ts && node scripts/llms-txt.ts && node scripts/third-party-notices.ts && node scripts/csp.ts",
     "lint": "node scripts/require-container.ts lint && node scripts/lint.ts && eslint --max-warnings=0 .",
     "typecheck": "astro check --minimumSeverity warning && tsc --noEmit",
     "test": "node scripts/require-container.ts test && node --test --experimental-test-coverage \"test/**/*.test.ts\"",
     "projection": "node scripts/public-openapi.ts",
-    "gates": "node scripts/check-allowlist.ts && node scripts/check-claims.ts && node scripts/check-completeness.ts && node scripts/check-requests.ts && node scripts/check-quickstart.ts && node scripts/check-changelog.ts && node scripts/check-release-refs.ts && node scripts/scan-dist.ts && node scripts/csp.ts",
+    "gates": "node scripts/check-allowlist.ts && node scripts/check-claims.ts && node scripts/check-completeness.ts && node scripts/check-requests.ts && node scripts/check-quickstart.ts && node scripts/check-changelog.ts && node scripts/check-release-refs.ts && node scripts/llms-txt.ts --check && node scripts/scan-dist.ts && node scripts/csp.ts",
     "rebrand-test": "node scripts/rebrand-test.ts",
     "samples": "node scripts/run-samples.ts",
     "e2e": "scripts/e2e-in-container.sh",
@@ -42,5 +42,10 @@
     "playwright-core": "1.65.2",
     "typescript": "5.9.3",
     "typescript-eslint": "8.75.0"
+  },
+  "overrides": {
+    "svgo@4.1.0": {
+      "css-select": "7.0.0"
+    }
   }
 }

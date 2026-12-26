@@ -9,7 +9,9 @@ the page itself, or, for a page of an archived copy of an earlier release under 
 the same path of the latest documentation without the prefix. A path must resolve to a built
 file (a directory route to its index.html), and a fragment to an element id of the target page.
 External links (another origin, mailto:) are not fetched here: the allowlist check limits their hosts
-and the nightly external link check of Section 6.6 requests them. Output: one line per broken link;
+and the nightly external link check of Section 6.6 requests them. When the build publishes an llms.txt
+index (an indexable build, decision MW-Q30), every link it lists must be an absolute URL on the site's
+origin (the root page's canonical link) that resolves the same way. Output: one line per broken link;
 exit status 1 when any is found. Standard library only (Python 3.11+).
 """
 import argparse
@@ -55,6 +57,8 @@ def page_path(dist, html_file):
 
 
 ARCHIVE_PREFIX = re.compile(r'^/v\d+\.\d+(?=/)')
+# The links of llms.txt's file lists: [name](url), the url without spaces or parentheses.
+MARKDOWN_LINK = re.compile(r'\]\(([^()\s]+)\)')
 
 
 def archived_canonical(page, canonical):
@@ -69,6 +73,40 @@ def resolve(dist, path):
     if path.endswith('/') or target.is_dir():
         target = target / 'index.html'
     return target if target.is_file() else None
+
+
+def target_problem(dist, pages, path, fragment):
+    """Why a URL path and fragment of the site do not resolve, or None."""
+    target = resolve(dist, path)
+    if target is None:
+        return f'no built file for {path}'
+    if fragment and target.suffix == '.html':
+        ids = pages[target].ids if target in pages else set()
+        if unquote(fragment) not in ids and fragment != '_top':
+            return f'{target.relative_to(dist).as_posix()} has no element with id "{fragment}"'
+    return None
+
+
+def check_llms(dist, pages):
+    """The problems of dist/llms.txt's links (none without the file)."""
+    index = dist / 'llms.txt'
+    if not index.is_file():
+        return []
+    root = pages.get(dist / 'index.html')
+    site = urlsplit(root.canonical) if root and root.canonical else None
+    if site is None:
+        return ['llms.txt: the root page has no canonical link to take the site origin from']
+    origin = f'{site.scheme}://{site.netloc}'
+    problems = []
+    for link in MARKDOWN_LINK.findall(index.read_text(encoding='utf-8')):
+        parts = urlsplit(link)
+        if (parts.scheme, parts.netloc) != (site.scheme, site.netloc):
+            problems.append(f'llms.txt: {link}: not on the site origin {origin}')
+            continue
+        problem = target_problem(dist, pages, parts.path or '/', parts.fragment)
+        if problem:
+            problems.append(f'llms.txt: {link}: {problem}')
+    return problems
 
 
 def check(dist):
@@ -92,15 +130,10 @@ def check(dist):
                 path = parts.path or '/'
             else:
                 path = urlsplit(urljoin(base, link)).path
-            target = resolve(dist, path)
-            label = f'{html_file.relative_to(dist).as_posix()}: {link}'
-            if target is None:
-                problems.append(f'{label}: no built file for {path}')
-                continue
-            if parts.fragment and target.suffix == '.html':
-                ids = pages[target].ids if target in pages else set()
-                if unquote(parts.fragment) not in ids and parts.fragment != '_top':
-                    problems.append(f'{label}: {target.relative_to(dist).as_posix()} has no element with id "{parts.fragment}"')
+            problem = target_problem(dist, pages, path, parts.fragment)
+            if problem:
+                problems.append(f'{html_file.relative_to(dist).as_posix()}: {link}: {problem}')
+    problems.extend(check_llms(dist, pages))
     return problems, len(pages)
 
 

@@ -4,7 +4,7 @@ password is read from standard input, exported for one bootstrap-admin or kcadm.
 (--password:env, KC_CLI_PASSWORD) and unset right after.
 
 GdKeycloakTest runs the real remote scripts with fake ssh, sudo, uname and docker shims (bash on
-the test machine). GdKeycloakLiveTest runs them against the pinned Keycloak 26.8.2 image in a local
+the test machine). GdKeycloakLiveTest runs them against the pinned Keycloak 26.8.4 image in a local
 container (no network) when HOOKRELAY_GD_KEYCLOAK_LIVE=1 and Docker are available; the remote
 scripts run inside that container, whose docker shim turns `docker compose ... exec` into a local
 command, so kcadm.sh and kc.sh are the real ones. Every value is a synthetic sentinel."""
@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures' / 'game-day'
 import case  # noqa: E402
 
 fakes = case.fakes
-KEYCLOAK_IMAGE = 'quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43'
+KEYCLOAK_IMAGE = 'quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165'
 
 
 class GdKeycloakTest(case.GameDayCase):
@@ -231,9 +231,9 @@ class GdKeycloakTest(case.GameDayCase):
 
 
 @unittest.skipUnless(os.environ.get('HOOKRELAY_GD_KEYCLOAK_LIVE') == '1' and shutil.which('docker'),
-                     'set HOOKRELAY_GD_KEYCLOAK_LIVE=1 with Docker to run against the pinned Keycloak 26.8.2 image')
+                     'set HOOKRELAY_GD_KEYCLOAK_LIVE=1 with Docker to run against the pinned Keycloak 26.8.4 image')
 class GdKeycloakLiveTest(case.GameDayCase):
-    """The remote scripts against the real kc.sh and kcadm.sh 26.8.2 in a local container."""
+    """The remote scripts against the real kc.sh and kcadm.sh 26.8.4 in a local container."""
 
     SHIM_DOCKER = r'''#!/bin/bash
 # docker compose ... exec -T [-e NAME] keycloak CMD...  -> CMD here (inside the Keycloak container)

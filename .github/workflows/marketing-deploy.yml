@@ -1,0 +1,818 @@
+name: Marketing deploy
+# Deploys the marketing site and its waitlist Worker (step MW.5 of the marketing website plan, Section
+# 15; ADR-042; runbook docs/runbooks/marketing-deploy-rollback.md). Only the maintainer starts it, by
+# dispatching it on main. Every run deploys the preview Worker marketing-preview on workers.dev (its own
+# D1 database, test data, the capture transport); with the input production it then deploys the same
+# artefact to the production Worker, which MW.6 creates: until then the build refuses a production
+# configuration, so the production jobs are tested against fixtures only
+# (scripts/test_deploy_isolation.py).
+#
+# Jobs, in order:
+#   guard               checks the inputs and the repository variable MARKETING_PREVIEW_ORIGIN (read only
+#                       through env) and outputs the workflow's commit, the preview origin and the inputs;
+#   gates               the marketing-site gates (marketing-site-gates.yml) on that commit, no secrets;
+#   build               no environment, no secret: builds the site with the deployed origin, runs every gate
+#                       and the deployment gate on that build, bundles the Worker with the locked Wrangler,
+#                       renders wrangler.json from worker/wrangler.template.json (key allowlist), scans the
+#                       artefact (token-bearing paths, key rings, credentials, Trivy) and uploads it with its
+#                       SHA-256;
+#   deploy-preview      (marketing-prod, the maintainer approves) reads the version the preview serves,
+#                       requires the Worker's secret names (never values) and deploys the artefact, in
+#                       exactly the steps scripts/test_deploy_isolation.py allows;
+#   check-preview       the post-deploy check on the preview, in Chromium with the real Turnstile;
+#   deploy-production   (marketing-prod, approved again; only with the input production) records the version
+#                       serving now and whether it runs against the applied schema (its health), refuses a
+#                       capture ring or a missing secret, deploys, and rolls back at once when the health
+#                       check fails;
+#   check-production    the post-deploy check on production (no submission);
+#   rollback-production (marketing-prod) when check-production fails: rolls back to the recorded version if it
+#                       ran against the applied schema, checks that it serves and is healthy, otherwise stops
+#                       with the instructions;
+#   scan-output         scans every artefact, job output and finished job log of the run for secrets and
+#                       token-bearing paths.
+# No job runs a D1 command: the token has no D1 permission, migrations are the maintainer's (MW-D25), and
+# a database is never rolled back automatically. A first deployment (the input first_deployment) has no
+# previous version, so nothing is rolled back after it fails; the job says what to do instead.
+# The Cloudflare secrets exist only in the marketing-prod environment, under their own names, and are
+# mapped to Wrangler's names only in the env of the one token step of each marketing-prod job.
+on:
+  workflow_dispatch:
+    inputs:
+      production:
+        description: 'Also deploy production after the preview passes (refused until MW.6 creates the production Worker)'
+        required: false
+        type: boolean
+        default: false
+      first_deployment:
+        description: 'The Worker deployed for the first time (it has no previous version to roll back to): none, preview or production'
+        required: false
+        type: choice
+        default: none
+        options:
+          - none
+          - preview
+          - production
+permissions: {}
+concurrency:
+  group: marketing-deploy
+  cancel-in-progress: false
+jobs:
+  guard:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Lord-Lava/hookrelay'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      site_sha: ${{ steps.check.outputs.site_sha }}
+      preview_origin: ${{ steps.check.outputs.preview_origin }}
+      production: ${{ steps.check.outputs.production }}
+      first_deployment: ${{ steps.check.outputs.first_deployment }}
+    steps:
+      - name: Check the inputs and the preview origin
+        id: check
+        env:
+          PRODUCTION: ${{ inputs.production }}
+          FIRST_DEPLOYMENT: ${{ inputs.first_deployment }}
+          PREVIEW_ORIGIN: ${{ vars.MARKETING_PREVIEW_ORIGIN }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::guard: $1"; exit 1; }
+          [ "$PRODUCTION" = true ] || [ "$PRODUCTION" = false ] || fail 'production must be true or false'
+          case "$FIRST_DEPLOYMENT" in none | preview | production) ;; *) fail 'first_deployment must be none, preview or production' ;; esac
+          if [ "$FIRST_DEPLOYMENT" = production ] && [ "$PRODUCTION" != true ]; then fail 'first_deployment production needs the input production'; fi
+          [[ $PREVIEW_ORIGIN =~ ^https://marketing-preview\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$ ]] \
+            || fail 'the repository variable MARKETING_PREVIEW_ORIGIN must be https://marketing-preview.<account subdomain>.workers.dev'
+          {
+            echo "site_sha=$GITHUB_SHA"
+            echo "preview_origin=$PREVIEW_ORIGIN"
+            echo "production=$PRODUCTION"
+            echo "first_deployment=$FIRST_DEPLOYMENT"
+          } >> "$GITHUB_OUTPUT"
+          echo "guard: commit $GITHUB_SHA, production $PRODUCTION, first deployment $FIRST_DEPLOYMENT"
+  gates:
+    needs: guard
+    uses: ./.github/workflows/marketing-site-gates.yml
+    permissions:
+      contents: read
+  build:
+    needs: [guard, gates]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      artefact_sha256: ${{ steps.hash.outputs.artefact_sha256 }}
+    env:
+      ASTRO_TELEMETRY_DISABLED: 1
+      NPM_CONFIG_USERCONFIG: /dev/null
+      WRANGLER_SEND_METRICS: 'false'
+    defaults:
+      run:
+        working-directory: marketing-site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.guard.outputs.site_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: marketing-site/.nvmrc
+          package-manager-cache: false
+      - name: Install the locked site tree without lifecycle scripts
+        run: npm ci --ignore-scripts
+      - name: Verify the site tree's registry signatures and provenance attestations
+        run: npm audit signatures
+      - name: Install the locked Wrangler tree without lifecycle scripts
+        working-directory: marketing-site/deploy
+        run: npm ci --ignore-scripts
+      - name: Verify the Wrangler tree's registry signatures and provenance attestations
+        working-directory: marketing-site/deploy
+        run: npm audit signatures
+      - name: Build the site with the deployed origin, then every gate and the deployment gate on that build
+        env:
+          MARKETING_SITE_ORIGIN: ${{ needs.guard.outputs.production != 'true' && needs.guard.outputs.preview_origin || '' }}
+        run: |
+          set -euo pipefail
+          npm run build
+          npm run gates
+          npm run check:deployment
+      - name: Bundle the Worker, render the configurations from the template and pack the artefact
+        env:
+          MARKETING_SITE_ORIGIN: ${{ needs.guard.outputs.production != 'true' && needs.guard.outputs.preview_origin || '' }}
+          PREVIEW_ORIGIN: ${{ needs.guard.outputs.preview_origin }}
+          PRODUCTION: ${{ needs.guard.outputs.production }}
+        run: |
+          set -euo pipefail
+          production=()
+          if [ "$PRODUCTION" = true ]; then production=(--production); fi
+          node scripts/deploy-artefact.ts build --out build/deploy --preview-origin "$PREVIEW_ORIGIN" ${production[@]+"${production[@]}"}
+      - name: Scan the artefact for secrets and token-bearing paths (and Trivy's secret scanner)
+        run: |
+          set -euo pipefail
+          node scripts/scan-deploy-output.ts build/deploy
+          mkdir build/deploy-tree
+          tar -xf build/deploy/marketing-deploy.tar -C build/deploy-tree
+          ../scripts/marketing-site-secret-scan.sh build/deploy-tree
+      - name: Record the artefact's SHA-256
+        id: hash
+        run: echo "artefact_sha256=$(cut -d' ' -f1 build/deploy/marketing-deploy.tar.sha256)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: marketing-deploy
+          path: |
+            marketing-site/build/deploy/marketing-deploy.tar
+            marketing-site/build/deploy/marketing-deploy.tar.sha256
+          if-no-files-found: error
+          retention-days: 30
+  deploy-preview:
+    needs: [guard, build]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Lord-Lava/hookrelay'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: marketing-prod
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: marketing-site/deploy
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: marketing-site/deploy/.nvmrc
+          package-manager-cache: false
+      - name: Install the locked Wrangler without lifecycle scripts
+        working-directory: marketing-site/deploy
+        env:
+          NPM_CONFIG_USERCONFIG: /dev/null
+        run: npm ci --ignore-scripts --registry=https://registry.npmjs.org/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: marketing-deploy
+          path: ${{ runner.temp }}/marketing-deploy
+      - name: Check the artefact's SHA-256, unpack it into an empty directory and refuse anything unexpected
+        env:
+          ARTEFACT_SHA256: ${{ needs.build.outputs.artefact_sha256 }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/marketing-deploy/marketing-deploy.tar"
+          worker="$RUNNER_TEMP/marketing-worker"
+          [[ $ARTEFACT_SHA256 =~ ^[0-9a-f]{64}$ ]] && [ "$(sha256sum "$archive" | cut -d' ' -f1)" = "$ARTEFACT_SHA256" ] \
+            || { echo "::error::the artefact does not have the SHA-256 that the build job recorded"; exit 1; }
+          # The listings are read whole before grep, so a grep -q that stops early cannot kill tar with SIGPIPE.
+          entries=$(tar -tvf "$archive")
+          if grep -qv '^[-d]' <<<"$entries"; then echo "::error::the artefact holds an entry that is neither a file nor a directory"; exit 1; fi
+          names=$(tar -tf "$archive")
+          if grep -Eq '^/|(^|/)\.\.(/|$)' <<<"$names"; then echo "::error::the artefact holds a path outside its tree"; exit 1; fi
+          unexpected=$(grep -Ev '^(site/.*|worker/|worker/index\.js|wrangler\.(preview|production)\.json)$' <<<"$names" || true)
+          if [ -n "$unexpected" ]; then echo "::error::the artefact holds unexpected entries"; exit 1; fi
+          forbidden=$(grep -E '^site/(.*/)?(_worker\.js|_routes\.json|_redirects|\.assetsignore|wrangler\.[^/]*|\.npmrc|\.dev\.vars|\.env[^/]*|node_modules)(/|$)|^site/functions(/|$)' <<<"$names" || true)
+          if [ -n "$forbidden" ]; then echo "::error::the artefact holds server code or configuration among the static files"; exit 1; fi
+          mkdir "$worker"
+          tar -xf "$archive" -C "$worker" --no-same-owner --no-same-permissions
+          [ -f "$worker/worker/index.js" ] && [ -f "$worker/wrangler.preview.json" ] || { echo "::error::the artefact lacks the Worker or its preview configuration"; exit 1; }
+      - name: Fill in the preview database id and check the preview configuration
+        env:
+          D1_DATABASE_ID: ${{ vars.MARKETING_PREVIEW_D1_DATABASE_ID }}
+          PREVIEW_ORIGIN: ${{ needs.guard.outputs.preview_origin }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::configuration: $1"; exit 1; }
+          worker="$RUNNER_TEMP/marketing-worker"
+          [[ $D1_DATABASE_ID =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+            || fail 'the marketing-prod variable MARKETING_PREVIEW_D1_DATABASE_ID is not a D1 database id'
+          # The id is no credential. GitHub prints a step's env (variables unmasked) before it runs, so it is
+          # in this step's header; the mask hides it from every later line.
+          echo "::add-mask::$D1_DATABASE_ID"
+          # The reviewed configuration only: every key on an allowlist (a build command or another binding
+          # would run or reach something beside the token) and every value that matters pinned.
+          # shellcheck disable=SC2016 # ${D1_DATABASE_ID} is the template's literal placeholder; $origin is a jq variable
+          HOME=/nonexistent jq -e --arg origin "$PREVIEW_ORIGIN" '
+            (keys - ["name", "main", "compatibility_date", "workers_dev", "preview_urls", "no_bundle", "find_additional_modules", "upload_source_maps",
+              "keep_vars", "send_metrics", "assets", "d1_databases", "ratelimits", "triggers", "observability", "vars"]) == []
+            and .name == "marketing-preview" and .main == "worker/index.js" and .no_bundle == true and .find_additional_modules == false
+            and .upload_source_maps == false and .keep_vars == false and .send_metrics == false and .workers_dev == true and .preview_urls == false
+            and (.compatibility_date | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+            and (.assets | type == "object" and (keys - ["directory", "binding", "run_worker_first", "not_found_handling", "html_handling"]) == []
+              and .directory == "site" and .binding == "ASSETS")
+            and (.d1_databases | type == "array" and length == 1) and (.d1_databases[0] | (keys - ["binding", "database_name", "database_id", "migrations_dir"]) == []
+              and .binding == "DB" and .database_name == "waitlist-preview" and .database_id == "${D1_DATABASE_ID}")
+            and ([.ratelimits[]? | .name] == ["RL_SUBMIT", "RL_CONFIRM", "RL_FOLLOW_UP", "RL_MANAGE", "RL_ONE_CLICK"])
+            and all(.ratelimits[]; (keys - ["name", "namespace_id", "simple"]) == [] and (.simple | type == "object" and keys == ["limit", "period"]))
+            and (.triggers | type == "object" and keys == ["crons"] and .crons == ["* * * * *", "17 3 * * *"])
+            and (.observability | type == "object" and (keys - ["enabled", "head_sampling_rate", "logs", "traces"]) == []
+              and (.logs | type == "object" and (keys - ["enabled", "invocation_logs", "persist"]) == [] and .invocation_logs == false)
+              and ((.traces // {}) | type == "object" and (keys - ["enabled"]) == []))
+            and (.vars | type == "object" and all(.[]; type == "string")
+              and ([keys[] | select(test("^(EMAIL_HASH_KEYS|EMAIL_ENC_KEYS|MANAGE_LINK_KEYS|CAPTURE_KEYS|RATE_BUCKET_KEY|TURNSTILE_SECRET|MAINTENANCE_MODE|PROVIDER_EVENTS_KEY)$"))] | length) == 0)
+            and .vars.ENVIRONMENT == "preview" and .vars.SITE_ORIGIN == $origin and .vars.MAIL_TRANSPORT == "capture" and .vars.CHALLENGE_VERIFIER == "turnstile"
+            and (.vars | has("CAPTURE_KEY_ID"))
+            and ([.vars | to_entries[] | select(.key | endswith("_KEY_ID")) | .value | select(startswith("prev-") | not)] | length) == 0' \
+            "$worker/wrangler.preview.json" > /dev/null || fail 'the preview configuration is not the reviewed one'
+          HOME=/nonexistent jq --arg id "$D1_DATABASE_ID" '.d1_databases[0].database_id = $id' "$worker/wrangler.preview.json" > "$worker/wrangler.json"
+      - name: Read the serving version, require the secret names and deploy the preview Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MARKETING_CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.MARKETING_CF_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+          WORKER_DIR: ${{ runner.temp }}/marketing-worker
+          SITE_SHA: ${{ needs.guard.outputs.site_sha }}
+          ORIGIN: ${{ needs.guard.outputs.preview_origin }}
+          FIRST_DEPLOYMENT: ${{ needs.guard.outputs.first_deployment }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::deploy-preview: $1"; exit 1; }
+          cd "$WORKER_DIR"
+          wrangler="$GITHUB_WORKSPACE/marketing-site/deploy/node_modules/.bin/wrangler"
+          uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          # The secrets the preview needs, and the only other one it may hold (no mail provider, MW-D23).
+          required=(CAPTURE_KEYS EMAIL_ENC_KEYS EMAIL_HASH_KEYS MANAGE_LINK_KEYS RATE_BUCKET_KEY TURNSTILE_SECRET)
+          allowed=("${required[@]}" MAINTENANCE_MODE)
+          errors=$(mktemp)
+          output=$(mktemp)
+          trap 'rm -f "$errors" "$output"' EXIT
+          # Wrangler's deploy and rollback output is kept in a temporary file and only its status lines are
+          # printed, with e-mail addresses and account paths redacted: on an authentication error Wrangler
+          # prints the account list, account names and the user's e-mail.
+          run_wrangler() {
+            local status=0
+            "$wrangler" "$@" > "$output" 2>&1 || status=$?
+            grep -E 'Uploaded |Deployed |Current Version ID: |Total Upload: |has been deployed to 100%|\[ERROR\]|\[code: [0-9]+\]' "$output" \
+              | sed -E -e 's#/accounts/[^/) ]+#/accounts/***#g' -e 's/[^[:space:]@]+@[^[:space:]@]+/<redacted>/g' || true
+            return "$status"
+          }
+          # The health of what the origin serves: ok, maintenance, schema (the code cannot run against the
+          # applied schema, MW-D25) or down. No credential is sent; curl reads no ~/.curlrc and names itself
+          # (workers.dev's Browser Integrity Check may refuse a default client User-Agent).
+          probe() {
+            local body
+            body=$(curl --disable --silent --proto '=https' --max-redirs 0 --user-agent 'marketing-deploy/1 (health probe)' --max-time 20 --max-filesize 4096 "$ORIGIN/api/v1/health") || { echo down; return 0; }
+            case "$body" in
+              '{"status":"ok","schemaCurrent":true,"maintenance":false}') echo ok ;;
+              *'"maintenance":true'*) echo maintenance ;;
+              *'"schemaCurrent":false'*) echo schema ;;
+              *) echo down ;;
+            esac
+          }
+          # The version serving 100 % of the traffic, or none for a Worker that does not exist yet or has no
+          # deployment (Cloudflare's codes 10007 and 10090); any other failure fails. Wrangler's messages are
+          # kept in a temporary file, never printed (they name the account in API paths).
+          serving() {
+            local status id
+            if status=$("$wrangler" deployments status --config wrangler.json --json 2> "$errors"); then
+              id=$(sed -n '/^{/,$p' <<<"$status" | HOME=/nonexistent jq -r '[.versions[]? | select(.percentage == 100) | .version_id][0] // empty' 2> /dev/null) || return 1
+              [[ $id =~ $uuid ]] || return 1
+              echo "$id"
+            elif grep -Eq '\[code: (10007|10090)\]|has no deployments' "$errors"; then
+              echo none
+            else
+              return 1
+            fi
+          }
+          # The Worker's secret names, sorted; Cloudflare never returns a secret's value, and the listing is not printed.
+          secret_names() {
+            local listing
+            listing=$("$wrangler" secret list --config wrangler.json --format json 2> "$errors") || return 1
+            sed -n '/^\[/,$p' <<<"$listing" | HOME=/nonexistent jq -r 'if type == "array" then .[].name else error("not a list") end' 2> /dev/null | LC_ALL=C sort -u
+          }
+          # Every required name present and no other name but the allowed ones; prints what is wrong.
+          names_problem() {
+            local names missing extra
+            names=$(secret_names) || { echo 'the secret names could not be listed'; return 0; }
+            missing=$(LC_ALL=C comm -23 <(printf '%s\n' "${required[@]}" | LC_ALL=C sort) <(printf '%s\n' "$names"))
+            extra=$(LC_ALL=C comm -13 <(printf '%s\n' "${allowed[@]}" | LC_ALL=C sort) <(printf '%s\n' "$names" | grep -v '^$' || true))
+            if [ -n "$missing" ]; then echo "it lacks the secrets $(tr '\n' ' ' <<<"$missing")"; return 0; fi
+            if [ -n "$extra" ]; then echo "it holds secrets the preview may not hold: $(tr '\n' ' ' <<<"$extra")"; return 0; fi
+          }
+          previous=$(serving) || fail 'the version the preview serves could not be read; nothing was deployed'
+          if [ "$FIRST_DEPLOYMENT" = preview ]; then
+            if [ "$previous" != none ] && [ "$(probe)" = ok ]; then
+              fail 'first_deployment is preview, but the preview already serves a healthy version: dispatch with first_deployment none; nothing was deployed'
+            fi
+            echo "deploy-preview: first deployment: no earlier marketing-site version to roll back to"
+          else
+            [ "$previous" != none ] || fail 'the preview Worker has no deployment yet: dispatch with first_deployment preview; nothing was deployed'
+            problem=$(names_problem)
+            [ -z "$problem" ] || fail "the preview Worker: $problem; set them as docs/runbooks/marketing-waitlist-secrets.md says; nothing was deployed"
+          fi
+          run_wrangler deploy --config wrangler.json --message "marketing-site $SITE_SHA" --no-autoconfig || fail 'the deploy command failed (its status lines are above); check the preview by hand'
+          problem=$(names_problem)
+          if [ -n "$problem" ]; then
+            fail "deployed $SITE_SHA, but the preview Worker: $problem. It fails closed (its API answers 503) until docs/runbooks/marketing-waitlist-secrets.md is done; then dispatch again with first_deployment none. Nothing was rolled back and no database content was changed"
+          fi
+          echo "deploy-preview: deployed $SITE_SHA; the version served before: $previous; every secret name present"
+  check-preview:
+    needs: [guard, build, deploy-preview]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: marketing-site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: marketing-site/.nvmrc
+          package-manager-cache: false
+      - name: Install the locked site tree without lifecycle scripts
+        env:
+          NPM_CONFIG_USERCONFIG: /dev/null
+        run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: marketing-deploy
+          path: ${{ runner.temp }}/marketing-deploy
+      - name: Unpack the artefact after checking its SHA-256 and its layout
+        env:
+          ARTEFACT_SHA256: ${{ needs.build.outputs.artefact_sha256 }}
+        run: node scripts/deploy-artefact.ts unpack --archive "$RUNNER_TEMP/marketing-deploy/marketing-deploy.tar" --sha256 "$ARTEFACT_SHA256" --out "$RUNNER_TEMP/artefact"
+      - name: Post-deploy check of the preview (routes, headers, CSP, noindex, no cookie, health, a test submission, Chromium with the real Turnstile)
+        # Up to five attempts 30 s apart while the deployment propagates. Each attempt's output is scanned
+        # for secrets and token-bearing paths before it is printed; only a complete pass counts.
+        env:
+          PREVIEW_ORIGIN: ${{ needs.guard.outputs.preview_origin }}
+          MARKETING_DEPLOY_CHECK_DIR: ${{ runner.temp }}/artefact
+          FIRST_DEPLOYMENT: ${{ needs.guard.outputs.first_deployment }}
+        run: |
+          set -uo pipefail
+          log="$RUNNER_TEMP/check-preview.log"
+          for attempt in 1 2 3 4 5; do
+            status=0
+            scripts/check-deployment-in-container.sh "$log" --environment preview --origin "$PREVIEW_ORIGIN" --site /artefact/site --config /artefact/wrangler.preview.json --browser || status=$?
+            node scripts/scan-deploy-output.ts "$log" || { echo "::error::check-preview: the check's output holds a secret or token shape, so it is not printed"; exit 1; }
+            cat "$log"
+            [ "$status" != 0 ] || exit 0
+            echo "check-preview: attempt $attempt failed"
+            [ "$attempt" = 5 ] || sleep 30
+          done
+          if [ "$FIRST_DEPLOYMENT" = preview ]; then
+            echo "::error::check-preview: the first preview deployment failed its check; there is no earlier version to roll back to: fix forward, or close the preview as docs/runbooks/marketing-deploy-rollback.md says"
+          else
+            echo "::error::check-preview: the preview stays on this version; fix forward, or roll it back by hand (docs/runbooks/marketing-deploy-rollback.md)"
+          fi
+          exit 1
+  deploy-production:
+    needs: [guard, build, check-preview]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Lord-Lava/hookrelay' && needs.guard.outputs.production == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: marketing-prod
+    permissions:
+      contents: read
+    outputs:
+      previous_version: ${{ steps.deploy.outputs.previous_version }}
+      rollback_target: ${{ steps.deploy.outputs.rollback_target }}
+      production_origin: ${{ steps.deploy.outputs.production_origin }}
+      deployed_version: ${{ steps.deploy.outputs.deployed_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: marketing-site/deploy
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: marketing-site/deploy/.nvmrc
+          package-manager-cache: false
+      - name: Install the locked Wrangler without lifecycle scripts
+        working-directory: marketing-site/deploy
+        env:
+          NPM_CONFIG_USERCONFIG: /dev/null
+        run: npm ci --ignore-scripts --registry=https://registry.npmjs.org/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: marketing-deploy
+          path: ${{ runner.temp }}/marketing-deploy
+      - name: Check the artefact's SHA-256, unpack it into an empty directory and refuse anything unexpected
+        env:
+          ARTEFACT_SHA256: ${{ needs.build.outputs.artefact_sha256 }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/marketing-deploy/marketing-deploy.tar"
+          worker="$RUNNER_TEMP/marketing-worker"
+          [[ $ARTEFACT_SHA256 =~ ^[0-9a-f]{64}$ ]] && [ "$(sha256sum "$archive" | cut -d' ' -f1)" = "$ARTEFACT_SHA256" ] \
+            || { echo "::error::the artefact does not have the SHA-256 that the build job recorded"; exit 1; }
+          # The listings are read whole before grep, so a grep -q that stops early cannot kill tar with SIGPIPE.
+          entries=$(tar -tvf "$archive")
+          if grep -qv '^[-d]' <<<"$entries"; then echo "::error::the artefact holds an entry that is neither a file nor a directory"; exit 1; fi
+          names=$(tar -tf "$archive")
+          if grep -Eq '^/|(^|/)\.\.(/|$)' <<<"$names"; then echo "::error::the artefact holds a path outside its tree"; exit 1; fi
+          unexpected=$(grep -Ev '^(site/.*|worker/|worker/index\.js|wrangler\.(preview|production)\.json)$' <<<"$names" || true)
+          if [ -n "$unexpected" ]; then echo "::error::the artefact holds unexpected entries"; exit 1; fi
+          forbidden=$(grep -E '^site/(.*/)?(_worker\.js|_routes\.json|_redirects|\.assetsignore|wrangler\.[^/]*|\.npmrc|\.dev\.vars|\.env[^/]*|node_modules)(/|$)|^site/functions(/|$)' <<<"$names" || true)
+          if [ -n "$forbidden" ]; then echo "::error::the artefact holds server code or configuration among the static files"; exit 1; fi
+          mkdir "$worker"
+          tar -xf "$archive" -C "$worker" --no-same-owner --no-same-permissions
+          [ -f "$worker/worker/index.js" ] && [ -f "$worker/wrangler.production.json" ] || { echo "::error::the artefact lacks the Worker or its production configuration"; exit 1; }
+      - name: Fill in the production database id and check the production configuration
+        env:
+          D1_DATABASE_ID: ${{ vars.MARKETING_PRODUCTION_D1_DATABASE_ID }}
+          PREVIEW_D1_DATABASE_ID: ${{ vars.MARKETING_PREVIEW_D1_DATABASE_ID }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::configuration: $1"; exit 1; }
+          worker="$RUNNER_TEMP/marketing-worker"
+          [[ $D1_DATABASE_ID =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+            || fail 'the marketing-prod variable MARKETING_PRODUCTION_D1_DATABASE_ID is not a D1 database id'
+          [ "$D1_DATABASE_ID" != "$PREVIEW_D1_DATABASE_ID" ] || fail 'production and the preview must never share a database (MW-D24)'
+          # The ids are no credential. GitHub prints a step's env (variables unmasked) before it runs, so they
+          # are in this step's header; the masks hide them from every later line.
+          echo "::add-mask::$D1_DATABASE_ID"
+          echo "::add-mask::$PREVIEW_D1_DATABASE_ID"
+          # The reviewed configuration only: every key on an allowlist (MW.6 adds its mail binding here) and
+          # every value that matters pinned; no Turnstile test key and no preview key version.
+          # shellcheck disable=SC2016 # ${D1_DATABASE_ID} is the template's literal placeholder
+          HOME=/nonexistent jq -e '
+            (keys - ["name", "main", "compatibility_date", "workers_dev", "preview_urls", "no_bundle", "find_additional_modules", "upload_source_maps",
+              "keep_vars", "send_metrics", "assets", "d1_databases", "ratelimits", "triggers", "observability", "vars"]) == []
+            and .name == "marketing" and .main == "worker/index.js" and .no_bundle == true and .find_additional_modules == false
+            and .upload_source_maps == false and .keep_vars == false and .send_metrics == false and .workers_dev == false and .preview_urls == false
+            and (.compatibility_date | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+            and (.assets | type == "object" and (keys - ["directory", "binding", "run_worker_first", "not_found_handling", "html_handling"]) == []
+              and .directory == "site" and .binding == "ASSETS")
+            and (.d1_databases | type == "array" and length == 1) and (.d1_databases[0] | (keys - ["binding", "database_name", "database_id", "migrations_dir"]) == []
+              and .binding == "DB" and .database_name == "waitlist" and .database_id == "${D1_DATABASE_ID}")
+            and ([.ratelimits[]? | .name] == ["RL_SUBMIT", "RL_CONFIRM", "RL_FOLLOW_UP", "RL_MANAGE", "RL_ONE_CLICK"])
+            and all(.ratelimits[]; (keys - ["name", "namespace_id", "simple"]) == [] and (.simple | type == "object" and keys == ["limit", "period"]))
+            and (.triggers | type == "object" and keys == ["crons"] and .crons == ["* * * * *", "17 3 * * *"])
+            and (.observability | type == "object" and (keys - ["enabled", "head_sampling_rate", "logs", "traces"]) == []
+              and (.logs | type == "object" and (keys - ["enabled", "invocation_logs", "persist"]) == [] and .invocation_logs == false)
+              and ((.traces // {}) | type == "object" and (keys - ["enabled"]) == []))
+            and (.vars | type == "object" and all(.[]; type == "string")
+              and ([keys[] | select(test("^(EMAIL_HASH_KEYS|EMAIL_ENC_KEYS|MANAGE_LINK_KEYS|CAPTURE_KEYS|RATE_BUCKET_KEY|TURNSTILE_SECRET|MAINTENANCE_MODE|PROVIDER_EVENTS_KEY)$"))] | length) == 0)
+            and .vars.ENVIRONMENT == "production" and (.vars.SITE_ORIGIN | test("^https://[a-z0-9.-]+$")) and (.vars | has("CAPTURE_KEY_ID") | not)
+            and ([.vars | to_entries[] | select(.key | endswith("_KEY_ID")) | .value | select(startswith("prod-") | not)] | length) == 0
+            and ([.vars[] | select(test("^[123]x0{20}(AA|AB|BB|FF)$|^[123]x0{31}AA$"))] | length) == 0' \
+            "$worker/wrangler.production.json" > /dev/null || fail 'the production configuration is not the reviewed one'
+          HOME=/nonexistent jq --arg id "$D1_DATABASE_ID" '.d1_databases[0].database_id = $id' "$worker/wrangler.production.json" > "$worker/wrangler.json"
+      - name: Record the serving version, deploy, check the health and roll back at once on a failure
+        id: deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MARKETING_CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.MARKETING_CF_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+          WORKER_DIR: ${{ runner.temp }}/marketing-worker
+          SITE_SHA: ${{ needs.guard.outputs.site_sha }}
+          FIRST_DEPLOYMENT: ${{ needs.guard.outputs.first_deployment }}
+          HEALTH_WAIT_SECONDS: '10'
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::deploy-production: $1"; exit 1; }
+          cd "$WORKER_DIR"
+          wrangler="$GITHUB_WORKSPACE/marketing-site/deploy/node_modules/.bin/wrangler"
+          uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          # The secrets production needs, and the only other one it may hold; never the preview's CAPTURE_KEYS.
+          required=(EMAIL_ENC_KEYS EMAIL_HASH_KEYS MANAGE_LINK_KEYS RATE_BUCKET_KEY TURNSTILE_SECRET)
+          allowed=("${required[@]}" MAINTENANCE_MODE)
+          errors=$(mktemp)
+          output=$(mktemp)
+          trap 'rm -f "$errors" "$output"' EXIT
+          # Wrangler's deploy and rollback output is kept in a temporary file and only its status lines are
+          # printed, with e-mail addresses and account paths redacted: on an authentication error Wrangler
+          # prints the account list, account names and the user's e-mail.
+          run_wrangler() {
+            local status=0
+            "$wrangler" "$@" > "$output" 2>&1 || status=$?
+            grep -E 'Uploaded |Deployed |Current Version ID: |Total Upload: |has been deployed to 100%|\[ERROR\]|\[code: [0-9]+\]' "$output" \
+              | sed -E -e 's#/accounts/[^/) ]+#/accounts/***#g' -e 's/[^[:space:]@]+@[^[:space:]@]+/<redacted>/g' || true
+            return "$status"
+          }
+          ORIGIN=$(HOME=/nonexistent jq -r '.vars.SITE_ORIGIN' wrangler.json)
+          [[ $ORIGIN =~ ^https://[a-z0-9.-]+$ ]] || fail 'the production origin is not an https origin'
+          # The health of what the origin serves: ok, maintenance, schema (the code cannot run against the
+          # applied schema, MW-D25) or down. No credential is sent; curl reads no ~/.curlrc and names itself
+          # (workers.dev's Browser Integrity Check may refuse a default client User-Agent).
+          probe() {
+            local body
+            body=$(curl --disable --silent --proto '=https' --max-redirs 0 --user-agent 'marketing-deploy/1 (health probe)' --max-time 20 --max-filesize 4096 "$ORIGIN/api/v1/health") || { echo down; return 0; }
+            case "$body" in
+              '{"status":"ok","schemaCurrent":true,"maintenance":false}') echo ok ;;
+              *'"maintenance":true'*) echo maintenance ;;
+              *'"schemaCurrent":false'*) echo schema ;;
+              *) echo down ;;
+            esac
+          }
+          # The version serving 100 % of the traffic, or none for a Worker that does not exist yet or has no
+          # deployment (Cloudflare's codes 10007 and 10090); any other failure fails. Wrangler's messages are
+          # kept in a temporary file, never printed (they name the account in API paths).
+          serving() {
+            local status id
+            if status=$("$wrangler" deployments status --config wrangler.json --json 2> "$errors"); then
+              id=$(sed -n '/^{/,$p' <<<"$status" | HOME=/nonexistent jq -r '[.versions[]? | select(.percentage == 100) | .version_id][0] // empty' 2> /dev/null) || return 1
+              [[ $id =~ $uuid ]] || return 1
+              echo "$id"
+            elif grep -Eq '\[code: (10007|10090)\]|has no deployments' "$errors"; then
+              echo none
+            else
+              return 1
+            fi
+          }
+          # The Worker's secret names, sorted; Cloudflare never returns a secret's value, and the listing is not printed.
+          secret_names() {
+            local listing
+            listing=$("$wrangler" secret list --config wrangler.json --format json 2> "$errors") || return 1
+            sed -n '/^\[/,$p' <<<"$listing" | HOME=/nonexistent jq -r 'if type == "array" then .[].name else error("not a list") end' 2> /dev/null | LC_ALL=C sort -u
+          }
+          # Every required name present and no other name but the allowed ones; prints what is wrong.
+          names_problem() {
+            local names missing extra
+            names=$(secret_names) || { echo 'the secret names could not be listed'; return 0; }
+            if grep -qx CAPTURE_KEYS <<<"$names"; then echo 'it holds CAPTURE_KEYS, the preview-only capture ring'; return 0; fi
+            missing=$(LC_ALL=C comm -23 <(printf '%s\n' "${required[@]}" | LC_ALL=C sort) <(printf '%s\n' "$names"))
+            extra=$(LC_ALL=C comm -13 <(printf '%s\n' "${allowed[@]}" | LC_ALL=C sort) <(printf '%s\n' "$names" | grep -v '^$' || true))
+            if [ -n "$missing" ]; then echo "it lacks the secrets $(tr '\n' ' ' <<<"$missing")"; return 0; fi
+            if [ -n "$extra" ]; then echo "it holds secrets outside the reviewed list: $(tr '\n' ' ' <<<"$extra")"; return 0; fi
+          }
+          # 1. The version serving now, and whether it runs against the schema applied before this deploy (its
+          #    health): only then is it a rollback target. No job migrates, so the schema a rollback meets is the
+          #    one this health was read against (expand and contract; a database is never rolled back).
+          previous=$(serving) || fail 'the version production serves could not be read; nothing was deployed'
+          before=none
+          if [ "$previous" != none ]; then
+            # A transient failure must not cost the rollback target: three tries.
+            for attempt in 1 2 3; do
+              before=$(probe)
+              if [ "$before" != down ]; then break; fi
+              if [ "$attempt" != 3 ]; then sleep "$HEALTH_WAIT_SECONDS"; fi
+            done
+          fi
+          rollback_target=none
+          if [ "$FIRST_DEPLOYMENT" = production ]; then
+            if [ "$before" = ok ]; then fail 'first_deployment is production, but production already serves a healthy version: dispatch with first_deployment none; nothing was deployed'; fi
+            echo "deploy-production: first deployment: no earlier marketing-site version to roll back to"
+          else
+            [ "$previous" != none ] || fail 'the production Worker has no deployment yet: dispatch with first_deployment production; nothing was deployed'
+            if [ "$before" = maintenance ]; then fail 'production is in maintenance mode: deploy after the restore or maintenance window ends; nothing was deployed'; fi
+            if [ "$before" = ok ]; then rollback_target=$previous; fi
+            problem=$(names_problem)
+            [ -z "$problem" ] || fail "the production Worker: $problem; nothing was deployed"
+          fi
+          {
+            echo "previous_version=$previous"
+            echo "rollback_target=$rollback_target"
+            echo "production_origin=$ORIGIN"
+          } >> "$GITHUB_OUTPUT"
+          # 2. Deploy, then the new version's secrets and health; a failure rolls back at once, with no second
+          #    approval. A failed deploy command counts too: Wrangler may fail after the new version serves.
+          #    The version now serving is recorded: rollback-production acts only while it still serves.
+          after=down
+          deployed=unknown
+          if ! run_wrangler deploy --config wrangler.json --message "marketing-site $SITE_SHA" --no-autoconfig; then
+            after='deploy command failed'
+          else
+            deployed=$(serving) || deployed=unknown
+            if problem=$(names_problem) && [ -n "$problem" ]; then
+              after="secrets ($problem)"
+            else
+              # Healthy three times in a row: a single answer may still come from the version served before.
+              oks=0
+              for attempt in 1 2 3 4 5 6 7 8; do
+                sleep "$HEALTH_WAIT_SECONDS"
+                after=$(probe)
+                if [ "$after" = ok ]; then
+                  oks=$((oks + 1))
+                  if [ "$oks" = 3 ]; then break; fi
+                else
+                  oks=0
+                  echo "deploy-production: health attempt $attempt: $after"
+                fi
+              done
+              if [ "$oks" != 3 ] && [ "$after" = ok ]; then after='not healthy three times in a row'; fi
+            fi
+          fi
+          echo "deployed_version=$deployed" >> "$GITHUB_OUTPUT"
+          if [ "$after" = ok ]; then
+            echo "deploy-production: deployed $SITE_SHA; health ok; rollback target $rollback_target"
+            exit 0
+          fi
+          if [ "$FIRST_DEPLOYMENT" = production ]; then
+            fail "the first production deployment failed its check ($after) and there is no earlier version, so nothing is rolled back: set MAINTENANCE_MODE=on as docs/runbooks/marketing-deploy-rollback.md says; no database content was changed"
+          fi
+          if [ "$rollback_target" = none ]; then
+            fail "the new version failed its check ($after); the version served before ($previous) was not healthy against the applied schema ($before), so it is no rollback target: fix forward (docs/runbooks/marketing-deploy-rollback.md); no database content was changed"
+          fi
+          run_wrangler rollback "$rollback_target" --config wrangler.json --message "automatic: the health check failed after $SITE_SHA" --yes || true
+          now=$(serving) || now=unknown
+          fail "the new version failed its check ($after); rolled back to $rollback_target (serving now: $now; health now: $(probe)); no database content was changed"
+  check-production:
+    needs: [guard, build, deploy-production]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: marketing-site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: marketing-site/.nvmrc
+          package-manager-cache: false
+      - name: Install the locked site tree without lifecycle scripts
+        env:
+          NPM_CONFIG_USERCONFIG: /dev/null
+        run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: marketing-deploy
+          path: ${{ runner.temp }}/marketing-deploy
+      - name: Unpack the artefact after checking its SHA-256 and its layout
+        env:
+          ARTEFACT_SHA256: ${{ needs.build.outputs.artefact_sha256 }}
+        run: node scripts/deploy-artefact.ts unpack --archive "$RUNNER_TEMP/marketing-deploy/marketing-deploy.tar" --sha256 "$ARTEFACT_SHA256" --out "$RUNNER_TEMP/artefact"
+      - name: Post-deploy check of production (routes, headers, CSP, noindex, no cookie, health and schema, no test credential, Chromium)
+        # A failure starts rollback-production, which rolls back automatically when it may.
+        env:
+          MARKETING_DEPLOY_CHECK_DIR: ${{ runner.temp }}/artefact
+        run: |
+          set -uo pipefail
+          log="$RUNNER_TEMP/check-production.log"
+          origin=$(HOME=/nonexistent jq -r '.vars.SITE_ORIGIN' "$RUNNER_TEMP/artefact/wrangler.production.json")
+          for attempt in 1 2 3 4 5; do
+            status=0
+            scripts/check-deployment-in-container.sh "$log" --environment production --origin "$origin" --site /artefact/site --config /artefact/wrangler.production.json --browser || status=$?
+            node scripts/scan-deploy-output.ts "$log" || { echo "::error::check-production: the check's output holds a secret or token shape, so it is not printed"; exit 1; }
+            cat "$log"
+            [ "$status" != 0 ] || exit 0
+            echo "check-production: attempt $attempt failed"
+            [ "$attempt" = 5 ] || sleep 30
+          done
+          exit 1
+  rollback-production:
+    needs: [guard, build, deploy-production, check-production]
+    if: always() && github.ref == 'refs/heads/main' && github.repository == 'Lord-Lava/hookrelay' && needs.deploy-production.result == 'success' && needs.check-production.result == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: marketing-prod
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: marketing-site/deploy
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: marketing-site/deploy/.nvmrc
+          package-manager-cache: false
+      - name: Install the locked Wrangler without lifecycle scripts
+        working-directory: marketing-site/deploy
+        env:
+          NPM_CONFIG_USERCONFIG: /dev/null
+        run: npm ci --ignore-scripts --registry=https://registry.npmjs.org/
+      - name: Roll production back to the recorded version if it ran against the applied schema, then check it
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MARKETING_CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.MARKETING_CF_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+          PREVIOUS_VERSION: ${{ needs.deploy-production.outputs.previous_version }}
+          ROLLBACK_TARGET: ${{ needs.deploy-production.outputs.rollback_target }}
+          DEPLOYED_VERSION: ${{ needs.deploy-production.outputs.deployed_version }}
+          ORIGIN: ${{ needs.deploy-production.outputs.production_origin }}
+          SITE_SHA: ${{ needs.guard.outputs.site_sha }}
+          HEALTH_WAIT_SECONDS: '10'
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::rollback-production: $1"; exit 1; }
+          uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          wrangler="$GITHUB_WORKSPACE/marketing-site/deploy/node_modules/.bin/wrangler"
+          cd "$(mktemp -d)"
+          output=$(mktemp)
+          trap 'rm -f "$output"' EXIT
+          # Wrangler's deploy and rollback output is kept in a temporary file and only its status lines are
+          # printed, with e-mail addresses and account paths redacted: on an authentication error Wrangler
+          # prints the account list, account names and the user's e-mail.
+          run_wrangler() {
+            local status=0
+            "$wrangler" "$@" > "$output" 2>&1 || status=$?
+            grep -E 'Uploaded |Deployed |Current Version ID: |Total Upload: |has been deployed to 100%|\[ERROR\]|\[code: [0-9]+\]' "$output" \
+              | sed -E -e 's#/accounts/[^/) ]+#/accounts/***#g' -e 's/[^[:space:]@]+@[^[:space:]@]+/<redacted>/g' || true
+            return "$status"
+          }
+          # The version production serves, or nothing when it cannot be read (Wrangler's messages not printed).
+          serving() {
+            local status
+            status=$("$wrangler" deployments status --name marketing --json 2> /dev/null) || return 1
+            sed -n '/^{/,$p' <<<"$status" | HOME=/nonexistent jq -r '[.versions[]? | select(.percentage == 100) | .version_id][0] // empty' 2> /dev/null
+          }
+          if [ "$PREVIOUS_VERSION" = none ]; then
+            fail "check-production failed on the first production deployment and there is no earlier version, so nothing is rolled back: set MAINTENANCE_MODE=on as docs/runbooks/marketing-deploy-rollback.md says; no database content was changed"
+          fi
+          [[ $PREVIOUS_VERSION =~ $uuid ]] || fail 'the recorded previous version is not a version id'
+          if ! [[ $ROLLBACK_TARGET =~ $uuid ]]; then
+            fail "check-production failed; the version served before ($PREVIOUS_VERSION) was not healthy against the applied schema, so it is no rollback target: fix forward (docs/runbooks/marketing-deploy-rollback.md); no database content was changed"
+          fi
+          [[ $ORIGIN =~ ^https://[a-z0-9.-]+$ ]] || fail 'the recorded production origin is not an https origin'
+          # Only while production still serves what this run deployed: a later deployment, rollback or secret
+          # change (MAINTENANCE_MODE=on above all) makes a new version, and Wrangler's rollback in CI accepts
+          # the "secrets have changed" prompt, so rolling back then could undo it.
+          [[ $DEPLOYED_VERSION =~ $uuid ]] || fail 'the version this run deployed was not recorded, so nothing is rolled back automatically: roll back by hand (docs/runbooks/marketing-deploy-rollback.md)'
+          current=$(serving) || current=''
+          [ "$current" = "$DEPLOYED_VERSION" ] || fail "production no longer serves the version this run deployed ($DEPLOYED_VERSION; now ${current:-unreadable}): a deployment, rollback or secret change came after it, so nothing is rolled back automatically; decide by hand (docs/runbooks/marketing-deploy-rollback.md)"
+          run_wrangler rollback "$ROLLBACK_TARGET" --name marketing --message "automatic: check-production failed after $SITE_SHA" --yes || true
+          # The rollback is done only when the target serves all traffic and answers healthy against the applied schema.
+          now=$(serving) || fail "rolled back to $ROLLBACK_TARGET, but the serving version could not be read; check it by hand"
+          [ "$now" = "$ROLLBACK_TARGET" ] || fail "the rollback to $ROLLBACK_TARGET did not take: production serves ${now:-an unreadable version}; roll back by hand (docs/runbooks/marketing-deploy-rollback.md)"
+          health=down
+          for attempt in 1 2 3 4 5 6; do
+            if [ "$attempt" != 1 ]; then sleep "$HEALTH_WAIT_SECONDS"; fi
+            body=$(curl --disable --silent --proto '=https' --max-redirs 0 --user-agent 'marketing-deploy/1 (health probe)' --max-time 20 --max-filesize 4096 "$ORIGIN/api/v1/health") || body=''
+            if [ "$body" = '{"status":"ok","schemaCurrent":true,"maintenance":false}' ]; then health=ok; break; fi
+          done
+          [ "$health" = ok ] || fail "rolled back to $ROLLBACK_TARGET, but its health is not ok against the applied schema; set MAINTENANCE_MODE=on and fix forward (docs/runbooks/marketing-deploy-rollback.md); no database content was changed"
+          echo "::warning::rollback-production: check-production failed after $SITE_SHA; rolled back to $ROLLBACK_TARGET, which serves all traffic and is healthy; no database content was changed; run the post-deploy check again (docs/runbooks/marketing-deploy-rollback.md)"
+  scan-output:
+    needs: [guard, build, deploy-preview, check-preview, deploy-production, check-production, rollback-production]
+    if: always() && needs.guard.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: marketing-site/.nvmrc
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/artifacts
+      - name: Download the logs of the run's finished jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/logs"
+          jobs=$(gh api --paginate "repos/$REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '.jobs[] | select(.status == "completed") | .id')
+          for job in $jobs; do
+            [[ $job =~ ^[0-9]+$ ]] || continue
+            gh api "repos/$REPOSITORY/actions/jobs/$job/logs" > "$RUNNER_TEMP/logs/$job.log"
+          done
+      - name: Scan the run's artefacts, job outputs and logs for secrets and token-bearing paths
+        env:
+          JOB_OUTPUTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$JOB_OUTPUTS" > "$RUNNER_TEMP/job-outputs.json"
+          node marketing-site/scripts/scan-deploy-output.ts "$RUNNER_TEMP/artifacts" "$RUNNER_TEMP/logs" "$RUNNER_TEMP/job-outputs.json"

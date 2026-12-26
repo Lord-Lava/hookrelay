@@ -9,8 +9,11 @@
 // rewrites the copy's src/brand.ts to the sentinel values (everything before `contractSources`,
 // which keeps the contract files' spelling), runs the steps of `npm run build` there (astro build,
 // the third-party notices, the CSP step that writes _headers) and scans the result with both passes
-// of the brand check (scripts/check-brand.ts). It fails when the old brand appears, when the
-// sentinel does not, when _headers or the notices are missing, or when the rewrite changed nothing.
+// of the brand check (scripts/check-brand.ts). The sentinel build is not indexable, so it publishes no
+// llms.txt; the index it would publish after the launch (scripts/llms-txt.ts --preview, decision
+// MW-Q30) is generated beside it and scanned the same way. It fails when the old brand appears, when
+// the sentinel does not (in the build or in that index), when _headers or the notices are missing,
+// or when the rewrite changed nothing.
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
@@ -93,10 +96,13 @@ export function main(): number {
   // The whole `npm run build`: astro build, then the third-party notices and the CSP step, which
   // writes _headers. The copy's csp-inline.json is rewritten first (--write-expected): a sentinel
   // name may change an inline script's hash, which is a review matter, not a leftover brand.
+  const llmsPreview = path.join(work, 'llms-preview.txt');
   const steps: [string, string[]][] = [
     ['astro build', [path.join('node_modules', 'astro', 'bin', 'astro.mjs'), 'build']],
+    ['llms.txt', [path.join('scripts', 'llms-txt.ts')]],
     ['third-party notices', [path.join('scripts', 'third-party-notices.ts')]],
     ['CSP and _headers', [path.join('scripts', 'csp.ts'), '--write-expected']],
+    ['the would-be llms.txt', [path.join('scripts', 'llms-txt.ts'), '--preview', llmsPreview]],
   ];
   const problems: string[] = [];
   let built = true;
@@ -117,6 +123,13 @@ export function main(): number {
     sentinelSeen ||= text.includes(SENTINEL.productName);
     for (const match of leftovers(text)) {
       problems.push(`rebrand: ${path.relative(dist, file)} still names "${match}" under the sentinel brand`);
+    }
+  }
+  if (built) {
+    const index = readFileSync(llmsPreview, 'utf8');
+    for (const match of leftovers(index)) problems.push(`rebrand: the would-be llms.txt still names "${match}" under the sentinel brand`);
+    if (!index.includes(SENTINEL.productName) || !index.includes(SENTINEL.domain)) {
+      problems.push('rebrand: the would-be llms.txt does not name the sentinel brand and its domain');
     }
   }
   for (const required of ['_headers', 'third-party-notices.txt']) {

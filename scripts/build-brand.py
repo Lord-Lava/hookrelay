@@ -5,6 +5,7 @@ brand/frozen-identifiers.json and brand/tokens/, after the token gates pass.
 Outputs (brand/check-scope.json lists the same set under "generated"):
   docs-site/src/brand.ts                          the docs' only brand module, export shape unchanged
   frontend/src/lib/brand.ts                       the dashboard's only brand module
+  marketing-site/src/config/brand.ts              the marketing site's only brand module
   backend/src/main/java/com/hookrelay/common/Brand.java   the backend's product name (User-Agent)
   config/keycloak/hookrelay-realm.local.json      the local realm: the beta template rendered by
                                                   deploy/keycloak/bin/render-realm.py's render() with
@@ -123,6 +124,17 @@ def docs_brand_module(brand, frozen):
 def frontend_brand_module(brand):
     return fill('frontend-brand.ts.template', {'PRODUCT_NAME': ts_string(brand['productName']),
                                                'WORDMARK': ts_string(brand['wordmark']['text'])})
+
+
+def marketing_brand_module(brand):
+    return fill('marketing-site-brand.ts.template', {
+        'PRODUCT_NAME': ts_string(brand['productName']),
+        'WORDMARK': ts_string(brand['wordmark']['text']),
+        'PROVISIONAL': json.dumps(brand['provisional']),
+        'DOMAIN': ts_string(brand['domain']),
+        'INDEXING_MARKETING': json.dumps(brand['indexing']['marketing']),
+        'SITE_ORIGIN': ts_string(brand['marketing']['origin']),
+    })
 
 
 # An RFC 9110 token (section 5.6.2): the product of a User-Agent (section 10.1.5) is one token.
@@ -529,6 +541,7 @@ def outputs(brand, frozen, tokens):
     return {
         'docs-site/src/brand.ts': docs_brand_module(brand, frozen),
         'frontend/src/lib/brand.ts': frontend_brand_module(brand),
+        'marketing-site/src/config/brand.ts': marketing_brand_module(brand),
         'backend/src/main/java/com/hookrelay/common/Brand.java': brand_java(brand),
         'config/keycloak/hookrelay-realm.local.json': local_realm(brand),
         'brand/generated/tokens.css': tokens_css(tokens),

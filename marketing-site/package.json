@@ -1,0 +1,51 @@
+{
+  "name": "marketing-site",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Marketing website: Astro, static output, plain CSS and vanilla custom elements (MARKETING_WEBSITE_PLAN MW.2).",
+  "license": "SEE LICENSE IN ../LICENSE",
+  "type": "module",
+  "engines": {
+    "node": "26.15.0",
+    "npm": "11.21.3"
+  },
+  "packageManager": "npm@11.21.3",
+  "scripts": {
+    "dev": "astro dev --host 127.0.0.1",
+    "build": "astro build && node scripts/llms-txt.ts && node scripts/check-csp.ts",
+    "lint": "node scripts/require-container.ts lint && eslint --max-warnings=0 .",
+    "typecheck": "astro check --minimumSeverity warning && tsc --noEmit",
+    "test": "node scripts/require-container.ts test && node --test \"test/**/*.test.ts\" \"worker/test/**/*.test.ts\"",
+    "rebrand": "node scripts/rebrand-test.ts",
+    "check:deployment": "node scripts/check-metadata.ts --deployment",
+    "gates": "node scripts/check-copy.ts && node scripts/check-forbidden.ts && node scripts/check-programme.ts && node scripts/check-code.ts && node scripts/check-glyphs.ts && node scripts/llms-txt.ts --check && node scripts/check-publication.ts && node scripts/check-metadata.ts && node scripts/check-ledger.ts && node scripts/og.ts --check && node scripts/check-links.ts && node scripts/check-csp.ts && node scripts/check-lock.ts && node scripts/sync-contract.ts --verify-manifest && node scripts/gen-sim-policy.ts --check && node scripts/check-figure.ts && node scripts/gen-waitlist-legal.ts --check --dist dist",
+    "contrast": "node scripts/contrast-report.ts",
+    "preview": "node scripts/serve.ts --port 4322",
+    "e2e": "scripts/e2e-in-container.sh",
+    "visual": "scripts/visual-in-container.sh",
+    "lighthouse": "scripts/lighthouse-in-container.sh",
+    "render": "scripts/render-in-container.sh"
+  },
+  "dependencies": {
+    "astro": "7.5.1"
+  },
+  "devDependencies": {
+    "@astrojs/check": "0.9.12",
+    "@axe-core/playwright": "4.14.1",
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.2",
+    "@types/node": "26.6.12",
+    "eslint": "10.17.0",
+    "eslint-plugin-astro": "3.2.3",
+    "globals": "17.15.0",
+    "lighthouse": "13.8.0",
+    "playwright-core": "1.65.2",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.75.0"
+  },
+  "overrides": {
+    "svgo@4.1.0": {
+      "css-select": "7.0.0"
+    }
+  }
+}

@@ -63,7 +63,7 @@ spring:
   jackson:
     default-property-inclusion: non_null
     deserialization:
-      # Read JSON floating-point numbers as BigDecimal, also into JsonNode trees (Jackson 3.1.7
+      # Read JSON floating-point numbers as BigDecimal, also into JsonNode trees (Jackson 3.1.9
       # falls back to this feature when JsonNodeFeature.USE_BIG_DECIMAL_FOR_FLOATS is not set):
       # event data keeps every digit the client sent, end to end (remediation step R5.5, audit
       # M-19). Changes the idempotency fingerprint of some float literals; see README "Numbers in
@@ -687,7 +687,7 @@ hookrelay:
     max-request-bytes: 270336
     tomcat:
       # Tomcat connector hardening (ruling X-08, remediation step R8.1; TomcatHardeningProperties).
-      # Spring Boot 4.1.2 has no server.tomcat.* property for these connector attributes, so
+      # Spring Boot 4.1.4 has no server.tomcat.* property for these connector attributes, so
       # TomcatHardeningConfiguration applies them to every connector. They equal Tomcat 11's
       # defaults and are pinned so that a changed default cannot loosen them; all three are
       # required, and production rule CFG-12 refuses any other value.

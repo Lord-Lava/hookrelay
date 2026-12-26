@@ -1,0 +1,69 @@
+---
+// A copy button for the element with id `target` (its data-copy attribute holds the exact text).
+import { chrome } from '../content/chrome.ts';
+
+interface Props {
+  target: string;
+  label: string;
+}
+
+const { target, label } = Astro.props;
+---
+
+<copy-button hidden data-for={target} data-copied={chrome.copy.copied.text} data-failed={chrome.copy.failed.text}>
+  <button type="button" class="copy" aria-label={`${chrome.copy.button.text}: ${label}`}>
+    <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5" /><path d="M10.5 3V2.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1H4" /></svg>
+    <span>{chrome.copy.button.text}</span>
+  </button>
+  <span class="copy__status" role="status"></span>
+</copy-button>
+
+<script src="../scripts/copy-button.ts"></script>
+
+<style>
+  copy-button {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--hr-space-3);
+  }
+
+  copy-button[hidden] {
+    display: none;
+  }
+
+  .copy {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--hr-space-2);
+    min-block-size: 2rem;
+    padding: 0 var(--hr-space-3);
+    border: 0;
+    border-radius: var(--hr-radius-control);
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--hr-color-border-control);
+    color: var(--hr-color-text-primary);
+    font: inherit;
+    font-size: var(--hr-text-xs);
+    font-weight: var(--hr-weight-medium);
+    cursor: pointer;
+  }
+
+  .copy:hover {
+    background: var(--hr-color-surface-hover);
+    transition: background-color var(--hr-duration-fast) var(--hr-easing-standard);
+  }
+
+  .copy svg {
+    inline-size: 0.875rem;
+    block-size: 0.875rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.4;
+  }
+
+  .copy__status {
+    font-size: var(--hr-text-xs);
+    font-weight: var(--hr-weight-regular);
+    color: var(--hr-color-text-secondary);
+  }
+</style>

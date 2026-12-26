@@ -1,0 +1,418 @@
+/* The delivery simulator (src/components/Simulator.astro). It keeps the figures' drawing language
+   (figures.css: status glyphs, routes, the accent of human actions) and the instrument panel. Its
+   only motion is marks and the cursor settling in over the shared duration tokens, which reduced
+   motion and the page-level pause set to zero (tokens.css). */
+
+delivery-simulator {
+  display: block;
+  margin-block-start: var(--hr-space-10);
+}
+
+/* Without JavaScript the instrument is not shown at all: the scenario list above describes it. */
+delivery-simulator:not([data-ready]) {
+  display: none;
+}
+
+.sim__instrument {
+  display: grid;
+  gap: var(--hr-space-6);
+  padding: var(--hr-space-5);
+}
+
+.sim__note {
+  max-inline-size: 48em;
+  font-size: var(--hr-text-sm);
+  color: var(--hr-color-text-secondary);
+}
+
+.sim__bar {
+  display: grid;
+  gap: var(--hr-space-4) var(--hr-gutter);
+  align-items: end;
+}
+
+.sim__field {
+  display: grid;
+  gap: var(--hr-space-1);
+  min-inline-size: 0;
+}
+
+.sim__label {
+  font-size: var(--hr-text-xs);
+  font-weight: var(--hr-weight-semibold);
+  letter-spacing: 0.02em;
+  color: var(--hr-color-text-tertiary);
+}
+
+.sim__answers {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.sim__answers > legend {
+  margin-block-end: var(--hr-space-1);
+  padding: 0;
+}
+
+.sim__answer-list {
+  display: grid;
+  gap: var(--hr-space-2) var(--hr-space-4);
+}
+
+.sim__answer {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--hr-space-2);
+  font-size: var(--hr-text-sm);
+}
+
+.sim__select,
+.sim__input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: var(--hr-control-height-sm);
+  padding: var(--hr-space-1) var(--hr-space-3);
+  border: 1px solid var(--hr-color-border-control);
+  border-radius: var(--hr-radius-control);
+  background: var(--hr-color-surface-sunken);
+  color: var(--hr-color-text-primary);
+  font: inherit;
+  font-size: var(--hr-text-sm);
+}
+
+.sim__input {
+  resize: vertical;
+  overflow-wrap: anywhere;
+  /* Grows with what is typed where supported; elsewhere a named, focusable field scrolls. */
+  field-sizing: content;
+}
+
+.sim__input--code {
+  font-family: var(--hr-font-mono);
+  font-size: var(--hr-text-code);
+  line-height: var(--hr-leading-snug);
+  resize: vertical;
+}
+
+.sim__select:focus-visible,
+.sim__input:focus-visible,
+.sim__control:focus-visible,
+.sim__scroll:focus-visible,
+.sim__history summary:focus-visible {
+  outline: var(--hr-focus-ring-width) solid var(--hr-color-focus-ring);
+  outline-offset: var(--hr-focus-ring-offset);
+}
+
+.sim__tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hr-space-2);
+}
+
+/* The stage: the timeline drawing, on the sunken face of the instrument. */
+.sim__stage {
+  margin: 0;
+  padding: var(--hr-space-4);
+  border-radius: var(--hr-radius-panel);
+  background: var(--hr-color-surface-sunken);
+  box-shadow: inset 0 0 0 1px var(--hr-color-border-subtle);
+}
+
+.sim__timeline svg {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+}
+
+.sim__caption {
+  margin-block-start: var(--hr-space-3);
+  font-size: var(--hr-text-xs);
+  color: var(--hr-color-text-tertiary);
+}
+
+.sim .lane-label { font-size: 12.5px; fill: var(--hr-color-text-secondary); font-family: var(--hr-font-sans); }
+.sim .lane-rule { stroke: var(--hr-color-grid); stroke-width: 1; }
+.sim .tick { stroke: var(--hr-color-grid); stroke-width: 1; stroke-dasharray: 2 3; }
+.sim .tick-label { font-size: 10.5px; fill: var(--hr-color-text-tertiary); font-family: var(--hr-font-mono); }
+.sim .wait { stroke: var(--hr-color-status-warning); stroke-width: 1.5; stroke-dasharray: 3 3; fill: none; }
+.sim .cycle-rule { stroke: var(--hr-color-accent-line); stroke-width: 1; stroke-dasharray: 2 2; }
+.sim .cycle-label { font-size: 10.5px; fill: var(--hr-color-text-link); font-family: var(--hr-font-mono); }
+.sim .mark-label { font-size: 10.5px; fill: var(--hr-color-text-secondary); font-family: var(--hr-font-mono); text-anchor: middle; }
+.sim .attempt--ok { fill: var(--hr-color-status-success); }
+.sim .attempt--retry { fill: var(--hr-color-surface-instrument); stroke: var(--hr-color-status-warning); stroke-width: 1.8; }
+.sim .attempt--failed { fill: var(--hr-color-status-danger); }
+.sim .request { fill: var(--hr-color-surface-instrument); stroke: var(--hr-color-text-primary); stroke-width: 1.5; }
+.sim .answer--ok { fill: var(--hr-color-text-primary); }
+.sim .answer--refused { fill: var(--hr-color-surface-instrument); stroke: var(--hr-color-status-danger); stroke-width: 1.8; }
+.sim .cursor { stroke: var(--hr-color-accent-line); stroke-width: 1.5; }
+.sim .route-node { fill: var(--hr-color-route); }
+.sim .replay-mark { fill: var(--hr-color-accent-line); }
+.sim .replay-mark--refused { fill: var(--hr-color-surface-sunken); stroke: var(--hr-color-accent-line); stroke-width: 1.8; }
+
+/* The phone composition is drawn narrower, so its type is set larger to read at the same size. */
+.sim .sim__drawing--narrow .lane-label { font-size: 14px; }
+.sim .sim__drawing--narrow .tick-label,
+.sim .sim__drawing--narrow .mark-label,
+.sim .sim__drawing--narrow .cycle-label { font-size: 12px; }
+
+/* Marks of later steps are not drawn yet; a mark settles in when its step is reached. */
+.sim .mark {
+  transition: opacity var(--hr-duration-base) var(--hr-easing-standard);
+}
+
+.sim .mark.is-later {
+  opacity: 0;
+}
+
+.sim .mark.is-current .mark-shape {
+  stroke: var(--hr-color-accent-line);
+  stroke-width: 2.5;
+}
+
+.sim .cursor {
+  transition: transform var(--hr-duration-base) var(--hr-easing-standard);
+}
+
+@media (forced-colors: active) {
+  .sim .attempt--ok,
+  .sim .attempt--failed,
+  .sim .answer--ok { fill: CanvasText; }
+  .sim .cursor,
+  .sim .cycle-rule { stroke: LinkText; }
+  .sim .replay-mark { fill: LinkText; }
+}
+
+/* The player, as Figure 1's. */
+.sim__player {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hr-space-2) var(--hr-space-3);
+}
+
+.sim__control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hr-space-2);
+  min-inline-size: 2.5rem;
+  block-size: 2.5rem;
+  padding-inline: var(--hr-space-3);
+  border: 0;
+  border-radius: var(--hr-radius-full);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--hr-color-border-control);
+  color: var(--hr-color-text-primary);
+  font: inherit;
+  font-size: var(--hr-text-sm);
+  cursor: pointer;
+}
+
+.sim__control:hover {
+  background: var(--hr-color-surface-hover);
+}
+
+.sim__control[aria-disabled='true'] {
+  color: var(--hr-color-text-tertiary);
+  cursor: default;
+}
+
+.sim__control svg {
+  inline-size: 1rem;
+  block-size: 1rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sim__control .sim__icon-play path,
+.sim__control .sim__icon-pause path {
+  fill: currentColor;
+  stroke: none;
+}
+
+.sim__control--main {
+  padding-inline: var(--hr-space-4);
+}
+
+.sim__control[data-playing] .sim__icon-play,
+.sim__control[data-playing] .sim__toggle-play,
+.sim__control:not([data-playing]) .sim__icon-pause,
+.sim__control:not([data-playing]) .sim__toggle-pause {
+  display: none;
+}
+
+.sim__position {
+  font-family: var(--hr-font-mono);
+  font-size: var(--hr-text-xs);
+  color: var(--hr-color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.sim__time {
+  color: var(--hr-color-text-tertiary);
+}
+
+.sim__grid,
+.sim__forms {
+  display: grid;
+  gap: var(--hr-space-6) var(--hr-gutter);
+  align-items: start;
+}
+
+.sim__panel,
+.sim__form {
+  display: grid;
+  gap: var(--hr-space-3);
+  min-inline-size: 0;
+  align-content: start;
+}
+
+.sim__subhead {
+  font-size: var(--hr-text-body);
+  font-weight: var(--hr-weight-semibold);
+}
+
+.sim__narration {
+  display: grid;
+  align-content: start;
+  /* Room for the run's longest step (set by the script), so stepping does not move the page. */
+  min-block-size: calc(var(--sim-lines, 1) * 2.2lh);
+  gap: var(--hr-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sim__narration li {
+  padding-inline-start: var(--hr-space-3);
+  box-shadow: inset 2px 0 0 var(--hr-color-border-strong);
+  max-inline-size: 44em;
+}
+
+.sim__narration li:first-child {
+  box-shadow: inset 2px 0 0 var(--hr-color-accent-line);
+}
+
+.sim__scroll {
+  overflow-x: auto;
+  border-radius: var(--hr-radius-control);
+}
+
+.sim__table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-size: var(--hr-text-sm);
+}
+
+.sim__table th,
+.sim__table td {
+  padding: var(--hr-space-2) var(--hr-space-3);
+  border-block-end: 1px solid var(--hr-color-border-subtle);
+  text-align: start;
+  white-space: nowrap;
+}
+
+.sim__table th {
+  font-size: var(--hr-text-xs);
+  font-weight: var(--hr-weight-semibold);
+  color: var(--hr-color-text-tertiary);
+}
+
+.sim__table code,
+.sim__history code {
+  font-family: var(--hr-font-mono);
+  font-size: var(--hr-text-xs);
+}
+
+.sim__status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hr-space-2);
+}
+
+.sim__history summary {
+  font-size: var(--hr-text-sm);
+  color: var(--hr-color-text-link);
+  cursor: pointer;
+}
+
+.sim__history-list {
+  display: grid;
+  gap: var(--hr-space-2);
+  margin-block-start: var(--hr-space-3);
+  padding: 0;
+  list-style: none;
+  font-size: var(--hr-text-sm);
+}
+
+.sim__history-list li {
+  overflow-wrap: anywhere;
+}
+
+.sim__hint {
+  font-size: var(--hr-text-xs);
+  color: var(--hr-color-text-tertiary);
+}
+
+.sim__verdict {
+  min-block-size: 1.5em;
+  max-inline-size: 44em;
+  font-size: var(--hr-text-sm);
+  color: var(--hr-color-text-secondary);
+}
+
+.sim__verdict[data-state='refused'] {
+  color: var(--hr-color-text-primary);
+  box-shadow: inset 2px 0 0 var(--hr-color-status-danger-border);
+  padding-inline-start: var(--hr-space-3);
+}
+
+@container page (min-width: 48rem) {
+  .sim__forms {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .sim__answer-list {
+    grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  }
+}
+
+@container page (min-width: 64rem) {
+  .sim__bar {
+    grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr) auto;
+  }
+
+  .sim__grid {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  }
+}
+
+/* The narrowest pages (enlarged text): tighter padding, so labels keep room. */
+@container page (max-width: 24rem) {
+  .sim__instrument {
+    padding: var(--hr-space-3);
+  }
+
+  .sim__stage {
+    padding: var(--hr-space-2);
+  }
+
+  .sim__table th,
+  .sim__table td {
+    white-space: normal;
+  }
+}
+
+.sim__input[rows='1'] {
+  resize: none;
+}
+
+.sim__table tr[data-later] td {
+  color: var(--hr-color-text-tertiary);
+}

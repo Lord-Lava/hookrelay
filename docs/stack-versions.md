@@ -1,6 +1,6 @@
 # HookRelay technology and version baseline
 
-**Verified on:** 2026-12-07 (UTC date): every version below was checked against the repository's build files by `scripts/check-stack-versions.py`. The release-page and compatibility statements ("latest at review date", "Compatibility checks verified") date from the 2026-11-13 review and were not re-checked. Re-check official release pages before every foundational upgrade. This is a snapshot, not a promise that these will remain latest.
+**Verified on:** 2026-12-07 (UTC date): every version below was checked against the repository's build files by `scripts/check-stack-versions.py`. The Spring Boot row and the versions its BOM manages were updated and checked on 2026-12-26. The release-page and compatibility statements ("latest at review date", "Compatibility checks verified") date from the 2026-11-13 review and were not re-checked. Re-check official release pages before every foundational upgrade. This is a snapshot, not a promise that these will remain latest.
 
 Admission records for dependencies, plugins and images (identity, maintenance, licence, transitive footprint, AGENTS.md section 4.1) are in [`dependency-review.md`](dependency-review.md). The admission record for the explicitly pinned `httpclient5` and the Netty decision are there too (remediation step R8.7); `scripts/check-dependency-records.py` requires a record and a row here for every library in the version catalog.
 
@@ -11,19 +11,20 @@ Admission records for dependencies, plugins and images (identity, maintenance, l
 | Layer | Selected version | Selection rationale / control |
 |---|---:|---|
 | Java | Eclipse Temurin 25.0.5+8 (LTS) | Current Temurin 25 patch at review date; compile with Java 25 toolchain. |
-| Spring Boot | 4.1.2 | Latest stable at review date. Spring Boot 4.2.0-RC2 is a preview and is not selected for production. |
-| Spring Framework | 7.0.10+ | Managed by the Spring Boot 4.1.2 BOM. Never override independently without a documented security/compatibility reason. |
-| Gradle | 9.9.3 | Boot 4.1.2 supports Gradle 9.x; patch release in the 9.9 line. |
+| Spring Boot | 4.1.4 | Latest 4.1.x patch on 2026-12-26 (released 2026-12-18), adopted for the Spring Boot, Tomcat and Spring Security advisories in [dependency-review.md](dependency-review.md) ("Spring Boot 4.1.4"). A move to the 4.2 line is a separate decision. |
+| Spring Framework | 7.0.12+ | Managed by the Spring Boot 4.1.4 BOM. Never override independently without a documented security/compatibility reason. |
+| Gradle | 9.9.3 | Boot 4.1.4 supports Gradle 9.x; patch release in the 9.9 line. |
 | Gradle Wrapper | 9.9.3 `-bin` | Distribution SHA-256 is pinned in `gradle-wrapper.properties`; wrapper JAR checksum is verified by the generation script. |
 | Gradle DSL | Kotlin DSL | `build.gradle.kts` and `settings.gradle.kts`. |
 | PostgreSQL | 18.7 | Latest 18.x patch at review date; Docker image `postgres:18.7-alpine` (local development, CI); the beta host runs `postgres:18.7` (Debian) with pgBackRest 2.60.1, built from `deploy/postgres/Dockerfile` (remediation step R8.5). |
-| PostgreSQL JDBC | 42.7.14 | Latest pgJDBC at review date; version selected through Spring Boot's BOM. |
+| PostgreSQL JDBC | 42.7.15 | Version selected through Spring Boot's BOM. |
 | RabbitMQ | 4.4.1 | Stable 4.4.x RabbitMQ patch release; use the official management image for local development. |
-| Spring AMQP | 4.1.2 line | Boot-managed; do not pin separately. |
+| Spring AMQP | 4.1.4 line | Boot-managed; do not pin separately. |
 | Flyway | 12.4.0 line | Boot-managed; PostgreSQL support module is a runtime dependency. |
-| Jackson | 3.1.7 line | Boot-managed Jackson 3; core/databind imports use `tools.jackson.*`. Jackson annotations still use `com.fasterxml.jackson.annotation.*`. |
-| Micrometer | 1.17.2 line | Boot-managed; Prometheus registry is explicitly included. |
-| Spring Security | 7.1.2 | Boot-managed through `spring-boot-starter-security-oauth2-resource-server` (step A.2 of `docs/AUTH_PLAN.md`, ADR-029); `com.nimbusds:nimbus-jose-jwt` 10.9.1 comes from Spring Security's own module metadata (not the Boot BOM) and is locked; admission record in `docs/dependency-review.md`. |
+| Jackson | 3.1.9 line | Boot-managed Jackson 3; core/databind imports use `tools.jackson.*`. Jackson annotations still use `com.fasterxml.jackson.annotation.*`. |
+| Micrometer | 1.17.4 line | Boot-managed; Prometheus registry is explicitly included. |
+| Spring Security | 7.1.4 | Boot-managed through `spring-boot-starter-security-oauth2-resource-server` (step A.2 of `docs/AUTH_PLAN.md`, ADR-029); `com.nimbusds:nimbus-jose-jwt` 10.9.1 comes from Spring Security's own module metadata (not the Boot BOM) and is locked; admission record in `docs/dependency-review.md`. |
+| RabbitMQ AMQP client | 5.37.1 | `amqp-client`, Boot-managed; the security override ended with the move to Spring Boot 4.1.4. Do not pin separately. |
 | Next.js | 16.5.0 | Dashboard framework (`frontend/`, step F.1 of [FRONTEND_PLAN.md](FRONTEND_PLAN.md), ADR-038): newest stable release on 2026-12-07 (maintainer decision D-F03, changed from 16.4.6 on 2026-12-07); `eslint-config-next` is pinned to the same version. |
 | Node.js | 26.15.0 LTS | Active LTS ('Lithium'); security release of 2026-12-09 (4 High, 12 Medium and 1 Low CVE), adopted on 2026-12-10 in place of 26.13.0. Pinned in `frontend/.nvmrc`, `frontend/package.json` `engines.node`, the `checks` job of `verify.yml`, the Newman image base and both stages of the dashboard image (`frontend/Dockerfile`, step F.3; npm CLI removed at run time). |
 
@@ -32,13 +33,12 @@ Admission records for dependencies, plugins and images (identity, maintenance, l
 | Library | Version | Control |
 |---|---:|---|
 | Lombok | 1.18.48 | Annotation processor (`compileOnly`/`annotationProcessor`); not Boot-managed, pinned in `backend/gradle/libs.versions.toml`. |
-| RabbitMQ AMQP client | 5.34.0 | `amqp-client`: security override of the Boot-managed version; see the comment in `backend/build.gradle.kts` and `docs/dependency-review.md`. |
-| Apache HttpClient 5 | 5.6.5 | `httpclient5`, outbound webhook transport. The Spring Boot 4.1.2 BOM manages the same 5.6.5 (`dependencyInsight`, 2026-12-04), so the explicit catalog pin is a redundant floor; admission record "Admission review - httpclient5 5.6.5" in `docs/dependency-review.md`. Transitive: `httpcore5` and `httpcore5-h2` 5.4.4. |
+| Apache HttpClient 5 | 5.6.5 | `httpclient5`, outbound webhook transport. The Spring Boot 4.1.4 BOM manages the same 5.6.5 (published BOM, 2026-12-26), so the explicit catalog pin is a redundant floor; admission record "Admission review - httpclient5 5.6.5" in `docs/dependency-review.md`. Transitive: `httpcore5` and `httpcore5-h2` 5.4.4. |
 
 Transitive libraries recorded for completeness (no catalog pin, so `check-stack-versions.py` does not compare them):
 
 - Awaitility 4.3.0: test-only, transitive through `spring-boot-starter-test` (Boot-managed); not a declared dependency.
-- Netty 4.2.19.Final (eleven `io.netty` jars): on the production classpath through `amqp-client`; kept after the exclusion experiment failed, see "Netty decision" in `docs/dependency-review.md`.
+- Netty 4.2.22.Final (eleven `io.netty` jars): on the production classpath through `amqp-client`; kept after the exclusion experiment failed, see "Netty decision" in `docs/dependency-review.md`.
 
 ## Dashboard toolchain (step F.1 of FRONTEND_PLAN.md, ADR-038)
 
@@ -82,8 +82,23 @@ site"). Checked against the npm registry and Docker Hub on 2026-12-11; the sampl
 | Starlight | 0.43.3 | `@astrojs/starlight`, the documentation theme (D-DD01); newest release (2026-12-11), peers `astro ^7.2.10` and `@astrojs/markdown-remark ^7.3.0` (pinned at 7.4.0). Pre-1.0: every minor update is reviewed on its own. |
 | ESLint (docs site) | 10.17.0 | `eslint` with `@eslint/js` 10.0.1, `typescript-eslint` 8.75.0, `eslint-plugin-astro` 3.2.3 and `globals` 17.15.0 (step DD.2, `docs-site/eslint.config.mjs`); development only. The site's own line: the dashboard stays on ESLint 9.39.5 for `eslint-config-next`'s plugins. `engines.node ^20.19.0 \|\| ^22.13.0 \|\| >=24`. |
 | Lighthouse | 13.8.0 | `lighthouse` (step DD.2, `docs-site/scripts/lighthouse.ts`), run through its Node API against the Chromium of the Playwright image above, in the `docs-site-e2e` job without network; development only, no browser download, no upload. `engines.node >=22.19`. |
-| Wrangler | 4.173.1 | Cloudflare's CLI (MIT OR Apache-2.0), the only dependency of `docs-site/deploy/` (step DD.5), with its own lock file (136 entries from `https://registry.npmjs.org/`, sha512 integrity) and `.nvmrc` (Node.js 26.15.0, npm 11.21.3). Installed only by the deploy jobs of `docs-deploy.yml` with `npm ci --ignore-scripts` (its three install scripts, of `esbuild`, `workerd` and `fsevents`, never run) and called by path from an empty working directory; it uploads the checked tree and runs nothing else. Admission: [dependency-review.md](dependency-review.md), "Developer documentation deploy: Wrangler". `engines.node >=22.19.0`. |
+| Wrangler | 4.173.1 | Cloudflare's CLI (MIT OR Apache-2.0), the only dependency of `docs-site/deploy/` (step DD.5), with its own lock file (136 entries from `https://registry.npmjs.org/`, sha512 integrity) and `.nvmrc` (Node.js 26.15.0, npm 11.21.3). Installed only by the deploy jobs of `docs-deploy.yml` with `npm ci --ignore-scripts` (its three install scripts, of `esbuild`, `workerd` and `fsevents`, never run) and called by path from an empty working directory; it uploads the checked tree and runs nothing else. Admission: [dependency-review.md](dependency-review.md), "Developer documentation deploy: Wrangler". `engines.node >=22.19.0`. The same Wrangler, with a lock equal to this one entry for entry, is the only dependency of `marketing-site/deploy/` (step MW.4): the waitlist Worker's local runtime, `wrangler dev --local` (workerd 1.20261208.1, Miniflare 5.20261208.1, esbuild 0.28.2), run in the pinned Playwright image (glibc; workerd ships no musl binary) by `marketing-site/scripts/worker-integration-in-container.sh`; admission: "Marketing waitlist Worker: Wrangler, workerd and Miniflare run locally". |
 | Go (docs samples) | 1.27.5 | `golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1` (multi-platform index, resolved 2026-12-12; Alpine 3.25.0, no HIGH or CRITICAL Trivy finding), the toolchain of the Go verification sample; runs with `--network none`, never shipped. |
+
+## Marketing site (step MW.2 of the marketing website plan)
+
+`marketing-site/package.json` pins every dependency exactly, and every entry of
+`marketing-site/package-lock.json` equals an entry `docs-site/package-lock.json` already admits
+(version, resolved URL and integrity; `marketing-site/scripts/check-lock.ts`). The site therefore
+uses the rows above and below: Node.js 26.15.0 and npm 11.21.3 (`marketing-site/.nvmrc`, `engines`,
+`packageManager`), Astro 7.5.1, TypeScript 5.9.3, ESLint 10.17.0 (the docs site's line), Lighthouse
+13.8.0 and Playwright 1.65.2 with the same Playwright image (`marketing-site/scripts/e2e-in-container.sh`).
+Its lock-file inventory (`scripts/marketing-site-sbom.sh`) and built-output secret scan
+(`scripts/marketing-site-secret-scan.sh`) use the pinned Trivy image. `scripts/check-stack-versions.py`
+requires every one of them to agree with these rows. The font subsets are built with Debian 13's
+`python3-fonttools` and `python3-brotli` in a digest-pinned Python image
+(`marketing-site/tools/fonts/build-fonts.sh`), build-time tools recorded in
+[dependency-review.md](dependency-review.md) ("Marketing site").
 
 ## Quality and supply-chain tooling
 
@@ -91,10 +106,10 @@ site"). Checked against the npm registry and Docker Hub on 2026-12-11; the sampl
 |---|---:|---|
 | Spotless Gradle plugin | 8.12.0 | Enforce Java formatting in `check`. |
 | google-java-format | 2.0.0 | Deterministic Java formatter. Upgraded from 1.37.0 because it is incompatible with the Java 25 toolchain. |
-| Testcontainers | 2.0.5 | Integration test containers for PostgreSQL and RabbitMQ. Managed by the Spring Boot 4.1.2 BOM (`org.testcontainers:testcontainers:2.0.5` in `gradle.lockfile`); not pinned separately. |
+| Testcontainers | 2.0.5 | Integration test containers for PostgreSQL and RabbitMQ. Managed by the Spring Boot 4.1.4 BOM (`org.testcontainers:testcontainers:2.0.5` in `gradle.lockfile`); not pinned separately. |
 | OWASP Dependency-Check Gradle plugin | 13.0.0 | SCA scan; fail on CVSS >= 7.0 in the configured audit task. |
 | CycloneDX Gradle plugin | 3.6.1 | Generate a resolved dependency SBOM. |
-| Trivy | 0.76.2 | Container image and repository secret scan; official image pinned by digest in `scripts/scan-containers.sh` (the CI cache key in `verify.yml` uses the same version) and, with the same digest, in `scripts/frontend-sbom.sh` (the dashboard's lock-file inventory), `scripts/docs-site-sbom.sh` (the documentation site's) and `scripts/docs-site-secret-scan.sh` (the secret scan of the uploaded documentation tree, step DD.5). |
+| Trivy | 0.76.2 | Container image and repository secret scan; official image pinned by digest in `scripts/scan-containers.sh` (the CI cache key in `verify.yml` uses the same version) and, with the same digest, in `scripts/frontend-sbom.sh` (the dashboard's lock-file inventory), `scripts/docs-site-sbom.sh` (the documentation site's) and `scripts/docs-site-secret-scan.sh` (the secret scan of the uploaded documentation tree, step DD.5), and in `scripts/marketing-site-sbom.sh` and `scripts/marketing-site-secret-scan.sh` (the marketing site's, step MW.2). |
 
 ## Monitoring images (deployment hosts and the Compose observability profile)
 
@@ -103,13 +118,13 @@ Not HookRelay artefacts, but deployed: since ADR-040 they run on every deploymen
 (remediation step R6.3, [observability.md](observability.md)), each pinned by tag and multi-platform
 index digest in both files, with the same digests (`scripts/check-stack-versions.py` and its tests),
 and scanned on every `Verify` run by `scripts/scan-deploy-images.sh`. Release pages and digests
-checked on 2026-12-02 and re-checked on 2026-12-12 (Grafana moved to the 13.3.3 security patch).
+checked on 2026-12-02 and re-checked on 2026-12-26 (Grafana moved to the 13.3.4 security patch).
 
 | Tool | Version | Control |
 |---|---:|---|
 | Prometheus | v3.16.0 | `prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06`; v3.17.0 (a minor release, 2026-12-11) is newer and not adopted yet (ADR-040, docs/dependency-review.md). Also supplies `promtool` to CI. |
-| Grafana | 13.3.3 | `grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64`; latest 13.3 patch (2026-12-08), fixes CVE-2026-111006 and CVE-2026-88965 of 13.3.2. Deployed on every host since ADR-040. |
-| Alertmanager | v0.35.1 | `prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36`; latest stable (re-checked 2026-12-12). Also supplies `amtool` to CI. |
+| Grafana | 13.3.4 | `grafana/grafana:13.3.4@sha256:c6919b5b2ffb5faddc76c9080460a7048ae24b88978458248756841e510121b5`; latest 13.3 patch (2026-12-22), a security release (seven CVEs of 13.3.3). Deployed on every host since ADR-040. |
+| Alertmanager | v0.35.1 | `prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36`; latest stable (re-checked 2026-12-26). Also supplies `amtool` to CI. |
 
 ## CI test-harness tools (Compose end-to-end smoke)
 
@@ -152,19 +167,17 @@ The other deployment images, with the versions of the baseline table above:
 Keycloak runs as the `keycloak` service of `deploy/compose.prod.yml` (and of the local
 `docker-compose.yml`), built by `deploy/keycloak/Dockerfile` as an optimized image of the official
 image, pinned by tag and multi-platform index digest in both build stages (resolved with `docker
-buildx imagetools inspect quay.io/keycloak/keycloak:26.8.2` on 2026-12-05, re-pinned on 2026-12-11 to
-Keycloak's rebuild of the same release: index
-`sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43`, linux/amd64, linux/arm64
-and linux/ppc64le). 26.8.2 is the current release on https://www.keycloak.org/downloads (checked
-2026-12-04 for the plan); the image's `LICENSE.txt` is the Apache License 2.0 and
-`version.txt` reads "Keycloak - Version 26.8.2" (checked in the pulled image on 2026-12-05). The
+buildx imagetools inspect quay.io/keycloak/keycloak:26.8.4` on 2026-12-26: Keycloak's rebuild
+26.8.4-2 of 2026-12-23, linux/amd64, linux/arm64 and linux/ppc64le). 26.8.4 (2026-12-21) is the newest
+release (GitHub releases, 2026-12-26); it replaced 26.8.2 as a security upgrade
+([dependency-review.md](dependency-review.md), "Image and npm advisories of 2026-12-26"). The
 release workflow builds `hookrelay-keycloak`, gates it with Trivy and publishes its digest in
 `keycloak-image-digest.txt`. Read the release notes of every version between the pin and the
 candidate before a bump ([runbook](runbooks/keycloak-operations.md#upgrade)).
 
 | Tool | Version | Control |
 |---|---:|---|
-| Keycloak | 26.8.2 | `quay.io/keycloak/keycloak:26.8.2@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43` in both stages of `deploy/keycloak/Dockerfile`; runs its own bundled JVM (Java 21 of the Red Hat UBI 9 base), independent of the backend's Java 25. |
+| Keycloak | 26.8.4 | `quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165` in both stages of `deploy/keycloak/Dockerfile`; runs its own bundled JVM (Java 21 of the Red Hat UBI 9 base), independent of the backend's Java 25. |
 
 ## Azure host packages (remediation step R8.3a)
 
@@ -206,11 +219,11 @@ Base images of `backend/Dockerfile` (the Java row above names their Temurin vers
 - build stage: `eclipse-temurin:25.0.5_8-jdk-noble@sha256:3c35c595580ae3342eb34e5832e8e516ded8e767efa4a5fe61b8644d44847b8e`;
 - runtime stage: `eclipse-temurin:25.0.5_8-jre-noble@sha256:23481dc33a759b79d62814ceb1ec27a0d1a84da9d7aab0609577427176fbb1b7`.
 
-All Spring framework and third-party runtime dependencies should use the Spring Boot 4.1.2 dependency BOM. Do not add explicit versions to BOM-managed libraries. Versions in this document describe the BOM's selected baseline and should be checked against `./gradlew dependencyInsight` after a trusted dependency resolution.
+All Spring framework and third-party runtime dependencies should use the Spring Boot 4.1.4 dependency BOM. Do not add explicit versions to BOM-managed libraries. Versions in this document describe the BOM's selected baseline and should be checked against `./gradlew dependencyInsight` after a trusted dependency resolution.
 
 ## Compatibility checks verified
 
-- Spring Boot 4.1.2 supports Java 17 through 27 and supports Gradle 8.14+ (8.x line) or Gradle 9.x. Gradle 8.13 is below Spring Boot's supported Gradle 8 minimum.
+- Spring Boot 4.1.4 supports Java 17 through 27 and supports Gradle 8.14+ (8.x line) or Gradle 9.x. Gradle 8.13 is below Spring Boot's supported Gradle 8 minimum.
 - Gradle 9.9.3 supports running on Java 25.
 - Gradle 9.9.1 and later include fixes for three disclosed Gradle security issues.
 - PostgreSQL 18.7 was released on 2026-11-12; the official PostgreSQL 18.7 Alpine image tag is available.
@@ -228,10 +241,10 @@ All Spring framework and third-party runtime dependencies should use the Spring 
 
 ## Official references
 
-- [Spring Boot 4.1.2 system requirements](https://docs.spring.io/spring-boot/4.1.2/system-requirements.html)
+- [Spring Boot 4.1 system requirements](https://docs.spring.io/spring-boot/4.1/system-requirements.html)
 - [Gradle 9.9.3 release notes](https://docs.gradle.org/9.9.3/release-notes.html)
 - [Gradle 9.9.3 compatibility matrix](https://docs.gradle.org/9.9.3/userguide/compatibility.html)
-- [Spring Boot 4.1.2 managed dependency coordinates](https://docs.spring.io/spring-boot/appendix/dependency-versions/coordinates.html)
+- [Spring Boot 4.1 managed dependency coordinates](https://docs.spring.io/spring-boot/4.1/appendix/dependency-versions/coordinates.html)
 - [Gradle distribution checksums](https://github.com/gradle/gradle-distributions/releases/tag/v9.9.3)
 - [Eclipse Temurin 25 releases](https://github.com/adoptium/temurin25-binaries/releases)
 - [PostgreSQL 18.7 release announcement](https://www.postgresql.org/about/news/postgresql-187-1712-1616-1520-1425-and-19-rc-2-released-3442/)
@@ -243,4 +256,5 @@ All Spring framework and third-party runtime dependencies should use the Spring 
 - [Spotless Gradle plugin](https://plugins.gradle.org/plugin/com.diffplug.spotless)
 - [OWASP Dependency-Check Gradle plugin](https://plugins.gradle.org/plugin/org.owasp.dependencycheck)
 - [CycloneDX Gradle plugin](https://plugins.gradle.org/plugin/org.cyclonedx.bom)
-- [Spring Boot 4.1.2 dependency versions](https://docs.spring.io/spring-boot/appendix/dependency-versions/coordinates.html)
+- [Spring Boot 4.1.4 release notes](https://github.com/spring-projects/spring-boot/releases/tag/v4.1.4)
+- [Spring Boot 4.1 dependency versions](https://docs.spring.io/spring-boot/4.1/appendix/dependency-versions/coordinates.html)

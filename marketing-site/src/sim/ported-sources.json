@@ -1,0 +1,20 @@
+{
+  "$comment": "The backend sources src/sim/engine.ts was reviewed against, by file name (the tripwires of contract-ref.json), with their SHA-256 at the tag (MW.3 review M1). npm run gates (gen-sim-policy --check) fails when contract/manifest.json records other hashes for them: after a tag change, re-read the changed sources, re-port any changed rule with its tests, then update this file in the same reviewed change.",
+  "ref": "v0.3.2",
+  "reviewed": "2026-12-15, MW.3 checkpoint review H1-H5 and re-review N2 (FanoutStore cycle-0 deadline cap, SsrfSafeWebhookTransport Retry-After on retryable outcomes only)",
+  "files": {
+    "RetryScheduler.java": "fadadb24bd595e343cdec0eecd8403e91b67da2621f1ef5df0dbf6bedc980ad8",
+    "RetryPolicyProperties.java": "391136e20e560a7fbc448f3be877a295f3d0be20d533dc264077447c899e10c0",
+    "DeliveryWorker.java": "8338ab812ae7ce25ec57c258945aa668478fdc7da16ca3771ca3fe0027f97259",
+    "DeliveryReplayService.java": "7b2e8b13a64fc0271eef54010d7c5a8eaee7b69f952946ca0cc7beb1d0d5abdc",
+    "ReplayAdmissionLimiter.java": "fcbe780ec344d9ed6d75ba56189c8160ce8427b690e33ce6797278e5a874cdfc",
+    "ReplayAdmissionProperties.java": "790d6f8eecd5cff7e5882ec30c2a8ed0aa12a89ed922d55d89239d025402886b",
+    "DeliveryStore.java": "289a49e6efee77efcadea5304b36e336f87d4c01630c03474a012b051ed7313a",
+    "TransportResult.java": "88d05bd5e88b2348744e51c7e06892d67b51d110fe74751550c8324f78e5f50c",
+    "DeliveryStatus.java": "730beb435438622f398051a703650f7595a39bc501f72b28bd52f9fad1952fd4",
+    "DeliveryErrorCodes.java": "60453166ca6fc95f1b0a297f4bf2a0c53173e663fddc70c7fc099ae1e23c07aa",
+    "EventIngestionService.java": "3bc11ad1f454134dbeda1858aff0f335398f7b566f49a08c6c670b9fd9d1db76",
+    "FanoutStore.java": "411e2c6d1e7b1c87adecbfbf1a8db4b216096a74398c63e28c0d7f137e9cea6a",
+    "SsrfSafeWebhookTransport.java": "b859b72af50a4309cdc84c3980982297df8742ba7134f5991a53e6f2d1eeb4c3"
+  }
+}

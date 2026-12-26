@@ -1,0 +1,209 @@
+---
+// The signature lab (plan 10.3; maintainer authorisation of 2026-12-15, section 12): an instrument
+// that verifies a webhook request in the browser with WebCrypto, loaded with every published
+// known-answer vector, and lets the visitor change the body, the signature, the webhook-id, the
+// timestamp, the secret or the clock and see which check fails and why. The instrument is rendered
+// hidden and shown by src/scripts/signature-lab.ts, so without JavaScript no dead control appears;
+// the method (published claims and the contract's own expression of the signed content) and the
+// Node.js sample are static. Every string is in src/content/lab.ts; the preset values are inline
+// code tokens of the contract snapshot (scripts/check-code.ts checks them), read by the script.
+import ClaimText from './ClaimText.astro';
+import Listing from './Listing.astro';
+import Panel from './Panel.astro';
+import { labPresets, signatureLab as s, signedContentExpression, toleranceSeconds } from '../content/lab.ts';
+import { sampleExcerpt } from '../content/samples.ts';
+import '../styles/signature-lab.css';
+
+const presets = labPresets();
+const [first] = presets;
+if (first === undefined) throw new Error('signature lab: no published vector');
+const sample = sampleExcerpt('node/verify.mjs', 'import ');
+const fields = [
+  { name: 'id', label: s.fields.id.text, multiline: true, rows: 1 },
+  { name: 'timestamp', label: s.fields.timestamp.text, multiline: false },
+  { name: 'signature', label: s.fields.signature.text, multiline: true, rows: 2 },
+  { name: 'body', label: s.fields.body.text, multiline: true, rows: 4, bytes: true },
+  { name: 'secret', label: s.fields.secret.text, multiline: true, rows: 2 },
+] as const;
+const tamper = [
+  { action: 'byte', label: s.tamper.byte.text },
+  { action: 'pretty', label: s.tamper.pretty.text },
+  { action: 'signature', label: s.tamper.signature.text },
+  { action: 'id', label: s.tamper.id.text },
+  { action: 'timestamp', label: s.tamper.timestamp.text },
+] as const;
+const c = s.checks;
+const checks = [
+  { name: 'timestamp', label: c.timestamp.label.text, states: [['within', c.timestamp.within.text], ['outside', c.timestamp.outside.text], ['malformed', c.timestamp.malformed.text]] },
+  { name: 'secret', label: c.secret.label.text, states: [['valid', c.secret.valid.text], ['malformed', c.secret.malformed.text]] },
+  { name: 'signature', label: c.signature.label.text, states: [['match', c.signature.match.text], ['mismatch', c.signature.mismatch.text], ['no-v1-item', c.signature.none.text], ['not-computed', c.signature.unchecked.text]] },
+] as const;
+const segments = [
+  { part: 'id', label: s.fields.id.text },
+  { part: 'timestamp', label: s.fields.timestamp.text },
+  { part: 'body', label: s.fields.body.text },
+] as const;
+---
+
+<signature-lab class="lab" data-tolerance={toleranceSeconds()} data-vector-time={first.timestamp}>
+  <div class="lab__intro">
+    <h3 class="lab__heading">{s.heading.text}</h3>
+    <p class="lab__note" data-lab-live hidden>{s.privacy.text}</p>
+    <p class="lab__note lab__note--warning" data-lab-live hidden>{s.warning.text}</p>
+    <p class="lab__note" data-lab-unsupported hidden>{s.unsupported.text}</p>
+  </div>
+
+  <Panel as="section" title={s.title.text} tag={s.tag.text} titleId="lab-title">
+    <div class="lab__instrument" data-lab-instrument hidden>
+      <div class="lab__bar">
+        <fieldset class="lab__presets">
+          <legend class="lab__legend">{s.presetsLegend.text}</legend>
+          <div class="lab__chips">
+            {presets.map((preset, index) => (
+              <label class="lab__chip">
+                <input type="radio" name="lab-vector" data-preset-key={preset.key} checked={index === 0} />
+                <span>{preset.label.text}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <fieldset class="lab__group">
+          <legend class="lab__legend">{s.tamperLegend.text}</legend>
+          <div class="lab__actions">
+            {tamper.map((entry) => (
+              <button type="button" class="button button--secondary button--small lab__action" data-tamper={entry.action}>{entry.label}</button>
+            ))}
+          </div>
+        </fieldset>
+
+        <fieldset class="lab__group">
+          <legend class="lab__legend">{s.clockLegend.text}</legend>
+          <div class="lab__chips">
+            <label class="lab__chip"><input type="radio" name="lab-clock" data-clock="vector" checked /><span>{s.clock.vector.text}</span></label>
+            <label class="lab__chip"><input type="radio" name="lab-clock" data-clock="device" /><span>{s.clock.device.text}</span></label>
+          </div>
+        </fieldset>
+        <button type="button" class="button button--secondary button--small lab__reset" data-reset>
+          <svg class="button__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8a5 5 0 1 0 1.5-3.6" /><path d="M3 2.5v3h3" /></svg>
+          <span>{s.reset.text}</span>
+        </button>
+      </div>
+
+      <div class="lab__grid">
+        <div class="lab__result" role="group" aria-labelledby="lab-result-title">
+          <h4 class="lab__subhead" id="lab-result-title">{s.resultTitle.text}</h4>
+          <p class="lab__verdict" data-lab-verdict data-state="">
+            <svg class="lab__glyph" data-glyph="pass" viewBox="-9 -9 18 18" aria-hidden="true"><circle r="8" class="lab__glyph-fill" /><path d="M-3.6 0.1 L-1.1 2.7 L3.8 -2.5" class="lab__glyph-mark" /></svg>
+            <svg class="lab__glyph" data-glyph="fail" viewBox="-9 -9 18 18" aria-hidden="true"><rect x="-7.5" y="-7.5" width="15" height="15" rx="1.5" class="lab__glyph-fill" /><path d="M-3.2 -3.2 L3.2 3.2 M3.2 -3.2 L-3.2 3.2" class="lab__glyph-mark" /></svg>
+            <span data-when="accepted" hidden>{s.verdict.accepted.text}</span>{' '}
+            <span data-when="rejected" hidden>{s.verdict.rejected.text}</span>
+          </p>
+          <ul class="lab__checks">
+            {checks.map((entry) => (
+              <li class="lab__check" data-check={entry.name} data-state="">
+                <svg class="lab__glyph" data-glyph="pass" viewBox="-9 -9 18 18" aria-hidden="true"><circle r="8" class="lab__glyph-fill" /><path d="M-3.6 0.1 L-1.1 2.7 L3.8 -2.5" class="lab__glyph-mark" /></svg>
+                <svg class="lab__glyph" data-glyph="fail" viewBox="-9 -9 18 18" aria-hidden="true"><rect x="-7.5" y="-7.5" width="15" height="15" rx="1.5" class="lab__glyph-fill" /><path d="M-3.2 -3.2 L3.2 3.2 M3.2 -3.2 L-3.2 3.2" class="lab__glyph-mark" /></svg>
+                <svg class="lab__glyph" data-glyph="skip" viewBox="-9 -9 18 18" aria-hidden="true"><circle r="7" class="lab__glyph-ring" /><path d="M-3.2 0 H3.2" class="lab__glyph-dash" /></svg>
+                <span class="lab__check-name">{entry.label}</span>{' '}
+                <span class="lab__check-state">{entry.states.map(([state, text]) => <><span data-when={state} hidden>{text}</span>{' '}</>)}</span>{' '}
+                {entry.name === 'timestamp' && (
+                  <span class="lab__check-detail"><span>{c.timestamp.skew.text}</span>: <span class="lab__value" data-out="skew"></span></span>
+                )}
+                {entry.name === 'signature' && (
+                  <span class="lab__check-detail"><span>{c.signature.items.text}</span>: <span class="lab__value" data-out="v1-items"></span></span>
+                )}
+              </li>
+            ))}
+          </ul>
+          <div class="lab__why">
+            <h4 class="lab__legend">{s.whyTitle.text}</h4>
+            <ul class="lab__reasons">
+              <li data-why="accepted" hidden>{s.why.accepted.text}</li>
+              <li data-why="outside" hidden><ClaimText id={s.why.outside.id!} /></li>
+              <li data-why="device-clock" hidden>{s.why.deviceClock.text}</li>
+              <li data-why="malformed-timestamp" hidden>{s.why.malformedTimestamp.text}</li>
+              <li data-why="secret" hidden><ClaimText id={s.why.secret.id!} /></li>
+              <li data-why="no-v1-item" hidden><ClaimText id={s.why.noV1Item.id!} /></li>
+              <li data-why="mismatch" hidden>{s.why.mismatch.text}</li>
+              <li data-why="same-json" hidden>{s.why.sameJson.text}</li>
+              <li data-why="edited" hidden><span>{s.why.edited.text}</span>: <span class="lab__edited-list">{fields.map((entry) => <><span data-edited-name={entry.name} hidden>{entry.label}</span>{' '}</>)}</span></li>
+            </ul>
+          </div>
+        </div>
+        <div class="lab__request">
+          <h4 class="lab__subhead">{s.requestTitle.text}</h4>
+          <div class="lab__fields">
+            {fields.map((entry) => (
+              <div class={`lab__field lab__field--${entry.name}`}>
+                <label for={`lab-${entry.name}`}>
+                  <span class="lab__field-name">{entry.label}</span>{' '}
+                  <span class="lab__edited" data-edited-for={entry.name} hidden>{s.edited.text}</span>
+                </label>
+                {entry.multiline
+                  ? <textarea id={`lab-${entry.name}`} data-field={entry.name} rows={entry.rows} autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" aria-describedby={'bytes' in entry ? 'lab-body-bytes lab-body-endings' : undefined}></textarea>
+                  : <input id={`lab-${entry.name}`} type="text" data-field={entry.name} autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" inputmode={entry.name === 'timestamp' ? 'numeric' : undefined} data-1p-ignore data-lpignore="true" />}
+                {'bytes' in entry && (
+                  <p class="lab__count" id="lab-body-bytes"><span class="lab__value" data-out="body-bytes"></span> <span>{s.bytes.text}</span></p>
+                  <p class="lab__count" id="lab-body-endings">{s.lineEndings.text}</p>
+                )}
+              </div>
+            ))}
+          </div>
+
+        </div>
+
+      </div>
+
+      <div class="lab__trace">
+        <p class="lab__trace-head"><span class="lab__legend">{s.traceTitle.text}</span> <span class="lab__count"><span class="lab__value" data-out="signed-bytes"></span> <span>{s.bytes.text}</span></span></p>
+        <p class="lab__signed" data-out="signed"></p>
+        <p class="lab__key" aria-hidden="true">{segments.map((segment) => <><span class="lab__key-item" data-key={segment.part}>{segment.label}</span>{' '}</>)}</p>
+        <p class="lab__trace-head"><span class="lab__legend">{s.computedTitle.text}</span></p>
+        <p class="lab__computed" data-out="computed"></p>
+        <p class="lab__trace-head"><span class="lab__legend">{s.itemsTitle.text}</span></p>
+        <ul class="lab__items" data-out="items"></ul>
+        <template data-item-template>
+          <li class="lab__item" data-state="">
+            <svg class="lab__glyph" data-glyph="pass" viewBox="-9 -9 18 18" aria-hidden="true"><circle r="8" class="lab__glyph-fill" /><path d="M-3.6 0.1 L-1.1 2.7 L3.8 -2.5" class="lab__glyph-mark" /></svg>
+            <svg class="lab__glyph" data-glyph="fail" viewBox="-9 -9 18 18" aria-hidden="true"><rect x="-7.5" y="-7.5" width="15" height="15" rx="1.5" class="lab__glyph-fill" /><path d="M-3.2 -3.2 L3.2 3.2 M3.2 -3.2 L-3.2 3.2" class="lab__glyph-mark" /></svg>
+            <span class="lab__item-value" data-item-value></span>{' '}
+            <span class="lab__item-state" data-when="pass">{s.item.matches.text}</span>{' '}
+            <span class="lab__item-state" data-when="fail">{s.item.differs.text}</span>
+          </li>
+        </template>
+      </div>
+      <p class="visually-hidden" role="status" data-announce></p>
+    </div>
+
+    <div class="lab__method" data-lab-method>
+      <h4 class="lab__subhead">{s.methodTitle.text}</h4>
+      <dl class="lab__method-list">
+        {s.method.map((step) => (
+          <div class="lab__method-step">
+            <dt>{step.label.text}</dt>
+            <dd>{step.text === null ? <code>{signedContentExpression()}</code> : <ClaimText id={step.text.id!} />}</dd>
+          </div>
+        ))}
+      </dl>
+      <noscript><p class="lab__note">{s.noScript.text}</p></noscript>
+    </div>
+  </Panel>
+
+  <div class="lab__data" data-lab-presets hidden>
+    {presets.map((preset) => (
+      <div data-preset={preset.key}>
+        <code data-part="secret">{preset.secret}</code>
+        <code data-part="id">{preset.id}</code>
+        <code data-part="timestamp">{preset.timestamp}</code>
+        <code data-part="body">{preset.body}</code>
+        <code data-part="signature">{preset.signature}</code>
+      </div>
+    ))}
+  </div>
+
+  <Panel title={s.listingTitle.text} tag={s.listingTag.text} titleId="lab-listing-title">
+    <Listing id="listing-lab-verify" lines={sample.lines} language="code" label={s.listingTitle.text} copyText={sample.text} source={sample.source} tall />
+  </Panel>
+</signature-lab>
+
+<script src="../scripts/signature-lab.ts"></script>

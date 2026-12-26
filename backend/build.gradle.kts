@@ -49,7 +49,7 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-actuator")
     implementation("org.springframework.boot:spring-boot-starter-flyway")
     // Console API authentication (step A.2 of docs/AUTH_PLAN.md, ADR-029): Keycloak access tokens on
-    // /v1/console/** only. BOM-managed (Spring Security 7.1.2, nimbus-jose-jwt); admission record in
+    // /v1/console/** only. BOM-managed (Spring Security 7.1.4, nimbus-jose-jwt); admission record in
     // docs/dependency-review.md. Every other path keeps the X-Api-Key admission filter of ADR-016.
     implementation("org.springframework.boot:spring-boot-starter-security-oauth2-resource-server")
     implementation("io.micrometer:micrometer-registry-prometheus")
@@ -62,19 +62,6 @@ dependencies {
     testImplementation("org.testcontainers:testcontainers-postgresql")
     testImplementation("org.testcontainers:testcontainers-rabbitmq")
 
-// Security override (documented, reviewed 2026-11-20): the Spring Boot 4.1.2 BOM
-// manages com.rabbitmq:amqp-client 5.31.0, affected by four High advisories:
-// CVE-2026-63337 (fixed 5.33.0), CVE-2026-69219 and CVE-2026-69220 (fixed 5.33.1),
-// CVE-2026-75516 (fixed 5.34.0). Spring Boot 4.1.2 is the latest 4.1.x patch, so no
-// Boot patch manages a fixed version. Pinning the managed transitive dependency is
-// therefore necessary and has a documented security reason (AGENTS.md 3.3/4.1).
-// RabbitMQ client 5.x remains backward compatible within the 5.x line; 5.33.0's
-// breaking changes (default hostname verification, stricter TLS defaults,
-// JSON-RPC allowlist) are compatible with Spring Boot's Rabbit auto-configuration.
-// Verified by the RabbitMQ container integration tests. Re-evaluate on any Boot
-// 4.1.x patch; amqp-client 5.37.1 is a newer candidate for the next review.
-implementation("com.rabbitmq:amqp-client:${libs.versions.rabbitmqAmqpClient.get()}")
-
 // Lombok for generated boilerplate (@Slf4j, @Builder on records). Lombok is not managed by the
 // Spring Boot BOM, so it is pinned explicitly via the version catalog. compileOnly keeps it out
 // of runtime; annotationProcessor enables source generation at compile time.
@@ -85,7 +72,7 @@ testAnnotationProcessor("org.projectlombok:lombok:${libs.versions.lombok.get()}"
 
 
 // Apache HttpClient 5 for SSRF-safe outbound webhook delivery (Phase 3 Step 3).
-// The Spring Boot 4.1.2 BOM manages httpclient5 at the same 5.6.5 (dependencyInsight, 2026-12-04);
+// The Spring Boot 4.1.4 BOM manages httpclient5 at the same 5.6.5 (published BOM, 2026-12-26);
 // the explicit pin is a deliberate floor, see "Admission review - httpclient5 5.6.5" in
 // docs/dependency-review.md.
 // Apache HttpClient 5.6.x is actively maintained, widely used, and supported by

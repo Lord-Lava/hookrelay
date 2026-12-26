@@ -1,0 +1,15 @@
+---
+// Renders one decided programme statement of programme-statements.json verbatim (decision MW-Q32).
+// An unknown id fails the build; the sentence carries data-programme so the dist check can tell it
+// apart from other copy.
+import { programmeText } from '../content/programme.ts';
+
+interface Props {
+  id: string;
+}
+
+const { id } = Astro.props;
+const text = programmeText(id);
+---
+
+<span data-programme={id}>{text}</span>

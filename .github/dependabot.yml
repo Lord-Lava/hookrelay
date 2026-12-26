@@ -34,6 +34,39 @@ updates:
       - dependency-name: "org.springframework.boot:*"
         update-types:
           - "version-update:semver-major"
+  # The marketing site's npm tree (step MW.2 of the marketing website plan). Its lock must keep every
+  # entry equal to an entry docs-site has admitted (marketing-site/scripts/check-lock.ts; decision
+  # 175), so a proposal here can merge only together with, or after, the matching docs-site update,
+  # with the marketing-site gates green (Verify). The site admits no package of its own: a package
+  # docs-site does not have is admitted for docs-site first (docs/dependency-review.md). See
+  # marketing-site/README.md, "Dependency updates". Grouping follows the docs-site entry; majors are
+  # never grouped.
+  - package-ecosystem: npm
+    directory: /marketing-site
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore(deps)
+    labels:
+      - dependencies
+    groups:
+      marketing-routine:
+        update-types:
+          - minor
+          - patch
+        exclude-patterns:
+          - "astro"
+          - "typescript"
+          - "@playwright/test"
+          - "playwright-core"
+          - "eslint-plugin-astro"
+          - "lighthouse"
+    ignore:
+      # The repository keeps one TypeScript line with the dashboard (5.9.3, ADR-038).
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -193,6 +226,20 @@ updates:
   # scripts/check-docs-site.py (rules 1 to 5, 7, 8, 10 and 11) and a re-check of the deploy token's scope.
   - package-ecosystem: npm
     directory: /docs-site/deploy
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: chore(deps)
+    labels:
+      - dependencies
+
+  # The waitlist Worker's Wrangler (step MW.4 of the marketing website plan, MW-D32): its own lock
+  # file, never grouped. Every entry must equal docs-site/deploy's (marketing-site/scripts/check-lock.ts),
+  # so a proposal here merges only together with, or after, the matching /docs-site/deploy update and
+  # its admission row (check-dependency-records.py).
+  - package-ecosystem: npm
+    directory: /marketing-site/deploy
     schedule:
       interval: weekly
     open-pull-requests-limit: 2
