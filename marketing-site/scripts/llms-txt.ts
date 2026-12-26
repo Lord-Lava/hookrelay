@@ -28,6 +28,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { readRegularFile } from '../../docs-site/scripts/lib/regular-file.ts';
 import { metadataOrigin } from '../src/config/deployment.ts';
 import { brand, indexing, navigation, publicHosts, routes } from '../src/config/site.ts';
 import { indexingProblems, readHeaders } from './check-metadata.ts';
@@ -305,7 +306,6 @@ export function generate(dist: string, options: Options): { text: string; proble
  */
 export function emit(dist: string, options: Options): string[] {
   const file = path.join(dist, LLMS_FILE);
-  const present = existsSync(file);
   const reserved = new URL(options.site.origin).hostname.endsWith('.invalid')
     ? [`llms: the site still has the reserved .invalid origin ${options.site.origin}; set its own origin before indexing`] : [];
   // MW-Q30: the index is published only while the site itself is indexed, so no page and no
@@ -323,9 +323,11 @@ export function emit(dist: string, options: Options): string[] {
     return all;
   }
   const { text, problems } = generate(dist, options);
-  if (!options.indexable) return [...(present ? [`llms: ${LLMS_FILE} is published while indexing is off`] : []), ...problems];
-  if (!present) problems.push(`llms: dist has no ${LLMS_FILE} although indexing is on`);
-  else if (readFileSync(file, 'utf8') !== text) problems.push(`llms: ${LLMS_FILE} differs from the index generated from this build`);
+  // Read once: what is compared is the file that was found.
+  const published = readRegularFile(file);
+  if (!options.indexable) return [...(published !== null || existsSync(file) ? [`llms: ${LLMS_FILE} is published while indexing is off`] : []), ...problems];
+  if (published === null) problems.push(`llms: dist has no ${LLMS_FILE} although indexing is on`);
+  else if (published.toString('utf8') !== text) problems.push(`llms: ${LLMS_FILE} differs from the index generated from this build`);
   return [...unmet, ...reserved, ...noindex(), ...problems];
 }
 

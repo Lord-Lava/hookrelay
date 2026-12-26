@@ -69,7 +69,8 @@ describe('scan of deploy outputs (requirement 4)', () => {
   });
 
   test('givenMissingPath_whenScanned_thenTheScanFails', () => {
-    assert.throws(() => scanPaths([path.join(tmpdir(), 'scan-missing', 'x.log')]), /ENOENT/);
+    const work = mkdtempSync(path.join(tmpdir(), 'scan-'));
+    assert.throws(() => scanPaths([path.join(work, 'missing', 'x.log')]), /ENOENT/);
   });
 
   test('givenOrdinaryDeployOutput_whenScanned_thenNoFinding', () => {
