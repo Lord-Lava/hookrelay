@@ -1,7 +1,7 @@
 /* Marketing-site design tokens: direction B "Datasheet" (refined), dark-first.
  *
- * INTERIM FILE. MW.1 replaces it with tokens.generated.css from the shared brand registry
- * (brand/tokens/*.tokens.json, plan section 5.1); until then this is the only file that holds colour,
+ * INTERIM FILE. The shared brand registry's brand/generated/tokens.css replaces it in a change of its
+ * own (brand/README.md, "The marketing site", step 2); until then this is the only file that holds colour,
  * type, space and motion values. Components use the semantic roles (--hr-color-*), never a primitive.
  * The primitives equal frontend/src/styles/tokens.css of the dashboard's dark-first branch, so the
  * three surfaces share one palette; the semantic roles follow the creative direction's section 3.3.

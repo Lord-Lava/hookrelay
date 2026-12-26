@@ -7,6 +7,7 @@ import { ROLES } from '#lib/roles.ts';
 import type { Role } from '#lib/roles.ts';
 import type { BackendProblem } from '#server/backend/problems.ts';
 import { tryAgainIn } from '#lib/format.ts';
+import { brand } from '#lib/brand.ts';
 
 /**
  * Validation of the Server Actions' form data and the sentences for console problems in forms
@@ -161,8 +162,8 @@ const SIGNING_UNAVAILABLE = 'Signing service is temporarily unavailable';
 const FALLBACK_FIELD: Partial<Record<FormContext, readonly [field: string, message: string]>> = {
   // The backend's address rule answers 400 with a fixed detail and no field map
   'invitation-create': ['email', 'Enter an email address, like name@example.com.'],
-  'endpoint-create': ['url', 'Enter an HTTPS URL that HookRelay may call.'],
-  'endpoint-update': ['url', 'Enter an HTTPS URL that HookRelay may call.'],
+  'endpoint-create': ['url', `Enter an HTTPS URL that ${brand.productName} may call.`],
+  'endpoint-update': ['url', `Enter an HTTPS URL that ${brand.productName} may call.`],
   'subscription-add': ['eventType', 'Use lower-case letters and digits separated by dots, for example order.created.'],
 };
 
@@ -192,8 +193,8 @@ export function problemState(
   }
   if (problem.status === 503) {
     return problem.detail === SIGNING_UNAVAILABLE
-      ? state(`HookRelay cannot create signing secrets right now. ${tryAgainIn(seconds(problem, 5))}`)
-      : state(`HookRelay is temporarily unavailable. ${tryAgainIn(seconds(problem, 5))}`);
+      ? state(`${brand.productName} cannot create signing secrets right now. ${tryAgainIn(seconds(problem, 5))}`)
+      : state(`${brand.productName} is temporarily unavailable. ${tryAgainIn(seconds(problem, 5))}`);
   }
   if (problem.status === 413) {
     return state('This request is too large.');

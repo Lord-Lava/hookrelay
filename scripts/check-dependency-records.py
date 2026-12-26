@@ -39,7 +39,6 @@ FRONTEND_SECTIONS = ('dependencies', 'devDependencies')
 # Catalog version key -> lowercase token that must appear in a review heading and in stack-versions.
 LIBRARY_TOKENS = {
     'lombok': 'lombok',
-    'rabbitmqAmqpClient': 'amqp-client',
     'apacheHttpClient5': 'httpclient5',
 }
 # Catalog versions that configure build tooling and are not runtime or compile libraries.

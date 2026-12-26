@@ -27,7 +27,7 @@ Step F.1 of docs/FRONTEND_PLAN.md (H.2, ADR-038; AGENTS.md sections 4 and 15). R
                        a shipped package without a licence file, or its --manifest leaves a runtime
                        lock entry out, lists one twice, lists a package without licence text, calls a
                        package "not shipped" that next.config.ts does not exclude, calls a required
-                       or installed one "not installed", or omits the Inter font; without
+                       or installed one "not installed", or omits a typeface; without
                        node_modules the rule is reported as not checked, and --require-installed
                        (CI) makes that a violation
 
@@ -121,7 +121,7 @@ PEER_REASON = 'forbidden, D-F04'
 # listed as "not shipped" instead of carrying licence text.
 NOTICES_GENERATOR = 'scripts/third-party-notices.mjs'
 NOT_SHIPPED_PATH = re.compile(r'node_modules/(?:sharp|@img/[^/]+|@next/safe-image-optimization(?:-[^/]+)?)(?:/.*)?')
-NOTICES_FONTS = ('Inter',)
+NOTICES_FONTS = ('Atkinson Hyperlegible Next', 'JetBrains Mono')
 
 
 def check_manifest(package, violations):

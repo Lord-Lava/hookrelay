@@ -12,6 +12,17 @@
 # "fix_deferred"); fixed packages are upgraded in the Dockerfile instead, with version floors, and
 # GnuPG is removed. Each entry is scoped to the exact package version and expires on 2027-01-04:
 # re-run the scan monthly, upgrade what Debian has fixed, and drop or re-review the rest.
+#
+# 2026-12-16 (CI run 49756461568, Trivy database of 2026-12-16 07:07 UTC): shadow's login.defs and
+# passwd (CVE-2026-150246, DSA-6714-1) are upgraded in the Dockerfile with a version floor. The two
+# entries CVE-2026-91094 and CVE-2026-119586 were approved by the maintainer on 2026-12-16 until
+# 2026-12-30 (decision 366; record: docs/dependency-review.md, "Image advisories of 2026-12-16"); owner:
+# the maintainer.
+#
+# Approved by the maintainer on 2026-12-26 (decision 432; owner: the maintainer; record:
+# docs/dependency-review.md, "Image and npm advisories of 2026-12-26"): the renewal of those two entries
+# until 2027-01-09, and the six entries after them (glibc, krb5 and sqlite3), for which Debian publishes
+# no trixie fix. CI did not show these six: its PostgreSQL scan was skipped after an earlier failure.
 vulnerabilities:
   - id: CVE-2026-76642
     purls:
@@ -162,3 +173,97 @@ vulnerabilities:
     statement: >-
       HIGH, libxml2 is linked by PostgreSQL for the xml type and XML functions; HookRelay stores no XML and calls no XML function (event payloads are jsonb), so untrusted XML never reaches the parser.
     expired_at: 2027-01-04
+  - id: CVE-2026-91094
+    purls:
+      - pkg:deb/debian/dpkg@1.22.22
+    statement: >-
+      HIGH, directory traversal in dpkg-source when it unpacks a 3.0 (quilt) source package with
+      attacker-controlled .pc symlinks. Not reachable: dpkg-source belongs to dpkg-dev, which the image
+      does not install (no /usr/bin/dpkg-source), and nothing in the container unpacks a source package;
+      dpkg itself runs only at build time, never at runtime (the entrypoint starts PostgreSQL as uid
+      999, read-only root, no capabilities). Debian marks it no-dsa (minor) for trixie; fixed only in
+      dpkg 1.23.12 (forky/sid). Removal condition: a trixie dpkg with the fix (or a base image carrying
+      it) and this entry deleted in that pull request. Reviewed 2026-12-16, re-reviewed 2026-12-26 with
+      the same package version and Debian status: approved by the maintainer on 2026-12-26 (decision
+      432).
+    expired_at: 2027-01-09
+  - id: CVE-2026-119586
+    purls:
+      - pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2
+    statement: >-
+      HIGH, command injection through attacker-planted dot-commands in the output of the sqlite3
+      command-line shell's .recover command. Not reachable: the flaw is in the shell (the sqlite3
+      package), which the image does not install (no /usr/bin/sqlite3); the libsqlite3-0 library is
+      pulled in only by liblastlog2 of the base (the only installed ELF files that link it are
+      liblastlog2.so.2*), no PostgreSQL or pgBackRest binary links it, and no PAM module of lastlog2 is
+      installed. Debian marks it no-dsa (minor) for trixie; fixed only in 3.55.0-1 (sid). Removal
+      condition: a trixie libsqlite3-0 with the fix, or the package gone from the image, and this entry
+      deleted in that pull request. Reviewed 2026-12-16, re-reviewed 2026-12-26 with the same package
+      version and Debian status: approved by the maintainer on 2026-12-26 (decision 432).
+    expired_at: 2027-01-09
+  - id: CVE-2026-146838
+    purls:
+      - pkg:deb/debian/libc-bin@2.41-12%2Bdeb13u6
+      - pkg:deb/debian/libc-l10n@2.41-12%2Bdeb13u6
+      - pkg:deb/debian/libc6@2.41-12%2Bdeb13u6
+      - pkg:deb/debian/locales@2.41-12%2Bdeb13u6
+    statement: >-
+      HIGH (GLIBC-SA-2026-0036): glibc reports MB_CUR_MAX as 1 for the CP1255 and CP1258 character sets,
+      so wcrtomb or wcsrtombs can overflow a buffer of that size. Not reachable: only a process whose
+      locale uses one of these character sets is affected (CP1255 is used by the yi_US locale only,
+      CP1258 by none). The image has the locales C, C.utf8, en_US.utf8 and POSIX (locale -a), runs with
+      LANG=en_US.utf8, its root file system is read-only, and PostgreSQL accepts only installed locales.
+      Debian marks it no-dsa (minor) for trixie; fixed in 2.43-10 (forky and sid). Reviewed 2026-12-26;
+      approved by the maintainer on 2026-12-26 (decision 432). Removal condition: a trixie glibc with
+      the fix, taken by the Dockerfile's upgrade step with a raised version floor.
+    expired_at: 2027-01-09
+  - id: CVE-2026-137717
+    purls: &krb5
+      - pkg:deb/debian/libgssapi-krb5-2@1.21.3-5%2Bdeb13u2
+      - pkg:deb/debian/libk5crypto3@1.21.3-5%2Bdeb13u2
+      - pkg:deb/debian/libkrb5-3@1.21.3-5%2Bdeb13u2
+      - pkg:deb/debian/libkrb5support0@1.21.3-5%2Bdeb13u2
+    statement: >-
+      HIGH: an unauthenticated client can crash a Kerberos KDC by exhausting its stack. Not reachable:
+      the flaw is in the KDC server (krb5-kdc), which the image does not install (no krb5kdc, no
+      libkdb5); only the client libraries that PostgreSQL, libpq and pgBackRest link are present. Debian
+      has no fix in any release yet (upstream krb5 1.22.4). Reviewed 2026-12-26; approved by the
+      maintainer on 2026-12-26 (decision 432). Removal condition: a trixie krb5 with the fix, taken by
+      the Dockerfile's upgrade step.
+    expired_at: 2027-01-09
+  - id: CVE-2026-144713
+    purls: *krb5
+    statement: >-
+      HIGH: rule-based auth_to_local mappings of krb5.conf can match a principal of another, connected
+      realm. Not reachable: HookRelay uses no Kerberos. The image has no /etc/krb5.conf, no keytab is
+      mounted, no pg_hba.conf line uses gss (the official entrypoint writes password authentication for
+      host connections), and neither postgres, libpq nor pgbackrest refers to krb5_aname_to_localname or
+      krb5_kuserok. Debian has no fix in any release yet (upstream krb5 1.22.4). Reviewed 2026-12-26;
+      approved by the maintainer on 2026-12-26 (decision 432). Removal condition: as for
+      CVE-2026-137717.
+    expired_at: 2027-01-09
+  - id: CVE-2026-144715
+    purls: *krb5
+    statement: >-
+      HIGH: memory corruption in the KDC or kadmind when a Kerberos database entry holds an oversized
+      key. Not reachable: the flaw is in the Kerberos database library and its servers (krb5-kdc,
+      krb5-admin-server), which the image does not install (no libkdb5, libkadm5, krb5kdc or kadmind).
+      Debian has no fix in any release yet (upstream krb5 1.22.4). Reviewed 2026-12-26; approved by the
+      maintainer on 2026-12-26 (decision 432). Removal condition: as for CVE-2026-137717.
+    expired_at: 2027-01-09
+  - id: CVE-2026-154739
+    purls: &sqlite
+      - pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2
+    statement: &sqlite-fts5 >-
+      HIGH: heap overflows in SQLite's FTS5 full-text search when an attacker runs SQL or supplies a
+      database file. Not reachable: no process in the container opens a SQLite database. libsqlite3-0 is
+      installed only as a dependency of liblastlog2-2, no PostgreSQL or pgBackRest binary links it, no
+      PAM configuration uses lastlog2, and the sqlite3 shell is not installed. Debian marks it no-dsa
+      (minor) for trixie and has no fixed version yet. Reviewed 2026-12-26; approved by the maintainer
+      on 2026-12-26 (decision 432). Removal condition: a trixie libsqlite3-0 with the fix, or the
+      package gone from the image.
+    expired_at: 2027-01-09
+  - id: CVE-2026-154740
+    purls: *sqlite
+    statement: *sqlite-fts5
+    expired_at: 2027-01-09

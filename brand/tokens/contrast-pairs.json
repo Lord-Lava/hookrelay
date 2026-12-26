@@ -1,0 +1,791 @@
+{
+  "$description": "Every foreground/background pair a component may produce, with its WCAG 2.2 requirement (text 4.5:1, non-text 3:1), checked in both themes by scripts/build-brand.py and recorded in brand/generated/contrast.md. The first pairs are the marketing site's contrast record; the pairs whose use starts with 'dashboard:' are the dashboard's that the marketing record did not already hold (its former docs/design/dashboard.md C.3, MW-Q24).",
+  "pairs": [
+    {
+      "foreground": "color.text.primary",
+      "background": "color.surface.page",
+      "minimum": 4.5,
+      "use": "body text"
+    },
+    {
+      "foreground": "color.text.secondary",
+      "background": "color.surface.page",
+      "minimum": 4.5,
+      "use": "lede, secondary text"
+    },
+    {
+      "foreground": "color.text.tertiary",
+      "background": "color.surface.page",
+      "minimum": 4.5,
+      "use": "notes, captions"
+    },
+    {
+      "foreground": "color.text.nav",
+      "background": "color.surface.page",
+      "minimum": 4.5,
+      "use": "navigation"
+    },
+    {
+      "foreground": "color.text.link",
+      "background": "color.surface.page",
+      "minimum": 4.5,
+      "use": "links"
+    },
+    {
+      "foreground": "color.text.on-accent",
+      "background": "color.accent.fill",
+      "minimum": 4.5,
+      "use": "primary button"
+    },
+    {
+      "foreground": "color.text.on-accent",
+      "background": "color.accent.fill-hover",
+      "minimum": 4.5,
+      "use": "primary button, hover"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "secondary button edge"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "focus ring"
+    },
+    {
+      "foreground": "color.text.primary",
+      "background": "color.surface.instrument",
+      "minimum": 4.5,
+      "use": "figure labels"
+    },
+    {
+      "foreground": "color.text.secondary",
+      "background": "color.surface.instrument",
+      "minimum": 4.5,
+      "use": "figure labels, step-marker numbers"
+    },
+    {
+      "foreground": "color.text.tertiary",
+      "background": "color.surface.instrument",
+      "minimum": 4.5,
+      "use": "figure small text, step-marker rings"
+    },
+    {
+      "foreground": "color.text.link",
+      "background": "color.surface.instrument",
+      "minimum": 4.5,
+      "use": "replay label, transcript toggle"
+    },
+    {
+      "foreground": "color.text.secondary",
+      "background": "color.surface.module",
+      "minimum": 4.5,
+      "use": "node labels"
+    },
+    {
+      "foreground": "color.text.tertiary",
+      "background": "color.surface.module",
+      "minimum": 4.5,
+      "use": "store notes"
+    },
+    {
+      "foreground": "color.text.secondary",
+      "background": "color.surface.plate",
+      "minimum": 4.5,
+      "use": "store rows, listings"
+    },
+    {
+      "foreground": "color.code.key",
+      "background": "color.surface.plate",
+      "minimum": 4.5,
+      "use": "listing keys"
+    },
+    {
+      "foreground": "color.code.string",
+      "background": "color.surface.plate",
+      "minimum": 4.5,
+      "use": "listing strings"
+    },
+    {
+      "foreground": "color.code.muted",
+      "background": "color.surface.plate",
+      "minimum": 4.5,
+      "use": "listing punctuation"
+    },
+    {
+      "foreground": "color.code.status",
+      "background": "color.surface.plate",
+      "minimum": 4.5,
+      "use": "response status"
+    },
+    {
+      "foreground": "color.status.success",
+      "background": "color.surface.instrument",
+      "minimum": 4.5,
+      "use": "Delivered label and glyph"
+    },
+    {
+      "foreground": "color.status.warning",
+      "background": "color.surface.instrument",
+      "minimum": 3,
+      "use": "retry glyph"
+    },
+    {
+      "foreground": "color.status.danger",
+      "background": "color.surface.instrument",
+      "minimum": 4.5,
+      "use": "Dead-lettered label and glyph"
+    },
+    {
+      "foreground": "color.route",
+      "background": "color.surface.instrument",
+      "minimum": 3,
+      "use": "routes"
+    },
+    {
+      "foreground": "color.accent.line",
+      "background": "color.surface.instrument",
+      "minimum": 3,
+      "use": "replay route"
+    },
+    {
+      "foreground": "color.node-edge",
+      "background": "color.surface.instrument",
+      "minimum": 3,
+      "use": "node edges"
+    },
+    {
+      "foreground": "color.text.tertiary",
+      "background": "color.surface.raised",
+      "minimum": 4.5,
+      "use": "footer headings"
+    },
+    {
+      "foreground": "color.text.nav",
+      "background": "color.surface.raised",
+      "minimum": 4.5,
+      "use": "footer links"
+    },
+    {
+      "foreground": "color.text.primary",
+      "background": "color.surface.overlay",
+      "minimum": 4.5,
+      "use": "menu"
+    },
+    {
+      "foreground": "color.text.primary",
+      "background": "color.surface.plate",
+      "minimum": 4.5,
+      "use": "listing commands"
+    },
+    {
+      "foreground": "color.text.link",
+      "background": "color.surface.plate",
+      "minimum": 4.5,
+      "use": "listing shell variables"
+    },
+    {
+      "foreground": "color.text.link-hover",
+      "background": "color.surface.page",
+      "minimum": 4.5,
+      "use": "links, hover"
+    },
+    {
+      "foreground": "color.text.link-hover",
+      "background": "color.surface.instrument",
+      "minimum": 4.5,
+      "use": "transcript toggle, hover"
+    },
+    {
+      "foreground": "color.surface.instrument",
+      "background": "color.status.success",
+      "minimum": 3,
+      "use": "tick inside the Delivered glyph"
+    },
+    {
+      "foreground": "color.surface.instrument",
+      "background": "color.status.danger",
+      "minimum": 3,
+      "use": "cross inside the Dead-lettered glyph"
+    },
+    {
+      "foreground": "color.status.success-border",
+      "background": "color.surface.instrument",
+      "minimum": 3,
+      "use": "Delivered pill edge"
+    },
+    {
+      "foreground": "color.status.danger-border",
+      "background": "color.surface.instrument",
+      "minimum": 3,
+      "use": "Dead-lettered pill edge"
+    },
+    {
+      "foreground": "color.status.warning-border",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "preview notice edge, illustrative tag edge"
+    },
+    {
+      "foreground": "color.text.primary",
+      "background": "color.status.warning-bg",
+      "minimum": 4.5,
+      "use": "preview notice"
+    },
+    {
+      "foreground": "color.text.nav",
+      "background": "color.surface.plate",
+      "minimum": 4.5,
+      "use": "header navigation over a listing"
+    },
+    {
+      "foreground": "color.text.nav",
+      "background": "color.surface.instrument",
+      "minimum": 4.5,
+      "use": "header navigation over a figure"
+    },
+    {
+      "foreground": "color.text.primary",
+      "background": "color.surface.plate",
+      "minimum": 4.5,
+      "use": "header wordmark over a listing"
+    },
+    {
+      "foreground": "color.status.success",
+      "background": "color.status.success-bg",
+      "minimum": 4.5,
+      "use": "signature lab: Accepted verdict and its glyph"
+    },
+    {
+      "foreground": "color.status.danger",
+      "background": "color.status.danger-bg",
+      "minimum": 4.5,
+      "use": "signature lab: Rejected verdict and its glyph"
+    },
+    {
+      "foreground": "color.surface.module",
+      "background": "color.status.success",
+      "minimum": 3,
+      "use": "signature lab: tick inside the pass glyph"
+    },
+    {
+      "foreground": "color.surface.module",
+      "background": "color.status.danger",
+      "minimum": 3,
+      "use": "signature lab: cross inside the fail glyph"
+    },
+    {
+      "foreground": "color.status.success",
+      "background": "color.surface.module",
+      "minimum": 3,
+      "use": "signature lab: pass glyph of a check"
+    },
+    {
+      "foreground": "color.status.danger",
+      "background": "color.surface.module",
+      "minimum": 3,
+      "use": "signature lab: fail glyph of a check"
+    },
+    {
+      "foreground": "color.text.primary",
+      "background": "color.surface.module",
+      "minimum": 4.5,
+      "use": "signature lab: check results, chosen vector"
+    },
+    {
+      "foreground": "color.text.primary",
+      "background": "color.surface.instrument",
+      "minimum": 4.5,
+      "use": "signature lab: verdict before the first result"
+    },
+    {
+      "foreground": "color.status.warning",
+      "background": "color.status.warning-bg",
+      "minimum": 4.5,
+      "use": "signature lab: edited tag"
+    },
+    {
+      "foreground": "color.code.string",
+      "background": "color.surface.sunken",
+      "minimum": 4.5,
+      "use": "signature lab: field text"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.surface.sunken",
+      "minimum": 3,
+      "use": "signature lab: field edge"
+    },
+    {
+      "foreground": "color.accent.line",
+      "background": "color.surface.module",
+      "minimum": 3,
+      "use": "signature lab: chosen vector edge"
+    },
+    {
+      "foreground": "color.text.primary",
+      "background": "color.surface.plate",
+      "minimum": 4.5,
+      "use": "signature lab: dots of the signed content"
+    },
+    {
+      "foreground": "color.text.tertiary",
+      "background": "color.surface.plate",
+      "minimum": 4.5,
+      "use": "signature lab: signed content labels"
+    },
+    {
+      "foreground": "color.status.warning-border",
+      "background": "color.surface.plate",
+      "minimum": 3,
+      "use": "signature lab: underline of an edited segment"
+    },
+    {
+      "foreground": "color.code.key",
+      "background": "color.surface.instrument",
+      "minimum": 4.5,
+      "use": "signature lab: the signed content expression"
+    },
+    {
+      "foreground": "color.status.success",
+      "background": "color.surface.plate",
+      "minimum": 3,
+      "use": "signature lab: glyph of a matching v1 item"
+    },
+    {
+      "foreground": "color.status.danger",
+      "background": "color.surface.plate",
+      "minimum": 3,
+      "use": "signature lab: glyph of a differing v1 item"
+    },
+    {
+      "foreground": "color.surface.plate",
+      "background": "color.status.success",
+      "minimum": 3,
+      "use": "signature lab: tick inside a matching item glyph"
+    },
+    {
+      "foreground": "color.surface.plate",
+      "background": "color.status.danger",
+      "minimum": 3,
+      "use": "signature lab: cross inside a differing item glyph"
+    },
+    {
+      "foreground": "color.status.success",
+      "background": "color.status.success-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: success banner text"
+    },
+    {
+      "foreground": "color.status.warning",
+      "background": "color.status.warning-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: warning banner text"
+    },
+    {
+      "foreground": "color.status.danger",
+      "background": "color.status.danger-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: danger banner text"
+    },
+    {
+      "foreground": "color.status.info",
+      "background": "color.status.info-bg",
+      "minimum": 4.5,
+      "use": "dashboard: info badge text"
+    },
+    {
+      "foreground": "color.status.info",
+      "background": "color.status.info-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: info banner text"
+    },
+    {
+      "foreground": "color.status.neutral",
+      "background": "color.status.neutral-bg",
+      "minimum": 4.5,
+      "use": "dashboard: neutral badge text"
+    },
+    {
+      "foreground": "color.status.neutral",
+      "background": "color.status.neutral-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: neutral banner text"
+    },
+    {
+      "foreground": "color.status.info-border",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "dashboard: Queued badge edge"
+    },
+    {
+      "foreground": "color.status.neutral-border",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "dashboard: neutral badge edge"
+    },
+    {
+      "foreground": "color.text.primary",
+      "background": "color.surface.raised",
+      "minimum": 4.5,
+      "use": "dashboard: body text on subtle surface (sidebar, table header, hovered row)"
+    },
+    {
+      "foreground": "color.text.primary",
+      "background": "color.surface.hover",
+      "minimum": 4.5,
+      "use": "dashboard: body text on the hover surface (code, JSON, ghost, secondary and menu-item hover)"
+    },
+    {
+      "foreground": "color.text.secondary",
+      "background": "color.surface.raised",
+      "minimum": 4.5,
+      "use": "dashboard: secondary text on subtle surface"
+    },
+    {
+      "foreground": "color.text.secondary",
+      "background": "color.surface.hover",
+      "minimum": 4.5,
+      "use": "dashboard: secondary text on the hover surface (switcher hover)"
+    },
+    {
+      "foreground": "color.text.secondary",
+      "background": "color.surface.overlay",
+      "minimum": 4.5,
+      "use": "dashboard: secondary text on the overlay (dialog effect text, switcher roles)"
+    },
+    {
+      "foreground": "color.text.link",
+      "background": "color.surface.raised",
+      "minimum": 4.5,
+      "use": "dashboard: link on subtle surface (hovered table row)"
+    },
+    {
+      "foreground": "color.text.link",
+      "background": "color.surface.hover",
+      "minimum": 4.5,
+      "use": "dashboard: link on the hover surface"
+    },
+    {
+      "foreground": "color.text.link-hover",
+      "background": "color.surface.raised",
+      "minimum": 4.5,
+      "use": "dashboard: link hover on subtle surface"
+    },
+    {
+      "foreground": "color.text.link-hover",
+      "background": "color.surface.hover",
+      "minimum": 4.5,
+      "use": "dashboard: link hover on the hover surface"
+    },
+    {
+      "foreground": "color.text.link",
+      "background": "color.surface.overlay",
+      "minimum": 4.5,
+      "use": "dashboard: link on the overlay"
+    },
+    {
+      "foreground": "color.text.nav",
+      "background": "color.surface.hover",
+      "minimum": 4.5,
+      "use": "dashboard: sidebar item text, hover"
+    },
+    {
+      "foreground": "color.nav.current-text",
+      "background": "color.nav.current-bg",
+      "minimum": 4.5,
+      "use": "dashboard: current nav item text on its highlight"
+    },
+    {
+      "foreground": "color.text.on-danger",
+      "background": "color.danger.fill",
+      "minimum": 4.5,
+      "use": "dashboard: danger button label"
+    },
+    {
+      "foreground": "color.text.on-danger",
+      "background": "color.danger.fill-hover",
+      "minimum": 4.5,
+      "use": "dashboard: danger button label, hover"
+    },
+    {
+      "foreground": "color.text.error",
+      "background": "color.surface.page",
+      "minimum": 4.5,
+      "use": "dashboard: field error and ghost danger label on page"
+    },
+    {
+      "foreground": "color.text.error",
+      "background": "color.surface.raised",
+      "minimum": 4.5,
+      "use": "dashboard: ghost danger label (Remove, Leave) in a hovered table row"
+    },
+    {
+      "foreground": "color.danger.fill-hover",
+      "background": "color.surface.hover",
+      "minimum": 4.5,
+      "use": "dashboard: ghost danger label, hover"
+    },
+    {
+      "foreground": "color.text.error",
+      "background": "color.surface.overlay",
+      "minimum": 4.5,
+      "use": "dashboard: error text in a dialog"
+    },
+    {
+      "foreground": "color.tooltip.text",
+      "background": "color.tooltip.bg",
+      "minimum": 4.5,
+      "use": "dashboard: tooltip text (RelativeTime, TruncatedText)"
+    },
+    {
+      "foreground": "color.disabled.text",
+      "background": "color.disabled.bg",
+      "minimum": 4.5,
+      "use": "dashboard: disabled control label (exempt, informative)"
+    },
+    {
+      "foreground": "color.status.banner-link",
+      "background": "color.status.success-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: link inside success banner"
+    },
+    {
+      "foreground": "color.status.banner-link",
+      "background": "color.status.warning-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: link inside warning banner"
+    },
+    {
+      "foreground": "color.status.banner-link",
+      "background": "color.status.danger-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: link inside danger banner"
+    },
+    {
+      "foreground": "color.status.banner-link",
+      "background": "color.status.info-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: link inside info banner"
+    },
+    {
+      "foreground": "color.status.banner-link",
+      "background": "color.status.neutral-banner-bg",
+      "minimum": 4.5,
+      "use": "dashboard: link inside neutral banner (no banner uses it today)"
+    },
+    {
+      "foreground": "color.status.warning",
+      "background": "color.surface.hover",
+      "minimum": 4.5,
+      "use": "dashboard: one-time secret value: warning text on its box on the hover surface inside the warning banner"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.surface.raised",
+      "minimum": 3,
+      "use": "dashboard: focus ring against subtle surface"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.surface.hover",
+      "minimum": 3,
+      "use": "dashboard: focus ring against the hover surface"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.surface.overlay",
+      "minimum": 3,
+      "use": "dashboard: focus ring against the overlay"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.nav.current-bg",
+      "minimum": 3,
+      "use": "dashboard: focus ring against current nav highlight"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.status.success-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: focus ring against success banner"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.status.warning-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: focus ring against warning banner"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.status.danger-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: focus ring against danger banner"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.status.info-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: focus ring against info banner"
+    },
+    {
+      "foreground": "color.focus-ring",
+      "background": "color.status.neutral-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: focus ring against neutral banner (no banner uses it today)"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.surface.raised",
+      "minimum": 3,
+      "use": "dashboard: control border on subtle surface (hovered row, sidebar switcher)"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.surface.hover",
+      "minimum": 3,
+      "use": "dashboard: control border on its hover fill"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.surface.overlay",
+      "minimum": 3,
+      "use": "dashboard: control and secondary button border on the overlay (dialog Cancel)"
+    },
+    {
+      "foreground": "color.accent.fill",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "dashboard: primary button fill against page"
+    },
+    {
+      "foreground": "color.accent.fill",
+      "background": "color.surface.raised",
+      "minimum": 3,
+      "use": "dashboard: primary button fill against subtle surface"
+    },
+    {
+      "foreground": "color.accent.fill",
+      "background": "color.surface.overlay",
+      "minimum": 3,
+      "use": "dashboard: primary button fill against the overlay (idle warning)"
+    },
+    {
+      "foreground": "color.accent.fill-hover",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "dashboard: primary button hover fill against page"
+    },
+    {
+      "foreground": "color.danger.fill",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "dashboard: danger button fill against page"
+    },
+    {
+      "foreground": "color.danger.fill",
+      "background": "color.surface.overlay",
+      "minimum": 3,
+      "use": "dashboard: danger button fill and dialog icon against the overlay"
+    },
+    {
+      "foreground": "color.danger.fill-hover",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "dashboard: danger button hover fill against page"
+    },
+    {
+      "foreground": "color.border.invalid",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "dashboard: invalid field border on page"
+    },
+    {
+      "foreground": "color.nav.current-bar",
+      "background": "color.surface.raised",
+      "minimum": 3,
+      "use": "dashboard: current nav item bar against sidebar"
+    },
+    {
+      "foreground": "color.nav.current-bar",
+      "background": "color.nav.current-bg",
+      "minimum": 3,
+      "use": "dashboard: current nav item bar against its highlight"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.status.success-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: secondary button border inside a success banner"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.status.warning-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: secondary button border inside a warning banner"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.status.danger-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: secondary button border inside a danger banner"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.status.info-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: secondary button border inside a info banner"
+    },
+    {
+      "foreground": "color.border.control",
+      "background": "color.status.neutral-banner-bg",
+      "minimum": 3,
+      "use": "dashboard: secondary button border inside a neutral banner (no banner uses it today)"
+    },
+    {
+      "foreground": "color.status.success-border",
+      "background": "color.status.success-bg",
+      "minimum": 3,
+      "use": "dashboard: status badge border, success, against its fill"
+    },
+    {
+      "foreground": "color.status.warning-border",
+      "background": "color.status.warning-bg",
+      "minimum": 3,
+      "use": "dashboard: status badge border, warning, against its fill"
+    },
+    {
+      "foreground": "color.status.danger-border",
+      "background": "color.status.danger-bg",
+      "minimum": 3,
+      "use": "dashboard: status badge border, danger, against its fill"
+    },
+    {
+      "foreground": "color.status.info-border",
+      "background": "color.status.info-bg",
+      "minimum": 3,
+      "use": "dashboard: status badge border, info, against its fill"
+    },
+    {
+      "foreground": "color.status.neutral-border",
+      "background": "color.status.neutral-bg",
+      "minimum": 3,
+      "use": "dashboard: status badge border, neutral, against its fill"
+    },
+    {
+      "foreground": "color.status.success-border",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "dashboard: banner left rule, success, against page"
+    },
+    {
+      "foreground": "color.status.danger-border",
+      "background": "color.surface.page",
+      "minimum": 3,
+      "use": "dashboard: banner left rule, danger, and the danger-zone border, against page"
+    }
+  ]
+}

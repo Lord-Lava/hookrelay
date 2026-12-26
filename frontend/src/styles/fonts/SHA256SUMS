@@ -1,11 +1,9 @@
-# Inter 4.1, the latest 4.x release of rsms/inter: https://github.com/rsms/inter/releases/tag/v4.1
-# (tag v4.1 = commit e3a3d4c57d5ecc01453a575621882a384c1995a3), asset Inter-4.1.zip, unmodified.
-# GitHub publishes no digest for this asset (uploaded 2024-11-16); the archive downloaded on
-# 2026-12-09 with `gh release download v4.1 --repo rsms/inter` had this SHA-256:
-#   9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e  Inter-4.1.zip
-# InterVariable.woff2 is the archive's web/InterVariable.woff2 and OFL.txt its LICENSE.txt; both
-# equal the git blobs docs/font-files/InterVariable.woff2 (5a8d3e72ad7ffb62af3b146e1b1f54ab5813a212)
-# and LICENSE.txt (9b2ca37b3ffc77391d8b2ebef4a974ef32bf46ea) of the tag. test/font-checksum.test.ts
-# hashes the committed files against the lines below.
-693b77d4f32ee9b8bfc995589b5fad5e99adf2832738661f5402f9978429a8e3  InterVariable.woff2
-262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a  OFL.txt
+# SHA-256 of the shared typefaces and their licences (brand/tools/fonts/build-fonts.sh writes this
+# file; sources and pins in brand/tools/fonts/SOURCES). Atkinson Hyperlegible Next 2.001 (commit
+# 7925f50f649b3813257faf2f4c0b381011f434f1 of googlefonts/atkinson-hyperlegible-next) and JetBrains
+# Mono 2.304 (release v2.304 of JetBrains/JetBrainsMono), SIL OFL 1.1, subset to Latin and Latin
+# Extended (brand/tools/fonts/unicode-ranges.txt).
+8d1e5522cbbf7b0ceff0b913166dc55d2e59556bdc2ff0156e684555b244d0ca  atkinson-hyperlegible-next-latin-wght.woff2
+fb67b9f43111a9729c6fa068cc6e02a1ef075576ca6b90ada4c37197020bf52f  jetbrains-mono-latin-wght.woff2
+aca6a428580965d2297d1b718042dd427c2a9443ece3b0d02d758e161e0c4030  AtkinsonHyperlegibleNext-OFL.txt
+30f0c136e3c88e422d0791acd97238870f9054a9729bc34cf2ff0d4ed8cac4ad  JetBrainsMono-OFL.txt

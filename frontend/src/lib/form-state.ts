@@ -15,7 +15,7 @@ export const IDLE_FORM: FormState = { status: 'idle' };
 
 /**
  * The invitation form's result: on success, the invited address, the role and the expiry for the
- * confirmation banner (design E.7). It holds no link: HookRelay emails it (docs/EMAIL_PLAN.md E3).
+ * confirmation banner (design E.7). It holds no link: the backend emails it (docs/EMAIL_PLAN.md E3).
  */
 export interface InvitationFormState extends FormState {
   readonly created?: {

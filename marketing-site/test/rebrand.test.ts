@@ -2,10 +2,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { brand } from '../src/config/site.ts';
 import { SENTINEL, findings, rewriteBrand } from '../scripts/rebrand-test.ts';
 
-test('givenSiteConfig_whenRewritten_thenOnlyTheBrandObjectTakesTheSentinelValues', () => {
-  const source = readFileSync(new URL('../src/config/site.ts', import.meta.url), 'utf8');
+test('givenBrandModule_whenRewritten_thenOnlyTheBrandObjectTakesTheSentinelValues', () => {
+  const source = readFileSync(new URL('../src/config/brand.ts', import.meta.url), 'utf8');
   const rewritten = rewriteBrand(source);
   assert.notEqual(rewritten, source);
   assert.equal(rewritten.includes(`productName: '${SENTINEL.productName}'`), true);
@@ -14,12 +15,15 @@ test('givenSiteConfig_whenRewritten_thenOnlyTheBrandObjectTakesTheSentinelValues
 });
 
 test('givenOldBrandInAnySpelling_whenScanned_thenEachIsReported', () => {
-  for (const text of ['<p>HookRelay</p>', '<p>Hook Relay</p>', '<p>hook-relay</p>', 'x="https://hook-relay.dev/"', 'HOOKRELAY_X']) {
+  // The spellings are derived from the generated module: no test of the site writes the name itself.
+  const words = brand.productName.split(/(?=[A-Z])/);
+  const spellings = [brand.productName, words.join(' '), words.join('-').toLowerCase(), `${words.join('').toUpperCase()}_X`];
+  for (const text of [...spellings.map((name) => `<p>${name}</p>`), `x="https://${brand.domain}/"`]) {
     assert.equal(findings('/a.html', text).length > 0, true, text);
   }
 });
 
 test('givenOldBrandOnlyInsideAContractListing_whenScanned_thenNotReported', () => {
-  const html = '<pre data-source="docs/receiving-webhooks.md"><code><span class="line">User-Agent: HookRelay-Webhooks/1</span></code></pre><p>Sentinelbrand</p>';
+  const html = `<pre data-source="docs/receiving-webhooks.md"><code><span class="line">User-Agent: ${brand.productName}-Webhooks/1</span></code></pre><p>Sentinelbrand</p>`;
   assert.deepEqual(findings('/a.html', html), []);
 });

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 
 import { API_HOST, DASHBOARD, PROTECTED_HEADING, PROTECTED_PAGE, recordCspViolations, signIn, userFor } from './support.ts';
+import { brand } from '../src/lib/brand.ts';
 
 /**
  * The response headers of the dashboard and the CSP's enforcement in the browser (FRONTEND_PLAN
@@ -104,7 +105,7 @@ test('givenApiHost_whenConsolePathRequested_then404', async ({ page }) => {
 
 // ==================== LICENCE NOTICES ====================
 
-test('givenSignedOutPage_whenThirdPartyNoticesFollowed_thenEveryRuntimePackageAndTheFontListed', async ({ page }) => {
+test('givenSignedOutPage_whenThirdPartyNoticesFollowed_thenEveryRuntimePackageAndBothTypefacesListed', async ({ page }) => {
   // Given: the public signed-out page with its footer link, and the runtime entries of the lock file
   const lock = JSON.parse(readFileSync(fileURLToPath(new URL('../package-lock.json', import.meta.url)), 'utf8')) as {
     packages: Record<string, { name?: string; version?: string; dev?: boolean; devOptional?: boolean }>;
@@ -121,15 +122,52 @@ test('givenSignedOutPage_whenThirdPartyNoticesFollowed_thenEveryRuntimePackageAn
   ]);
 
   // Then: plain text from the image's notices file, with each runtime package of the lock file (its
-  // licence text, or why the image does not contain it), lucide-react's Feather licence and Inter's OFL
+  // licence text, or why the image does not contain it), lucide-react's Feather licence and both typefaces' OFL
   expect(response.status()).toBe(200);
   expect(response.headers()['content-type']).toBe('text/plain; charset=utf-8');
   const notices = await response.text();
-  expect(notices.startsWith('HookRelay dashboard: third-party notices\n')).toBe(true);
+  expect(notices.startsWith(`${brand.productName} dashboard: third-party notices\n`)).toBe(true);
   expect(runtime.filter((entry) => !notices.includes(`\n${entry}`))).toEqual([]);
   expect(notices).toContain('\nlucide-react 1.89.0\nLicense: ISC\n');
   expect(notices).toContain('The following Lucide icons are derived from the Feather project:');
   expect(notices).toContain('Copyright (c) 2013-present Cole Bemis');
-  expect(notices).toContain('\nInter 4.1 (font, InterVariable.woff2)\nLicense: OFL-1.1\n');
+  expect(notices).toContain('\nAtkinson Hyperlegible Next 2.001 (font, atkinson-hyperlegible-next-latin-wght.woff2)\nLicense: OFL-1.1\n');
+  expect(notices).toContain('\nJetBrains Mono 2.304 (font, jetbrains-mono-latin-wght.woff2)\nLicense: OFL-1.1\n');
   expect(notices).toContain('SIL OPEN FONT LICENSE Version 1.1');
+});
+
+// ==================== TYPEFACES ====================
+
+test('givenSignedOutPage_whenFontsLoaded_thenBothRegistryTypefacesServedFromTheDashboardWithoutCspViolation', async ({ page }) => {
+  // Given: the brand registry's faces (src/styles/fonts.css), every font response and the CSP's reports
+  const violations = await recordCspViolations(page);
+  const fonts: string[] = [];
+  page.on('response', (response) => {
+    if (response.request().resourceType() === 'font') {
+      fonts.push(`${response.status()} ${new URL(response.url()).pathname}`);
+    }
+  });
+  await page.goto('/signed-out');
+
+  // When: the sans draws the page's text; the mono is loaded as a page that shows an ID loads it
+  const faces = await page.evaluate(async () => {
+    await document.fonts.ready;
+    const mono = await document.fonts.load('16px "JetBrains Mono"');
+    return {
+      body: getComputedStyle(document.body).fontFamily,
+      mono: mono.length,
+      loaded: [...document.fonts].filter((face) => face.status === 'loaded').map((face) => face.family.replaceAll('"', '')),
+    };
+  });
+
+  // Then: the bundled files from the dashboard's own origin, accepted by the browser's font sanitiser
+  // (Chromium serialises the family names quoted; whether another browser does is left open)
+  expect(faces.body).toMatch(/^"?Atkinson Hyperlegible Next"?, "?Atkinson Fallback"?,/);
+  expect(faces.loaded).toEqual(expect.arrayContaining(['Atkinson Hyperlegible Next', 'JetBrains Mono']));
+  expect(faces.mono).toBeGreaterThan(0);
+  expect(fonts.sort()).toEqual([
+    expect.stringMatching(/^200 \/_next\/static\/media\/atkinson-hyperlegible-next-latin-wght\.[^/]+\.woff2$/),
+    expect.stringMatching(/^200 \/_next\/static\/media\/jetbrains-mono-latin-wght\.[^/]+\.woff2$/),
+  ]);
+  expect(violations).toEqual([]);
 });

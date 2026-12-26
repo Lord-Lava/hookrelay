@@ -27,8 +27,8 @@ All Gradle commands below run from `backend/`.
 ## Gradle Wrapper only
 
 - Always run `./gradlew` (or `gradlew.bat`). Never run a `gradle` executable from `PATH`: a
-  machine-wide Gradle (for example 8.13) is not the project build version, and Spring Boot 4.1.2
-  does not support Gradle 8.x.
+  machine-wide Gradle (for example 8.13) is not the project build version, and Spring Boot 4.1.4
+  does not support Gradle 8.13 (8.14 is its minimum in the 8.x line).
 - `./gradlew --version` must report Gradle 9.9.3.
 - `backend/gradle/wrapper/gradle-wrapper.properties` pins the distribution URL and
   `distributionSha256Sum=4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b`.

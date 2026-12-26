@@ -174,7 +174,7 @@ export function deploymentProblems(origin: string, contact: string, contactAppro
   const site = new URL(origin);
   const siteHost = hostProblem(site.hostname);
   if (site.protocol !== 'https:' || site.username !== '' || site.password !== '' || siteHost !== null) {
-    problems.push(`site origin ${origin} is a placeholder, not HTTPS or carries credentials: set the final origin in src/config/site.ts`);
+    problems.push(`site origin ${origin} is a placeholder, not HTTPS or carries credentials: set the final origin in brand/brand.json (marketing.origin)`);
   }
   const reach = new URL(contact);
   let hosts: string[];

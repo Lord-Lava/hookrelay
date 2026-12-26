@@ -10,6 +10,7 @@ import { TextField } from '#components/Field/Field.tsx';
 import Link from '#components/Link/Link.tsx';
 import { IDLE_REPLAY_STATE, reasonToKeep } from '#lib/operations-form-state.ts';
 import type { ReplayOutcome, ReplayState } from '#lib/operations-form-state.ts';
+import { brand } from '#lib/brand.ts';
 
 import styles from './ReplayForm.module.css';
 
@@ -130,7 +131,7 @@ export function ReplayForm({ replayable, idempotencyKey, deliveryId, destination
             }}
           >
             <p>
-              HookRelay sends the event to <span className={styles['url']}>{destinationUrl}</span> again in a new delivery cycle. Your receiver
+              {brand.productName} sends the event to <span className={styles['url']}>{destinationUrl}</span> again in a new delivery cycle. Your receiver
               may get it more than once; deduplicate by the webhook-id header.
             </p>
           </ConfirmDialog>

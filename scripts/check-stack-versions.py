@@ -94,7 +94,6 @@ CATALOG_VERSIONS = {
     'owasp-dependency-check': 'OWASP Dependency-Check',
     'cyclonedx': 'CycloneDX',
     'lombok': 'Lombok',
-    'rabbitmqAmqpClient': 'RabbitMQ AMQP client',
     'apacheHttpClient5': 'Apache HttpClient 5',
 }
 LOCKFILE_COORDINATES = {

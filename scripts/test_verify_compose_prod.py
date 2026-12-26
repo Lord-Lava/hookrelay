@@ -50,7 +50,7 @@ COMPLIANT_CONFIG = {
             'ports': [{'mode': 'ingress', 'host_ip': '0.0.0.0', 'target': target, 'published': str(target),
                        'protocol': protocol}
                       for target, protocol in ((80, 'tcp'), (443, 'tcp'), (443, 'udp'))],
-            'deploy': {'resources': {'limits': {'memory': '268435456', 'pids': 256}}},
+            'deploy': {'resources': {'limits': {'cpus': 0.5, 'memory': '268435456', 'pids': 256}}},
             'stop_grace_period': '15s',
             'networks': {'ingress': {'ipv4_address': '172.27.0.10'},
                          'edge': {'ipv4_address': '172.30.0.10'}},
@@ -682,6 +682,72 @@ class ComposePolicyTest(unittest.TestCase):
 
         # Then
         self.assertIn('published-ports', rules(violations))
+
+    def test_givenCaddyWithoutCpuCapOfAtMostHalfACpu_whenChecked_thenCaddyEdgeViolation(self):
+        # Given: the cap confines a CPU-exhaustion attack on the public TLS handshake to Caddy
+        # (deploy/trivyignore.yaml, CVE-2026-97044) and stays below the host's 0.8 vCPU base, so the
+        # backend, the database and delivery keep their CPU and credits while Caddy is saturated.
+        mutations = {
+            'no CPU limit': lambda limits: limits.pop('cpus'),
+            'zero': lambda limits: limits.update(cpus=0),
+            'one CPU': lambda limits: limits.update(cpus=1),
+            'two CPUs': lambda limits: limits.update(cpus=2),
+            'not a number': lambda limits: limits.update(cpus='half'),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                config = compliant()
+                mutate(config['services']['caddy']['deploy']['resources']['limits'])
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                edge = [violation.detail for violation in violations if violation.rule == 'caddy-edge']
+                self.assertEqual(1, len(edge), violations)
+                self.assertIn('caddy CPU limit is', edge[0])
+                self.assertIn('at most 0.5', edge[0])
+
+    def test_givenCaddyCapOfAtMostHalfACpu_whenChecked_thenNoViolation(self):
+        for cpus in (0.25, 0.5, '0.5'):
+            with self.subTest(cpus=cpus):
+                # Given
+                config = compliant()
+                config['services']['caddy']['deploy']['resources']['limits']['cpus'] = cpus
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertEqual([], violations)
+
+    def test_givenCpuLimits_whenCheckedAgainstAMaximum_thenOnlyValuesAboveZeroUpToTheMaximumPass(self):
+        cases = {(None, 1): False, (0, 1): False, ('x', 1): False, (0.5, 1): True, (1, 1): True, ('1.0', 1): True,
+                 (1.5, 1): False, (0.5, 0.5): True, (0.75, 0.5): False}
+        for (cpus, maximum), passes in cases.items():
+            with self.subTest(cpus=cpus, maximum=maximum):
+                # Given
+                limits = {} if cpus is None else {'cpus': cpus}
+                service = {'deploy': {'resources': {'limits': limits}}}
+
+                # When
+                problem = verify.cpu_limit_problem(service, maximum)
+
+                # Then
+                self.assertEqual(passes, problem is None, problem)
+
+    def test_givenResolvedService_whenNanoCpusComputed_thenMatchesDockerInspectUnits(self):
+        cases = {'0.5': 500_000_000, 0.25: 250_000_000, 1: 1_000_000_000, None: None}
+        for cpus, expected in cases.items():
+            with self.subTest(cpus=cpus):
+                # Given
+                limits = {} if cpus is None else {'cpus': cpus}
+
+                # When
+                nano = verify.configured_nano_cpus({'deploy': {'resources': {'limits': limits}}})
+
+                # Then
+                self.assertEqual(expected, nano)
 
     def test_givenCaddyPortNotPublishedOnIpv4Only_whenChecked_thenViolation(self):
         # Given: without host_ip 0.0.0.0 Docker also listens on [::] through docker-proxy, and those
@@ -2191,8 +2257,8 @@ class KeycloakPolicyTest(unittest.TestCase):
                                                   .replace('keytool -delete', 'keytool -list'), scripts),
             'a distrusted intermediate dropped': (env_example, dockerfile.replace(
                 '18FCE092FA3DDE4554223AE79B0C499A20F4114C363079D23D8EAFDC96739369', ''), scripts),
-            'stages on different bases': (env_example, dockerfile.replace('keycloak:26.8.2@sha256:', 'keycloak:26.8.3@sha256:', 1),
-                                          scripts),
+            'stages on different bases': (env_example, re.sub(r'keycloak:[0-9.]+@sha256:', 'keycloak:0.0.0@sha256:',
+                                                               dockerfile, count=1), scripts),
         }
         for label, (env_text, dockerfile_text, script_texts) in mutations.items():
             with self.subTest(label):
@@ -2975,7 +3041,7 @@ STAGING_CONFIG = {
             'image': f'caddy:2.11.9-alpine@{DIGEST}',
             'user': '10002:10002',
             'ports': copy.deepcopy(COMPLIANT_CONFIG['services']['caddy']['ports']),
-            'deploy': {'resources': {'limits': {'memory': '134217728'}}},
+            'deploy': {'resources': {'limits': {'cpus': 0.25, 'memory': '134217728'}}},
             'networks': {'receiver': None},
         },
     },
@@ -3373,6 +3439,9 @@ class StagingReceiverTest(unittest.TestCase):
                 command=['python3', '/opt/receiver/smoke-receiver.py', '--log-dir', '/var/log/receiver']),
             'receiver keeps capabilities': lambda c: c['services']['receiver'].update(cap_drop=[]),
             'caddy image unpinned': lambda c: c['services']['caddy'].update(image='caddy:2'),
+            'caddy without a CPU cap': lambda c: c['services']['caddy']['deploy']['resources']['limits'].pop('cpus'),
+            'caddy capped at one CPU': lambda c: c['services']['caddy']['deploy']['resources']['limits'].update(
+                cpus=1.0),
         }
         for label, mutate in mutations.items():
             with self.subTest(mutation=label):
@@ -3397,6 +3466,54 @@ class StagingReceiverTest(unittest.TestCase):
 
         # Then
         self.assertIn('deploy-scripts', rules(violations))
+
+
+class StaticBeforeLiveTest(unittest.TestCase):
+    """CI's image-topology job runs the static checks only through --live (one step since
+    2026-12-16), so --live must run them first and stop on a failure."""
+
+    # ==================== ORDER ====================
+
+    def test_givenFailingStaticChecks_whenRunWithLive_thenLiveNeverStartsAndTheRunFails(self):
+        # Given
+        with mock.patch.object(verify.shutil, 'which', return_value='/usr/bin/docker'), \
+                mock.patch.object(verify, 'run_static', return_value=1) as static, \
+                mock.patch.object(verify, 'run_live', return_value=0) as live:
+            # When
+            status = verify.main(['--live'])
+
+        # Then
+        self.assertEqual(1, status)
+        static.assert_called_once_with()
+        live.assert_not_called()
+
+    def test_givenPassingStaticChecks_whenRunWithLive_thenLiveRunsAfterThem(self):
+        # Given
+        calls = []
+        with mock.patch.object(verify.shutil, 'which', return_value='/usr/bin/docker'), \
+                mock.patch.object(verify, 'run_static', side_effect=lambda: calls.append('static') or 0), \
+                mock.patch.object(verify, 'run_live', side_effect=lambda *_: calls.append('live') or 0):
+            # When
+            status = verify.main(['--live'])
+
+        # Then
+        self.assertEqual(0, status)
+        self.assertEqual(['static', 'live'], calls)
+
+    def test_givenVerifyWorkflow_whenImageTopologyRead_thenOneUnconditionalLiveRunCoversTheStaticChecks(self):
+        # Given
+        workflow = (Path(__file__).resolve().parent.parent / '.github' / 'workflows' / 'verify.yml').read_text(encoding='utf-8')
+        start = workflow.index('\n  image-topology:\n')
+        job = workflow[start:workflow.index('\n  image-scans:\n')]
+
+        # When
+        runs = [line.strip() for line in job.splitlines() if 'verify-compose-prod.py' in line and line.strip().startswith('run:')]
+        step = job[job.rindex('\n      - ', 0, job.index(runs[0])):job.index(runs[0])] if runs else ''
+
+        # Then
+        self.assertEqual(1, len(runs))
+        self.assertIn(' --live ', runs[0])
+        self.assertNotIn('\n        if:', step)
 
 
 class LiveHelpersTest(unittest.TestCase):

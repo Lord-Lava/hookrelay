@@ -2,8 +2,8 @@ name: Verify
 # Jobs (docs/testing.md, "CI gates"; CONTRIBUTING.md): changes decides whether a pull request is
 # documentation-only; checks runs the repository checks and the Gradle verification tasks that are
 # not tests; test-shard-1 to test-shard-3 run the test task's tests in the shards of
-# backend/test-shards.txt (shard 3 also runs e2eTest); images builds the SBOM and, once per run and
-# at the same time, the image from source, the dashboard image (frontend/Dockerfile, step F.3 of
+# backend/test-shards.txt (shard 3 also runs e2eTest); sbom writes the application SBOM; images builds,
+# once per run and at the same time, the image from source, the dashboard image (frontend/Dockerfile, step F.3 of
 # docs/FRONTEND_PLAN.md), the PostgreSQL image, the Keycloak image and the Newman test tool, and hands
 # the five images on as the artifact e2e-images with their image IDs as a job output; five jobs then
 # run in parallel on those images, each checking the artifact against those IDs and loading the
@@ -11,7 +11,7 @@ name: Verify
 # image-topology (the beta topology, static and live, and the PostgreSQL image's TLS trust),
 # image-scans (every Trivy gate and image SBOM), frontend-e2e, the dashboard's Playwright tests
 # against the full stack, one job per browser and shard of frontend/e2e-shards.txt (Chromium,
-# Firefox x shards 1 and 2), and docs-site-quickstart (below); checks also validates
+# Firefox x shards 1 to 3), and docs-site-quickstart (below); checks also validates
 # the alert rules and the Prometheus and Alertmanager configuration, which need none of the run's
 # images; frontend installs, lints, type-checks, tests, builds, runs the built server, audits and
 # inventories the dashboard (frontend/, steps F.1 and F.2); static-analysis-typescript runs CodeQL on
@@ -51,10 +51,24 @@ name: Verify
 # pull request, and docs-site-quickstart runs on its images. Nightly runs the scripted quickstart and
 # the dashboard tour's screenshots every night against main.
 #
+# Dashboard-only and documentation-site-only pull requests (scripts/classify-changes.py; docs/testing.md):
+# also only on pull_request, two narrower classes of a change that is not documentation-only skip
+# the jobs that provably read none of its paths. frontend_or_docs_site_only (every changed path is
+# documentation-only or under frontend/ or docs-site/) skips the three test shards, since no Gradle
+# task or backend test reads those directories, and with them build's results check. docs_site_only
+# (every changed path is documentation-only or under docs-site/) also skips frontend, frontend-e2e,
+# image-smoke and image-topology, none of which reads docs-site/ or runs an image built from it.
+# Everything else still runs: gradle-dependencies, checks, images, image-scans (with the repository's
+# secret scan), the docs-site gates, docs-site-quickstart, both CodeQL jobs, dependencies and
+# osv-lockfile. scripts/test_classify_changes.py scans backend/ and the skipped jobs' scripts and
+# inputs for such a path, so a later read fails the tests rather than skipping a job unsafely. Both
+# classes are false on every other event and whenever the classification fails.
+#
 # Gradle dependency cache: only ~/.gradle/caches/modules-2 (downloaded modules and their metadata),
 # keyed by the lockfiles, the catalog and the verification metadata. The gradle-dependencies job
-# downloads every dependency of the build once per run (./gradlew resolveDependencies) and saves
-# the cache when its key was not restored exactly; every other Gradle job needs it and restores
+# downloads every dependency of the build (./gradlew resolveDependencies) and saves the cache when
+# its key was not restored exactly; when it was, the entry already holds every dependency of that
+# key and the job only restores it. Every other Gradle job needs it and restores
 # that entry, so a cold run sends one job's requests to Maven Central instead of six jobs' at the
 # same moment (run 47593101432 failed with HTTP 429 that way). A pull request's entry is scoped to
 # its merge ref, restorable only by that pull request's runs, and an existing entry cannot be
@@ -99,6 +113,8 @@ jobs:
       docs_site: ${{ steps.classify.outputs.docs_site }}
       marketing_site: ${{ steps.classify.outputs.marketing_site }}
       docs_quickstart: ${{ steps.classify.outputs.docs_quickstart }}
+      frontend_or_docs_site_only: ${{ steps.classify.outputs.frontend_or_docs_site_only }}
+      docs_site_only: ${{ steps.classify.outputs.docs_site_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -116,6 +132,7 @@ jobs:
             echo "$1: every job runs."
             printf 'docs_only=false\ndocs_site=true\ndocs_quickstart=true\n' >> "$GITHUB_OUTPUT"
             printf 'marketing_site=true\n' >> "$GITHUB_OUTPUT"
+            printf 'frontend_or_docs_site_only=false\ndocs_site_only=false\n' >> "$GITHUB_OUTPUT"
           }
           if [ "$EVENT_NAME" != pull_request ]; then
             every_job "Event $EVENT_NAME"
@@ -156,6 +173,12 @@ jobs:
           key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
           restore-keys: gradle-dependencies-${{ runner.os }}-
       - name: Download every dependency of the build (all configurations, plugins and the formatter)
+        # Only when the key was not restored exactly: an entry under this exact key was saved by this
+        # step after a successful resolveDependencies of the same lockfiles, catalog and verification
+        # metadata, so it already holds every dependency, and each later Gradle job verifies what it
+        # uses against gradle/verification-metadata.xml anyway (see the header comment). Skipping it
+        # then takes about half a minute off every job that needs this one.
+        if: steps.gradle-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           (cd backend && ./gradlew --no-daemon --version)
@@ -192,6 +215,12 @@ jobs:
         run: python3 scripts/check-image-pins.py
       - name: Check the Keycloak realm files against the realm policy (step A.1, D-A15)
         run: python3 scripts/check-keycloak-realm.py
+      - name: Check that every output of the brand registry is current (regenerate and diff, brand/README.md)
+        run: python3 scripts/build-brand.py --check
+      - name: Check that the customer-visible trees name the brand only through the registry (repository-wide brand check)
+        run: python3 scripts/check-brand.py
+      - name: Rehearse a rebrand (a sentinel brand rebrands every output; frozen identifiers and tokens unchanged)
+        run: python3 scripts/build-brand.py --rehearse
       - name: Check the Azure host setup statically (NSG ports, cloud-init, Docker pins, no secrets)
         # Remediation step R8.3a: deploy/azure/README.md and deploy/azure/cloud-init.yaml.
         run: python3 scripts/check-azure-host.py
@@ -199,7 +228,7 @@ jobs:
         run: python3 scripts/check-test-shards.py
       - name: Check the dashboard end-to-end shard plan against the spec files (every spec in exactly one shard)
         run: python3 scripts/verify-dashboard-e2e.py --check-shards
-      - name: Test repository scripts (provenance, docs placeholders, stack versions, config hygiene, image pins, Azure host, shards, path filter)
+      - name: Test repository scripts (provenance, docs placeholders, stack versions, config hygiene, image pins, Azure host, shards, path filter, brand registry)
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: needs.changes.outputs.docs_only != 'true'
@@ -314,8 +343,10 @@ jobs:
           (cd backend && ./gradlew --no-daemon --version)
           scripts/gradle-ci.sh gradle-checks spotlessCheck verifyImportHygiene
   test-shard-1:
+    # Skipped for a documentation-only pull request and for one that changes only frontend/,
+    # docs-site/ and documentation (frontend_or_docs_site_only; see the header comment).
     needs: [changes, gradle-dependencies]
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.frontend_or_docs_site_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -366,8 +397,10 @@ jobs:
           path: backend/build/reports/
           retention-days: 14
   test-shard-2:
+    # Skipped for a documentation-only pull request and for one that changes only frontend/,
+    # docs-site/ and documentation (frontend_or_docs_site_only; see the header comment).
     needs: [changes, gradle-dependencies]
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.frontend_or_docs_site_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -418,8 +451,10 @@ jobs:
           path: backend/build/reports/
           retention-days: 14
   test-shard-3:
+    # Skipped for a documentation-only pull request and for one that changes only frontend/,
+    # docs-site/ and documentation (frontend_or_docs_site_only; see the header comment).
     needs: [changes, gradle-dependencies]
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.frontend_or_docs_site_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -472,27 +507,16 @@ jobs:
           name: test-reports-shard-3
           path: backend/build/reports/
           retention-days: 14
-  images:
-    # Builds every image that a later job runs or scans, once per run: the backend image from source
-    # with strict dependency verification, the dashboard image, the PostgreSQL image, the Keycloak
-    # image and the Newman test tool. The five builds and the application SBOM run at the same time,
-    # each build's log printed in a group of its own when all have ended; one failure fails the step.
-    # scripts/ci-images.py save records each image's ID as the output image_ids and writes the five
-    # images to the artifact e2e-images; image-smoke, image-topology, image-scans, frontend-e2e and
-    # docs-site-quickstart each load the images they use with scripts/ci-images.py load --image, which first checks the whole
-    # artifact against the recorded IDs and fails unless every loaded image has its recorded ID, so
-    # the images the jobs verify and scan are the images the end-to-end tests run. Each build's log is
-    # also uploaded as image-build-logs, after a failure, a timeout or a cancellation too. The SBOM's reports go
-    # to the artifact package-reports, which image-scans puts back into build-and-image-reports. No jar
-    # is built on the runner: the image build's own bootJar is the jar that ships. A
-    # documentation-only pull request builds them too when it needs the scripted quickstart
-    # (docs_quickstart), which runs on the stack.
+  sbom:
+    # The application SBOM (CycloneDX, ./gradlew cyclonedxBom) on a runner of its own, at the same time
+    # as images, so that its Gradle no longer competes with the backend image build's for the images
+    # runner's four CPUs. Its reports go to the artifact package-reports, which image-scans puts back
+    # into build-and-image-reports. Skipped for documentation-only pull requests like image-scans,
+    # whose only input it is.
     needs: [changes, gradle-dependencies]
-    if: ${{ !cancelled() && (needs.changes.outputs.docs_only != 'true' || needs.changes.outputs.docs_quickstart == 'true') }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    outputs:
-      image_ids: ${{ steps.save.outputs.image_ids }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -512,13 +536,62 @@ jobs:
           path: ~/.gradle/caches/modules-2
           key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
           restore-keys: gradle-dependencies-${{ runner.os }}-
+      - name: Write the CycloneDX SBOM of the application
+        shell: bash
+        run: |
+          (cd backend && ./gradlew --no-daemon --version)
+          scripts/gradle-ci.sh gradle-sbom clean cyclonedxBom
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: package-reports
+          path: backend/build/reports/
+          retention-days: 14
+  images:
+    # Builds every image that a later job runs or scans, once per run: the backend image from source
+    # with strict dependency verification, the dashboard image, the PostgreSQL image, the Keycloak
+    # image and the Newman test tool. The five builds run at the same time, each build's log printed
+    # in a group of its own when all have ended; one failure fails the step.
+    # scripts/ci-images.py save records each image's ID as the output image_ids and writes the five
+    # images to the artifact e2e-images; image-smoke, image-topology, image-scans, frontend-e2e and
+    # docs-site-quickstart each load the images they use with scripts/ci-images.py load --image, which first checks the whole
+    # artifact against the recorded IDs and fails unless every loaded image has its recorded ID, so
+    # the images the jobs verify and scan are the images the end-to-end tests run. Each build's log is
+    # also uploaded as image-build-logs, after a failure, a timeout or a cancellation too. No Gradle
+    # runs on this runner: the image build's own bootJar is the jar that ships, and the application
+    # SBOM is the sbom job's. It ran here, at the same time as the five builds, until 2026-12-16; on
+    # the four-CPU runner it took about two minutes and competed with the backend image build, the
+    # longest of the five (its ./gradlew dependencies took 93 s in run 49605866038). A
+    # documentation-only pull request builds them too when it needs the scripted quickstart
+    # (docs_quickstart), which runs on the stack.
+    needs: [changes, gradle-dependencies]
+    if: ${{ !cancelled() && (needs.changes.outputs.docs_only != 'true' || needs.changes.outputs.docs_quickstart == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      image_ids: ${{ steps.save.outputs.image_ids }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify Wrapper JAR against Gradle's published checksum
+        shell: bash
+        run: |
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
+          printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
+      - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-dependencies-${{ runner.os }}-
       - name: Copy the restored module cache as the backend image build's dependency seed
         # Before any Gradle run on this runner can write to ~/.gradle; the backend build takes it with
         # --build-context gradle-seed and its own Gradle checks every seeded artifact against
         # gradle/verification-metadata.xml (docs/testing.md, "Caches"). Without the seed the image
         # build sent every dependency request to Maven Central again (run 48635295532: HTTP 429).
         run: scripts/gradle-seed.sh "$RUNNER_TEMP/gradle-seed"
-      - name: Build the five images and the CycloneDX SBOM at the same time
+      - name: Build the five images at the same time
         # A step deadline below the job's, so the always() upload of the build logs below still runs
         # when a build hangs; each log is also printed as soon as its build has been waited for.
         timeout-minutes: 20
@@ -530,7 +603,7 @@ jobs:
         # PostgreSQL image of the beta deployment (pgBackRest, step R8.5); the Keycloak image
         # (optimized build of the pinned image, step A.1); the Newman test tool (remediation step R7.3:
         # digest-pinned Node.js base, npm ci of postman/newman/package-lock.json without lifecycle
-        # scripts). The SBOM runs on the runner meanwhile (the test shards run the tests).
+        # scripts).
         shell: bash
         run: |
           set -uo pipefail
@@ -550,10 +623,6 @@ jobs:
           build hookrelay-keycloak -t hookrelay-keycloak:local deploy/keycloak
           build hookrelay-newman -t hookrelay-newman:ci postman/newman
           status=0
-          if ! { (cd backend && ./gradlew --no-daemon --version) && scripts/gradle-ci.sh gradle-sbom clean cyclonedxBom; }; then
-            echo "::error::the CycloneDX SBOM failed"
-            status=1
-          fi
           for name in hookrelay-review hookrelay-frontend hookrelay-postgres hookrelay-keycloak hookrelay-newman; do
             code=0
             wait "${pids[$name]}" || code=$?
@@ -593,12 +662,6 @@ jobs:
         # On the image this job built, before it is handed on: no eMudhra root in the trust store, and
         # the eMudhra intermediates of deploy/keycloak/Dockerfile's final stage in the JDK's blocked.certs.
         run: python3 scripts/check-keycloak-trust.py --image hookrelay-keycloak:local
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: package-reports
-          path: backend/build/reports/
-          retention-days: 14
       - name: Record the image IDs and save the images for the jobs that test and scan them
         id: save
         run: python3 scripts/ci-images.py save --dir "$RUNNER_TEMP/images" --output "$GITHUB_OUTPUT" hookrelay-review:local hookrelay-postgres:local hookrelay-keycloak:local hookrelay-frontend:local hookrelay-newman:ci
@@ -614,7 +677,7 @@ jobs:
     # checked). In parallel with image-topology, image-scans and frontend-e2e. Newman's JUnit XML goes
     # to the artifact image-smoke-reports.
     needs: [changes, images]
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.images.result == 'success' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.docs_site_only != 'true' && needs.images.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -653,19 +716,16 @@ jobs:
   image-topology:
     # The beta deployment topology, statically and live, and the PostgreSQL image's TLS trust, on the
     # images that images built (loaded from e2e-images, IDs checked). In parallel with image-smoke,
-    # image-scans and frontend-e2e. The static checks need no image and run before the load.
+    # image-scans and frontend-e2e. The static checks run once, as the first part of the live step
+    # (verify-compose-prod.py --live runs them before it starts the stack and stops on a failure).
     needs: [changes, images]
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.images.result == 'success' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.docs_site_only != 'true' && needs.images.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the beta deployment topology statically (ports, networks, secrets, hardening, edge, egress policy)
-        # Remediation step R8.3 (ADR-024): docker compose config of deploy/compose.prod.yml with the
-        # placeholder environment, the Caddyfiles, the nftables policy, the staging receiver, scripts.
-        run: python3 scripts/verify-compose-prod.py
       - name: Parse the host egress policy with nftables
         # nft -c checks the policy against the runner's kernel without loading it; the loader's --check
         # builds the host batch from the placeholder configuration and checks it the same way, once
@@ -727,8 +787,11 @@ jobs:
         # renders repo1-storage-ca-file and refuses an untrusted server. The live checks against a
         # public Azure Blob Storage account report [SKIP] (not verified) when it is unreachable.
         run: python3 scripts/verify-postgres-image.py --image hookrelay-postgres:local --live-tls azureopendatastorage.blob.core.windows.net
-      - name: Verify the deployment topology live (Caddy TLS, private networks, file secrets, read-only containers, monitoring)
-        # deploy/compose.prod.yml with deploy/compose.smoke.yml: Caddy on a loopback port with its
+      - name: Verify the deployment topology statically and live (Caddy TLS, private networks, file secrets, read-only containers, monitoring)
+        # First the static checks of remediation step R8.3 (ADR-024), which until 2026-12-16 also had
+        # a step of their own and so ran twice: docker compose config of deploy/compose.prod.yml with
+        # the placeholder environment, the Caddyfiles, the nftables policy, the staging receiver,
+        # scripts. Then deploy/compose.prod.yml with deploy/compose.smoke.yml: Caddy on a loopback port with its
         # internal CA, generated secrets, the prod profile; asserts 401 with HSTS over verified TLS, 404
         # for Actuator at the edge, no published backend, database or broker port, liveness only inside
         # the container, read-only root filesystems, least-privilege roles and ingestion through the edge;
@@ -744,8 +807,9 @@ jobs:
     # third-party deployment images, on the images that images built (loaded from e2e-images, IDs
     # checked), with the Trivy database cache. In parallel with image-smoke, image-topology and
     # frontend-e2e. Its reports, with the application SBOM of package-reports, form the artifact
-    # build-and-image-reports.
-    needs: [changes, images]
+    # build-and-image-reports. It needs sbom only for that artifact: the scans run whatever its result
+    # (build fails on a failed sbom).
+    needs: [changes, images, sbom]
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.images.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -753,7 +817,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Restore the SBOM's reports of the images job into build-and-image-reports
+      - name: Restore the sbom job's reports into build-and-image-reports
+        if: needs.sbom.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: package-reports
@@ -847,9 +912,10 @@ jobs:
     # from frontend/.nvmrc and npm is the one it bundles; engine-strict in frontend/.npmrc makes
     # npm ci refuse any other Node.js or npm version. Lifecycle scripts never run; packages come only
     # from https://registry.npmjs.org/ (frontend/.npmrc, scripts/check-frontend.py). No npm cache is
-    # restored. Skipped for documentation-only pull requests like every build job.
+    # restored. Skipped for documentation-only pull requests like every build job, and for pull
+    # requests of docs-site/ only (docs_site_only; see the header comment).
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.docs_site_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -916,7 +982,7 @@ jobs:
     # lifecycle scripts. In parallel with image-smoke, image-topology and image-scans; required through
     # build, which needs every browser-and-shard leg to succeed (fail-fast is off, so one leg's failure does not cancel another's run).
     needs: [changes, images]
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.images.result == 'success' }}
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.docs_site_only != 'true' && needs.images.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -925,7 +991,7 @@ jobs:
       fail-fast: false
       matrix:
         browser: [chromium, firefox]
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1076,12 +1142,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           languages: javascript-typescript
           build-mode: none
           queries: security-extended
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           category: /language:javascript-typescript
   docs-site:
@@ -1106,16 +1172,18 @@ jobs:
       contents: read
   build:
     # The required check: it passes only when changes, gradle-dependencies, checks, every test shard,
-    # images, image-smoke, image-topology, image-scans, frontend, frontend-e2e,
+    # sbom, images, image-smoke, image-topology, image-scans, frontend, frontend-e2e,
     # static-analysis-typescript, docs-site, marketing-site and, when docs_quickstart asks for it outside Release,
     # docs-site-quickstart succeeded (images too then, for a documentation-only change; for a
     # documentation-only pull request: when changes and checks succeeded and the others were skipped
-    # by their conditions), and when the shards' results match the plan. frontend-e2e is a matrix:
+    # by their conditions; for the dashboard-only and documentation-site-only classes, when exactly
+    # the jobs of the class were skipped and every other part succeeded), and when the shards'
+    # results match the plan (whenever the shards ran). frontend-e2e is a matrix:
     # its result is success only when every browser-and-shard job succeeded. always() lets it fail
     # instead of being skipped when a part fails or is cancelled. A failed gradle-dependencies job
     # does not skip the jobs after it (!cancelled()); they resolve on their own, and build still
     # fails. A failed images job skips the five jobs that load its images, and build fails on each.
-    needs: [changes, gradle-dependencies, checks, test-shard-1, test-shard-2, test-shard-3, images,
+    needs: [changes, gradle-dependencies, checks, test-shard-1, test-shard-2, test-shard-3, sbom, images,
             image-smoke, image-topology, image-scans, frontend, frontend-e2e, static-analysis-typescript,
             docs-site, marketing-site, docs-site-quickstart]
     if: ${{ always() }}
@@ -1132,6 +1200,7 @@ jobs:
           TEST_SHARD_1: ${{ needs.test-shard-1.result }}
           TEST_SHARD_2: ${{ needs.test-shard-2.result }}
           TEST_SHARD_3: ${{ needs.test-shard-3.result }}
+          SBOM: ${{ needs.sbom.result }}
           IMAGES: ${{ needs.images.result }}
           IMAGE_SMOKE: ${{ needs.image-smoke.result }}
           IMAGE_TOPOLOGY: ${{ needs.image-topology.result }}
@@ -1145,10 +1214,18 @@ jobs:
           MARKETING_SITE_NEEDED: ${{ needs.changes.outputs.marketing_site }}
           DOCS_SITE_QUICKSTART: ${{ needs.docs-site-quickstart.result }}
           DOCS_QUICKSTART_NEEDED: ${{ needs.changes.outputs.docs_quickstart }}
+          FRONTEND_OR_DOCS_SITE_ONLY: ${{ needs.changes.outputs.frontend_or_docs_site_only }}
+          DOCS_SITE_ONLY: ${{ needs.changes.outputs.docs_site_only }}
           CALLED_FROM: ${{ github.workflow }}
         run: |
           set -uo pipefail
           if [ "$DOCS_ONLY" = true ]; then expected=skipped; else expected=success; fi
+          # The narrower classes of the changes job, with the jobs' own conditions: the test shards
+          # are skipped for a change of frontend/ and docs-site/ only, the dashboard and stack jobs
+          # for a change of docs-site/ only (documentation aside). Anything else, an empty class
+          # included, requires them to have succeeded.
+          if [ "$DOCS_ONLY" = true ] || [ "$FRONTEND_OR_DOCS_SITE_ONLY" = true ]; then shards=skipped; else shards=success; fi
+          if [ "$DOCS_ONLY" = true ] || [ "$DOCS_SITE_ONLY" = true ]; then stack=skipped; else stack=success; fi
           # CodeQL runs for site content too; the docs-site and marketing-site gates never run under
           # Release (D-DD25).
           if [ "$DOCS_ONLY" != true ] || [ "$DOCS_SITE_NEEDED" = true ] || [ "$MARKETING_SITE_NEEDED" = true ]; then codeql=success; else codeql=skipped; fi
@@ -1160,11 +1237,11 @@ jobs:
           status=0
           for part in "changes $CHANGES success" "gradle-dependencies $GRADLE_DEPENDENCIES $expected" \
             "checks $CHECKS success" \
-            "test-shard-1 $TEST_SHARD_1 $expected" "test-shard-2 $TEST_SHARD_2 $expected" \
-            "test-shard-3 $TEST_SHARD_3 $expected" "images $IMAGES $images" \
-            "image-smoke $IMAGE_SMOKE $expected" "image-topology $IMAGE_TOPOLOGY $expected" \
+            "test-shard-1 $TEST_SHARD_1 $shards" "test-shard-2 $TEST_SHARD_2 $shards" \
+            "test-shard-3 $TEST_SHARD_3 $shards" "sbom $SBOM $expected" "images $IMAGES $images" \
+            "image-smoke $IMAGE_SMOKE $stack" "image-topology $IMAGE_TOPOLOGY $stack" \
             "image-scans $IMAGE_SCANS $expected" \
-            "frontend $FRONTEND $expected" "frontend-e2e $FRONTEND_E2E $expected" \
+            "frontend $FRONTEND $stack" "frontend-e2e $FRONTEND_E2E $stack" \
             "static-analysis-typescript $STATIC_ANALYSIS_TYPESCRIPT $codeql" "docs-site $DOCS_SITE $docs_site" \
             "marketing-site $MARKETING_SITE $marketing_site" \
             "docs-site-quickstart $DOCS_SITE_QUICKSTART $quickstart"; do
@@ -1177,12 +1254,12 @@ jobs:
             fi
           done
           exit "$status"
-      - if: needs.changes.outputs.docs_only != 'true'
+      - if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.frontend_or_docs_site_only != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check that the shards ran every test class exactly once and the test totals reach their floors
-        if: needs.changes.outputs.docs_only != 'true'
+        if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.frontend_or_docs_site_only != 'true'
         shell: bash
         env:
           TEST_SHARD_1: ${{ needs.test-shard-1.outputs.summary }}
@@ -1345,7 +1422,7 @@ jobs:
           path: ~/.gradle/caches/modules-2
           key: gradle-dependencies-${{ runner.os }}-${{ hashFiles('backend/gradle.lockfile', 'backend/buildscript-gradle.lockfile', 'backend/settings-gradle.lockfile', 'backend/gradle/libs.versions.toml', 'backend/gradle/verification-metadata.xml') }}
           restore-keys: gradle-dependencies-${{ runner.os }}-
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           languages: java-kotlin
           build-mode: manual
@@ -1353,4 +1430,4 @@ jobs:
       - name: Compile for CodeQL
         shell: bash
         run: scripts/gradle-ci.sh gradle-codeql clean classes
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4

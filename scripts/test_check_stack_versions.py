@@ -16,21 +16,21 @@ spec.loader.exec_module(stack_versions)
 ROOT = Path(__file__).resolve().parent.parent
 
 CATALOG = '''[versions]
-spring-boot = "4.1.2"
+spring-boot = "4.1.4"
 cyclonedx = "3.6.1"
 lombok = "1.18.48"
 '''
 LOCKFILE = '''# Gradle lockfile
 org.projectlombok:lombok:1.18.48=compileClasspath
-org.springframework:spring-core:7.0.10=compileClasspath
-org.springframework.amqp:spring-rabbit:4.1.2=compileClasspath
-tools.jackson.core:jackson-databind:3.1.7=compileClasspath
+org.springframework:spring-core:7.0.12=compileClasspath
+org.springframework.amqp:spring-rabbit:4.1.4=compileClasspath
+tools.jackson.core:jackson-databind:3.1.9=compileClasspath
 org.flywaydb:flyway-core:12.4.0=compileClasspath
-io.micrometer:micrometer-core:1.17.2=compileClasspath
-org.springframework.security:spring-security-core:7.1.2=compileClasspath
-org.postgresql:postgresql:42.7.14=runtimeClasspath
+io.micrometer:micrometer-core:1.17.4=compileClasspath
+org.springframework.security:spring-security-core:7.1.4=compileClasspath
+org.postgresql:postgresql:42.7.15=runtimeClasspath
 org.testcontainers:testcontainers:2.0.5=testRuntimeClasspath
-com.rabbitmq:amqp-client:5.34.0=compileClasspath
+com.rabbitmq:amqp-client:5.37.1=compileClasspath
 org.apache.httpcomponents.client5:httpclient5:5.6.5=compileClasspath
 '''
 WORKFLOW = """jobs:
@@ -61,17 +61,17 @@ RELEASE_WORKFLOW = """jobs:
 """
 STACK_ROWS = {
     'Java': 'Eclipse Temurin 25.0.5+8 (LTS)',
-    'Spring Boot': '4.1.2',
-    'Spring Framework': '7.0.10+',
+    'Spring Boot': '4.1.4',
+    'Spring Framework': '7.0.12+',
     'Gradle': '9.9.1',
     'PostgreSQL': '18.7',
-    'PostgreSQL JDBC': '42.7.14',
+    'PostgreSQL JDBC': '42.7.15',
     'RabbitMQ': '4.4.0',
-    'Spring AMQP': '4.1.2 line',
+    'Spring AMQP': '4.1.4 line',
     'Flyway': '12.4.0 line',
-    'Jackson': '3.1.7 line',
-    'Micrometer': '1.17.2 line',
-    'Spring Security': '7.1.2',
+    'Jackson': '3.1.9 line',
+    'Micrometer': '1.17.4 line',
+    'Spring Security': '7.1.4',
     'Next.js': '16.5.0',
     'Node.js': '26.13.0 LTS',
     'npm': '11.20.0',
@@ -83,7 +83,7 @@ STACK_ROWS = {
     'CycloneDX Gradle plugin': '3.6.1',
     'Testcontainers': '2.0.5',
     'Lombok': '1.18.48',
-    'RabbitMQ AMQP client': '5.34.0',
+    'RabbitMQ AMQP client': '5.37.1',
     'Apache HttpClient 5': '5.6.5',
     'Trivy': '0.76.2',
     'Prometheus': 'v3.16.0',

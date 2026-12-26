@@ -57,11 +57,12 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>Per test: a schema {@code exec_<hex>} migrated to the latest Flyway version, an observer pool
  * for seeding, sampling and assertions that no engine instance uses, a random AES-256 signing key,
- * the receiver, and a {@link RetryScheduler} whose only step is two seconds (the shortest step), so
- * that a recovered lease is due again within two seconds (the retry policy itself is tested
- * elsewhere). Instances get their own pools to the same schema. Teardown opens every gate, closes
- * the instances (drain, pools), the receiver and the observer, drops the schema, and fails the test
- * if the captured output shows an integrity violation from any thread (INV-4).
+ * the receiver, and the {@link RetryScheduler} of {@link #retryScheduler()}, by default one whose
+ * only step is two seconds (the shortest step), so that a recovered lease is due again within two
+ * seconds (the retry policy itself is tested elsewhere). Instances get their own pools to the same
+ * schema. Teardown opens every gate, closes the instances (drain, pools), the receiver and the
+ * observer, drops the schema, and fails the test if the captured output shows an integrity
+ * violation from any thread (INV-4).
  */
 @ExtendWith(OutputCaptureExtension.class)
 abstract class AbstractExecutionIntegrationTest {
@@ -110,8 +111,7 @@ abstract class AbstractExecutionIntegrationTest {
             addressPolicy,
             webhookTestBundles(),
             SSL_BUNDLE,
-            new RetryScheduler(
-                new RetryPolicyProperties(List.of(Duration.ofSeconds(2)), null, null, null, null)));
+            retryScheduler());
     AesGcmSigningSecretService secrets =
         new AesGcmSigningSecretService(infrastructure.signingKey(), KEY_VERSION);
     secrets.afterPropertiesSet();
@@ -153,6 +153,16 @@ abstract class AbstractExecutionIntegrationTest {
       }
     }
     ExecutionInvariants.assertNoIntegrityViolationLogged(output.getAll());
+  }
+
+  /**
+   * The retry policy of every instance of this test: by default one step of two seconds (the
+   * shortest step), so that a recovered lease is due again within two seconds. A benchmark that
+   * measures retry timing overrides it with the production schedule.
+   */
+  protected RetryScheduler retryScheduler() {
+    return new RetryScheduler(
+        new RetryPolicyProperties(List.of(Duration.ofSeconds(2)), null, null, null, null));
   }
 
   /** Starts an engine instance against this test's schema; closed at teardown. */

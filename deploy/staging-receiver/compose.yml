@@ -80,6 +80,8 @@ services:
     deploy:
       resources:
         limits:
+          # Isolate the edge CPU budget while the upstream fix is pending (CVE-2026-97044).
+          cpus: "0.25"
           memory: 128m
           pids: 128
     logging: *logging

@@ -1,12 +1,13 @@
 // The marketing site's part of the rebrand rehearsal (plan MW.2 scope and MW.1 acceptance criterion 3;
 // maintainer review F05): builds the site with a sentinel brand and proves that the built output no
-// longer names the current product or its domain in any spelling. MW.1 joins it to the repo-wide
-// rehearsal; until then it runs here, in the gates' job.
+// longer names the current product or its domain in any spelling. The repository-wide rehearsal
+// (scripts/build-brand.py --rehearse) proves that the generated brand module follows the registry;
+// this test, in the gates' job, proves that the built site follows the module.
 //
 // Usage (from marketing-site/, after npm ci): node scripts/rebrand-test.ts
 //
 // It copies marketing-site/ (without its installed and generated trees) into build/rebrand/, links
-// node_modules, rewrites the copy's src/config/site.ts to the sentinel values (the brand object
+// node_modules, rewrites the copy's src/config/brand.ts to the sentinel values (the brand object
 // only), runs `astro build` there and scans every text file of the result. Indexing is off, so the
 // sentinel build publishes no llms.txt; the index the launch would publish (scripts/llms-txt.ts
 // --preview, decision MW-Q30) is generated beside it and scanned the same way. It fails when the old
@@ -30,11 +31,11 @@ const SITE = path.resolve(import.meta.dirname, '..');
 const SKIPPED = new Set(['node_modules', 'dist', 'build', '.astro', 'test-results']);
 const TEXT = /\.(?:html|js|css|json|svg|txt|xml)$|\/_headers$/;
 
-/** site.ts with the brand object's current values replaced by the sentinel's. */
+/** brand.ts with the brand object's current values replaced by the sentinel's. */
 export function rewriteBrand(source: string): string {
   const start = source.indexOf('export const brand = {');
   const end = source.indexOf('} as const;', start);
-  if (start < 0 || end < 0) throw new Error('src/config/site.ts has no brand object');
+  if (start < 0 || end < 0) throw new Error('src/config/brand.ts has no brand object');
   const block = source.slice(start, end)
     .replace(`productName: '${brand.productName}'`, `productName: '${SENTINEL.productName}'`)
     .replace(`wordmark: '${brand.wordmark}'`, `wordmark: '${SENTINEL.wordmark}'`)
@@ -77,11 +78,11 @@ if (import.meta.main) {
   symlinkSync(path.join(SITE, 'node_modules'), path.join(copy, 'node_modules'), 'dir');
   // The publication scanner, which the llms.txt step runs, reads the docs-site's shared patterns.
   symlinkSync(path.join(SITE, '..', 'docs-site'), path.join(work, 'docs-site'), 'dir');
-  const config = path.join(copy, 'src', 'config', 'site.ts');
+  const config = path.join(copy, 'src', 'config', 'brand.ts');
   const original = readFileSync(config, 'utf8');
   const rewritten = rewriteBrand(original);
   const problems: string[] = [];
-  if (rewritten === original) problems.push('rebrand-test: the rewrite changed nothing in src/config/site.ts');
+  if (rewritten === original) problems.push('rebrand-test: the rewrite changed nothing in src/config/brand.ts');
   writeFileSync(config, rewritten);
   const build = spawnSync(path.join(copy, 'node_modules', '.bin', 'astro'), ['build', '--silent'], { cwd: copy, stdio: 'inherit', env: { ...process.env, ASTRO_TELEMETRY_DISABLED: '1' } });
   if (build.status !== 0) problems.push(`rebrand-test: the sentinel build failed (${build.status})`);

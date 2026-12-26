@@ -48,7 +48,7 @@ anyone with access. When R0.1 read them on 2026-11-23 they were:
 The `Verify` workflow keeps these three check names. Since the CI speed-up of 2026-12 `build` is an
 aggregator job: it passes only when the dependency warm-up (`gradle-dependencies`), the
 repository checks (`checks`), the three test shards
-(`test-shard-1` to `test-shard-3`, with `e2eTest` in the third), the image builds (`images`), the
+(`test-shard-1` to `test-shard-3`, with `e2eTest` in the third), the application SBOM (`sbom`), the image builds (`images`), the
 smoke tests, topology checks and scans of those images (`image-smoke`, `image-topology`,
 `image-scans`), the dashboard jobs (`frontend`, the per-browser `frontend-e2e` jobs) and
 `static-analysis-typescript` all succeeded and the shards ran every test
@@ -59,8 +59,12 @@ scanner reads (for example `README.md` or `docs/testing.md`, but not `docs/runbo
 `docs/receiving-webhooks.md` or `docs/observability.md`) runs only the documentation checks and the
 script tests; the other jobs are skipped by their conditions and `build`, `dependencies` and
 `static-analysis` still report success ([`docs/testing.md`](docs/testing.md),
-"Documentation-only pull requests"). Pushes to `main`, scheduled runs and releases always run every
-job.
+"Documentation-only pull requests"). A pull request that changes only `frontend/`, `docs-site/` and
+such Markdown skips the backend test shards, and one that changes only `docs-site/` and such
+Markdown also skips the dashboard job and `frontend-e2e`, `image-smoke` and `image-topology`; `build`
+still requires every other job ([`docs/testing.md`](docs/testing.md), "Dashboard-only and
+documentation-site-only pull requests"). Pushes to `main`, scheduled runs and releases always run
+every job.
 
 On that date the protection had no `required_pull_request_reviews` block, so GitHub did not
 enforce approving reviews on `main`. Reviews are a process rule; the remediation programme below

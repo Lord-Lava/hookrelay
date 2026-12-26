@@ -7,8 +7,8 @@
 //   node scripts/llms-txt.ts --preview FILE [--dist dist]  write the index the launch would publish to FILE
 //
 // The index is generated after `astro build` from the built pages and the site's page manifest,
-// src/config/site.ts (the site's brand source until the shared registry's generated module replaces
-// it, brand/README.md, "The marketing site"): LISTED_SECTIONS lists the primary navigation and the
+// src/config/site.ts (its brand values come from the shared registry, brand/README.md, "The marketing
+// site"): LISTED_SECTIONS lists the primary navigation and the
 // private-beta pages, UNLISTED_ROUTES gives every other route its reason, and every route needs one
 // of the two (test/llms.test.ts). Each entry is its built page's title (without the brand suffix),
 // meta description and og:url, so the index publishes no text the pages do not already publish; the

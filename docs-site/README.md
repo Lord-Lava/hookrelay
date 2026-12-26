@@ -113,7 +113,10 @@ text check can read them.
 ## Rules
 
 - **Brand.** The product name, its hosts, the repository and the site title live in
-  [`src/brand.ts`](src/brand.ts) only. Pages use `{brand.productName}` (MDX) and claims use
+  [`src/brand.ts`](src/brand.ts) only. That module is generated from the repository's brand
+  registry ([`brand/brand.json`](../brand/README.md), the single source for every surface) by
+  `python3 scripts/build-brand.py`: edit the registry, never the module (CI fails on a hand edit).
+  Pages use `{brand.productName}` (MDX) and claims use
   `{productName}` tokens; `scripts/check-brand.ts` fails the lint step on the name anywhere else.
   Its patterns come from the brand module itself (the current name, short name and domain, and the
   spelling of `brand.contractSources`), so they follow a rebrand: every spelling in any letter case

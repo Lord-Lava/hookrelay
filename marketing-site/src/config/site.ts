@@ -1,34 +1,11 @@
-// The only module of marketing-site/ that holds brand-bearing values: the product name, the
-// wordmark text, domains and external links. A rebrand changes this file (and, for the mark, the
-// one SVG asset src/assets/brand/mark.svg) and nothing else. MW.1 replaces these values with the
-// shared brand registry (brand/brand.json); the shape stays.
-//
-// PROVISIONAL: the product name, the wordmark and the "Cadence" mark are not final (maintainer
-// direction 2026-12-15, section 6). Nothing on the site may depend on the spelling.
+// The site's configuration: routes, navigation, links and metadata. The brand-bearing values (the
+// product name, the wordmark text, the product's domain, the site's origin and the indexing flag) come
+// from ./brand.ts, which scripts/build-brand.py generates from the shared brand registry
+// (brand/brand.json), and are re-exported here. A rebrand changes the registry (and, for the mark, the
+// one SVG asset src/assets/brand/mark.svg) and nothing in this file.
+import { brand, indexing, siteOrigin } from './brand.ts';
 
-export const brand = {
-  /** The product name as it appears in prose. Provisional. */
-  productName: 'HookRelay',
-  /** The live-text wordmark next to the mark (never outlined into a drawing while provisional). */
-  wordmark: 'HookRelay',
-  /** True until the maintainer approves the final name (MW-Q03). */
-  provisional: true,
-  /** The registrable domain. Provisional, as the name is. */
-  domain: 'hook-relay.dev',
-} as const;
-
-/**
- * Whether search engines may index the site (plan MW-D22): false until the public launch. The shared
- * registry's `indexing.marketing` (brand/brand.json) holds the same flag; once MW.1 and this site are
- * both on main, the generated brand module supplies it (brand/README.md, "The marketing site"). Today
- * it decides whether the build publishes llms.txt (scripts/llms-txt.ts) and whether
- * src/layouts/Base.astro writes the noindex robots meta. public/_headers is static: the launch change
- * removes its X-Robots-Tag in the same commit, and scripts/check-metadata.ts and the llms gate fail
- * any build whose pages or headers disagree with this flag.
- */
-export const indexing = {
-  marketing: false,
-} as const;
+export { brand, indexing, siteOrigin };
 
 /**
  * Hosts under the brand domain that the built site may name (scripts/check-publication.ts fails on
@@ -75,15 +52,6 @@ export const external = {
   docs: null,
   securityReport: null,
 } as const;
-
-/**
- * The site's origin, for the absolute URLs that metadata needs (Open Graph, JSON-LD, security.txt).
- * The marketing site is never served on the product's domain or a subdomain of it (plan SEC-15), and
- * its own domain is decided with the name (MW.6), so until then the origin is a reserved name that
- * can never resolve (RFC 6761 .invalid); MW.5 and MW.6 replace it before any deployment, and
- * scripts/check-metadata.ts refuses an origin under the product's domain.
- */
-export const siteOrigin = 'https://marketing-site.invalid';
 
 /**
  * /.well-known/security.txt (RFC 9116). The contact is a placeholder route (the security page's

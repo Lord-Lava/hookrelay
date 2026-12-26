@@ -11,6 +11,7 @@ import { IDLE_FORM } from '#lib/form-state.ts';
 import { deactivationSentence } from '#lib/offboarding-form-state.ts';
 import type { DeactivationState } from '#lib/offboarding-form-state.ts';
 import { CONFIRMATION_FIELD } from '#lib/typed-confirmation.ts';
+import { brand } from '#lib/brand.ts';
 
 import styles from './DeactivateOrganizationForm.module.css';
 
@@ -54,7 +55,7 @@ export function DeactivateOrganizationForm({ organizationName, action }: Deactiv
     <DangerZone id="organization-danger-zone" action="Deactivate this organization">
       <p>
         Every API key of its projects and every open invitation is revoked at once, and no member can open the organization any more.
-        Deliveries of events already accepted still complete. Only HookRelay support can reactivate it.
+        Deliveries of events already accepted still complete. Only {brand.productName} support can reactivate it.
       </p>
       <form action={formAction} className={styles['form']} noValidate>
         {state.status === 'error' ? (

@@ -169,6 +169,14 @@ class DeliveryEngineLifecycleIntegrationTest extends AbstractDispatcherEnabledIn
         assertThat(publishedAfter).isLessThanOrEqualTo(OUTBOX_BOUND);
         assertThat(workerExecutor.getActiveCount()).isEqualTo(WORKERS);
         assertThat(scenario.deliveriesWithStatus(tenant, "IN_PROGRESS")).isEqualTo(WORKERS);
+        // The workers stay held until the sampler has seen all four leases at once: the window
+        // above can be shorter than one sampling round on a loaded runner (CI run 49634449255
+        // recorded maxInFlight 1 in a 0.4 s run), and maxInFlight below checks the bound, not luck.
+        Poll.until(
+            STATE_BOUND,
+            PROBE_INTERVAL,
+            "sampler observed all four workers in flight",
+            () -> sampler.maxInFlight(INSTANCE_ID) == WORKERS);
       } finally {
         release.countDown();
       }

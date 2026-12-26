@@ -22,7 +22,7 @@
 }
 
 .summary:hover {
-  background: var(--hr-color-surface-sunken);
+  background: var(--hr-color-surface-hover);
 }
 
 .summaryText {
@@ -94,7 +94,7 @@
 
 .list a:hover,
 .list button:hover {
-  background: var(--hr-color-surface-sunken);
+  background: var(--hr-color-surface-hover);
 }
 
 .list a[aria-current='true'] {

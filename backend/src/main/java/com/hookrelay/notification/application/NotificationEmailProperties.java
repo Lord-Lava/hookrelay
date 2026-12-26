@@ -1,5 +1,6 @@
 package com.hookrelay.notification.application;
 
+import com.hookrelay.common.Brand;
 import com.hookrelay.common.DisplayText;
 import com.hookrelay.common.InstanceIds;
 import com.hookrelay.notification.domain.EmailAddresses;
@@ -56,8 +57,12 @@ public record NotificationEmailProperties(
     Capture capture,
     ResendProperties resend) {
 
-  /** The product and sender name until configured otherwise. */
-  public static final String DEFAULT_NAME = "HookRelay";
+  /**
+   * The product and sender name until configured otherwise: the product name of the brand registry
+   * ({@code application.yml}'s defaults are checked against the registry by
+   * scripts/check-brand.py).
+   */
+  public static final String DEFAULT_NAME = Brand.PRODUCT_NAME;
 
   /** The environment tag outside a deployment. */
   public static final String DEFAULT_ENVIRONMENT_TAG = "local";

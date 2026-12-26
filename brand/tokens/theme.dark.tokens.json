@@ -1,0 +1,291 @@
+{
+  "$description": "Semantic roles, dark: the default theme (color-scheme: dark)",
+  "color": {
+    "surface": {
+      "page": {
+        "$type": "color",
+        "$value": "{color.neutral.950}"
+      },
+      "raised": {
+        "$type": "color",
+        "$value": "{color.neutral.900}"
+      },
+      "hover": {
+        "$type": "color",
+        "$value": "{color.neutral.850}"
+      },
+      "sunken": {
+        "$type": "color",
+        "$value": "{color.neutral.1000}"
+      },
+      "plate": {
+        "$type": "color",
+        "$value": "{color.neutral.1000}"
+      },
+      "instrument": {
+        "$type": "color",
+        "$value": "{color.neutral.975}"
+      },
+      "module": {
+        "$type": "color",
+        "$value": "{color.neutral.900}"
+      },
+      "overlay": {
+        "$type": "color",
+        "$value": "{color.neutral.900}"
+      }
+    },
+    "text": {
+      "primary": {
+        "$type": "color",
+        "$value": "{color.neutral.50}"
+      },
+      "secondary": {
+        "$type": "color",
+        "$value": "{color.neutral.300}"
+      },
+      "tertiary": {
+        "$type": "color",
+        "$value": "{color.neutral.400}"
+      },
+      "nav": {
+        "$type": "color",
+        "$value": "{color.neutral.200}"
+      },
+      "link": {
+        "$type": "color",
+        "$value": "{color.cyan.300}"
+      },
+      "link-hover": {
+        "$type": "color",
+        "$value": "{color.cyan.200}"
+      },
+      "on-accent": {
+        "$type": "color",
+        "$value": "{color.neutral.1000}"
+      },
+      "error": {
+        "$type": "color",
+        "$value": "{color.red.300}"
+      },
+      "on-danger": {
+        "$type": "color",
+        "$value": "{color.neutral.1000}"
+      }
+    },
+    "border": {
+      "subtle": {
+        "$type": "color",
+        "$value": "{color.neutral.800}"
+      },
+      "strong": {
+        "$type": "color",
+        "$value": "{color.neutral.700}"
+      },
+      "control": {
+        "$type": "color",
+        "$value": "{color.neutral.500}"
+      },
+      "invalid": {
+        "$type": "color",
+        "$value": "{color.red.400}"
+      }
+    },
+    "accent": {
+      "fill": {
+        "$type": "color",
+        "$value": "{color.cyan.400}"
+      },
+      "fill-hover": {
+        "$type": "color",
+        "$value": "{color.cyan.300}"
+      },
+      "line": {
+        "$type": "color",
+        "$value": "{color.cyan.300}"
+      }
+    },
+    "danger": {
+      "fill": {
+        "$type": "color",
+        "$value": "{color.red.400}"
+      },
+      "fill-hover": {
+        "$type": "color",
+        "$value": "{color.red.300}"
+      }
+    },
+    "disabled": {
+      "bg": {
+        "$type": "color",
+        "$value": "{color.neutral.850}"
+      },
+      "text": {
+        "$type": "color",
+        "$value": "{color.neutral.300}"
+      },
+      "border": {
+        "$type": "color",
+        "$value": "{color.neutral.700}"
+      }
+    },
+    "nav": {
+      "current-bg": {
+        "$type": "color",
+        "$value": "{color.cyan.950}"
+      },
+      "current-text": {
+        "$type": "color",
+        "$value": "{color.cyan.100}"
+      },
+      "current-bar": {
+        "$type": "color",
+        "$value": "{color.cyan.300}"
+      }
+    },
+    "tooltip": {
+      "bg": {
+        "$type": "color",
+        "$value": "{color.neutral.50}"
+      },
+      "text": {
+        "$type": "color",
+        "$value": "{color.neutral.950}"
+      }
+    },
+    "focus-ring": {
+      "$type": "color",
+      "$value": "{color.cyan.300}"
+    },
+    "status": {
+      "success": {
+        "$type": "color",
+        "$value": "{color.green.300}"
+      },
+      "success-bg": {
+        "$type": "color",
+        "$value": "{color.green.950}"
+      },
+      "success-border": {
+        "$type": "color",
+        "$value": "{color.green.400}"
+      },
+      "success-banner-bg": {
+        "$type": "color",
+        "$value": "{color.green.950}"
+      },
+      "warning": {
+        "$type": "color",
+        "$value": "{color.amber.300}"
+      },
+      "warning-bg": {
+        "$type": "color",
+        "$value": "{color.amber.950}"
+      },
+      "warning-border": {
+        "$type": "color",
+        "$value": "{color.amber.400}"
+      },
+      "warning-banner-bg": {
+        "$type": "color",
+        "$value": "{color.amber.950}"
+      },
+      "danger": {
+        "$type": "color",
+        "$value": "{color.red.300}"
+      },
+      "danger-bg": {
+        "$type": "color",
+        "$value": "{color.red.950}"
+      },
+      "danger-border": {
+        "$type": "color",
+        "$value": "{color.red.400}"
+      },
+      "danger-banner-bg": {
+        "$type": "color",
+        "$value": "{color.red.950}"
+      },
+      "info": {
+        "$type": "color",
+        "$value": "{color.cyan.200}"
+      },
+      "info-bg": {
+        "$type": "color",
+        "$value": "{color.cyan.950}"
+      },
+      "info-border": {
+        "$type": "color",
+        "$value": "{color.cyan.400}"
+      },
+      "info-banner-bg": {
+        "$type": "color",
+        "$value": "{color.cyan.950}"
+      },
+      "neutral": {
+        "$type": "color",
+        "$value": "{color.neutral.200}"
+      },
+      "neutral-bg": {
+        "$type": "color",
+        "$value": "{color.neutral.850}"
+      },
+      "neutral-border": {
+        "$type": "color",
+        "$value": "{color.neutral.500}"
+      },
+      "neutral-banner-bg": {
+        "$type": "color",
+        "$value": "{color.neutral.850}"
+      },
+      "banner-link": {
+        "$type": "color",
+        "$value": "{color.cyan.200}"
+      }
+    },
+    "route": {
+      "$type": "color",
+      "$value": "{color.neutral.400}"
+    },
+    "route-quiet": {
+      "$type": "color",
+      "$value": "{color.neutral.600}"
+    },
+    "node-edge": {
+      "$type": "color",
+      "$value": "{color.neutral.500}"
+    },
+    "grid": {
+      "$type": "color",
+      "$value": "{color.neutral.800}"
+    },
+    "code": {
+      "key": {
+        "$type": "color",
+        "$value": "{color.cyan.200}"
+      },
+      "string": {
+        "$type": "color",
+        "$value": "{color.neutral.200}"
+      },
+      "muted": {
+        "$type": "color",
+        "$value": "{color.neutral.400}"
+      },
+      "status": {
+        "$type": "color",
+        "$value": "{color.green.300}"
+      }
+    },
+    "mark": {
+      "tile": {
+        "$type": "color",
+        "$value": "{color.neutral.50}"
+      },
+      "ink": {
+        "$type": "color",
+        "$value": "{color.neutral.950}"
+      }
+    }
+  }
+}

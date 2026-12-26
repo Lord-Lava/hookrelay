@@ -14,6 +14,7 @@ import { FAKE_ME, startFakeConsole } from './support/fake-console.ts';
 import type { FakeConsole } from './support/fake-console.ts';
 import { startFakeOidc } from './support/fake-oidc.ts';
 import type { FakeOidc } from './support/fake-oidc.ts';
+import { brand } from '#lib/brand.ts';
 
 // Account deletion (docs/FRONTEND_PLAN.md F.7 H and I; design E.20), run with the BFF's real
 // logger, backend client and session store against a fake console API and a fake Keycloak: the
@@ -379,7 +380,7 @@ describe('refused account deletion', () => {
 
   const problems: ReadonlyArray<readonly [label: string, status: number, retryAfter: string | undefined, message: RegExp]> = [
     ['account-delete quota', 429, '7200', /^Too many requests\. Try again in 7,200 seconds\.$/],
-    ['database unavailable', 503, '5', /^HookRelay is temporarily unavailable\. Try again in 5 seconds\.$/],
+    ['database unavailable', 503, '5', new RegExp(`^${brand.productName} is temporarily unavailable\\. Try again in 5 seconds\\.$`)],
     ['missing confirmation header', 400, undefined, /request ID: req-account-7\.$/],
   ];
   for (const [label, status, retryAfter, message] of problems) {

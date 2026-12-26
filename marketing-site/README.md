@@ -1,7 +1,7 @@
 # Marketing site
 
 The marketing website (MW.2 of the marketing website plan): Astro static output, TypeScript strict,
-plain CSS from one token file (`src/styles/tokens.css`, replaced by MW.1's generated tokens),
+plain CSS from one token file (`src/styles/tokens.css`, to be replaced by the registry's `brand/generated/tokens.css`),
 vanilla custom elements, no third-party request, and the CSP `script-src 'self'; style-src 'self';
 font-src 'self'` without hashes or `unsafe-*`. Every page is `noindex`. Nothing deploys it (MW.5).
 
@@ -15,8 +15,9 @@ waitlist utility pages `/waitlist/check-email/`, `/confirm/` and `/manage/`, `/4
 
 ## Rules
 
-- **Brand.** The product name, wordmark text, domain and links live in `src/config/site.ts` only (the
-  seam MW.1 generates from `brand/brand.json`); the mark is the one SVG `src/assets/brand/mark.svg`,
+- **Brand.** The product name, wordmark text, domain, site origin and indexing flag live in
+  `src/config/brand.ts` only, which `scripts/build-brand.py` generates from `brand/brand.json`
+  (`brand/README.md`); `src/config/site.ts` re-exports it and holds the routes and links; the mark is the one SVG `src/assets/brand/mark.svg`,
   and the favicon is built from it. Both are provisional.
 - **Contract.** Claims, samples and test vectors are read from `contract/`, a byte-for-byte copy of
   the files of the release tag in `contract-ref.json` (`MARKETING_CONTRACT_REF`, now `v0.3.2`).
@@ -69,7 +70,7 @@ waitlist utility pages `/waitlist/check-email/`, `/confirm/` and `/manage/`, `/4
   (`LISTED_SECTIONS`), each with its built title, meta description and URL; every other route has
   its reason in `UNLISTED_ROUTES` (the home page, and the privacy notice and terms until the MW.8
   legal text is published; the launch change lists them or records why not), and a new route fails the unit tests until it is in one of the two. The build writes
-  `dist/llms.txt` only while `indexing.marketing` in `src/config/site.ts` is true (MW-D22; false
+  `dist/llms.txt` only while `indexing.marketing` in `brand/brand.json` is true (MW-D22; false
   until the launch), never with the `.invalid` origin, and never while a built page or `_headers`
   still says noindex: the flag drops the noindex meta, and the launch change removes the header from
   `public/_headers` in the same commit. Nor is it written before a post-deploy check proves every
@@ -304,8 +305,8 @@ account, login or API call. MW.5 adds the preview and production configuration a
 - **Challenge.** Turnstile sits behind a `ChallengeVerifier`; locally a stub verifier accepts
   `stub-pass-*` tokens and is refused in production. The challenge script loads only after the reader
   focuses the form, and only `/early-access/` has it in its CSP (`public/_headers`).
-- **Brand.** The sender and production origin come from `src/config/site.ts`; when MW.1 lands on main
-  they come from `brand/brand.json` through the same seam, with no Worker change.
+- **Brand.** The sender and production origin come from `brand/brand.json` through the
+  generated `src/config/brand.ts`.
 
 ```sh
 node --test "worker/test/**/*.test.ts"               # the Worker suite on node:sqlite (inside npm test)

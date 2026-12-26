@@ -29,6 +29,7 @@ import hmac
 import http.server
 import json
 import os
+import signal
 import ssl
 import sys
 import threading
@@ -157,6 +158,17 @@ class TlsServer(http.server.ThreadingHTTPServer):
         print(f'connection error: {sys.exc_info()[0].__name__}', flush=True)
 
 
+def stop_on_signals(server):
+    """Shuts server down on SIGTERM or SIGINT (from the main thread). PID 1 in a container ignores
+    SIGTERM unless it installs a handler: without this, docker compose down waited its whole
+    --timeout (30 s in the stacks) for this container and then killed it."""
+    def stop(signum, frame):
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--cert', required=True, help='the leaf certificate for api.resend.com (PEM)')
@@ -173,8 +185,12 @@ def main(argv=None):
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(args.cert, args.key)
     server = TlsServer(('0.0.0.0', args.port), handler_class(api_key, Mailbox(args.mailbox)), context)
+    stop_on_signals(server)
     print(f'fake Resend listening on {args.port} at {time.strftime("%H:%M:%S")}', flush=True)
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
     return 0
 
 

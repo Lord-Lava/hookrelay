@@ -68,7 +68,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * and 3 run again for the workers still free over the remaining candidates. The over-selection lets
  * a claim that runs at the same moment as other instances' claims take the next oldest candidates
  * instead of skipping the same ones and coming back empty, however few workers it has free
- * (remediation step R5.4b, finding F3).
+ * (remediation step R5.4b, finding F3). A claim with candidates commits without waiting for its WAL
+ * flush ({@link #CLAIM_ASYNCHRONOUS_COMMIT}, which also states why that is safe).
  *
  * <p>Housekeeping. {@link #recoverExpiredLeases(int)} and {@link #expireHorizons(int)} process at
  * most one batch of rows per call, selected with {@code FOR UPDATE SKIP LOCKED}, so they never wait
@@ -81,7 +82,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  * clock_timestamp()}, and Java fences compare against {@code clock_timestamp()} read in the same
  * transaction. The only exception is the read-only diagnostic {@link #listDue}, which compares
  * against the instant its caller passes. A retry time computed by the JVM that lies in the past is
- * clamped to the database clock and logged at WARN when it is more than five seconds behind.
+ * clamped to the database clock and logged at WARN when it is more than five seconds behind. An
+ * attempt's {@code completed_at} and a cycle's {@code terminal_at} are never written before their
+ * {@code started_at} ({@code GREATEST(now, started_at)}): {@code clock_timestamp()} follows the
+ * server's wall clock, which can step back while an attempt runs, and the tables' checks ({@code
+ * ck_attempt_completion}, {@code terminal_at >= started_at} of {@code delivery_cycles}) would
+ * otherwise reject the attempt's result.
  *
  * <p>Canonical lock order: {@code endpoint_dispatch_controls} rows (ascending {@code endpoint_id})
  * → {@code endpoints} → {@code deliveries} → {@code delivery_attempts} → {@code delivery_cycles}.
@@ -340,6 +346,27 @@ public class DeliveryStore {
       """;
 
   /**
+   * Run before statement 2 of a claim that has candidates and a transaction of its own: the claim
+   * transaction's commit does not wait for its WAL to reach disk (remediation analysis of staging
+   * game day 2, defect R9.2-GD2-ISOLATION, PR-4; ADR-017 amendment of 2026-12-15). One flush less
+   * on the dispatch thread for every claim, which an endpoint's serial lane (one attempt in flight,
+   * D-02) waits for between two attempts. {@code SET LOCAL} ends with the transaction, committed or
+   * rolled back, so the pooled connection and every other transaction keep {@code
+   * synchronous_commit = on}; a claim that joined a caller's transaction does not run it, so the
+   * caller's commit stays synchronous.
+   *
+   * <p>Durability. A server crash within about three {@code wal_writer_delay} (600 ms by default)
+   * of the commit can lose the claim; it never corrupts anything. A lost claim only loses a lease:
+   * recovery leaves the row queued as before the claim, without the lease token, and the worker
+   * that received the claim is fenced at {@link #startAttempt}, which requires that token. No
+   * attempt can follow a claim that is not durable: {@code startAttempt} commits synchronously
+   * before the worker sends the request, and PostgreSQL flushes its WAL in order, so that flush
+   * also makes the earlier claim durable. Every other transaction that depends on a claim (start,
+   * release, hand-back, finish) commits synchronously too.
+   */
+  static final String CLAIM_ASYNCHRONOUS_COMMIT = "SET LOCAL synchronous_commit = off";
+
+  /**
    * Statement 3: the fenced claim. A fresh READ COMMITTED snapshot re-checks every predicate of
    * statement 1, including "nothing in flight for this endpoint", for exactly the {@code
    * (project_id, id)} pairs whose endpoint control row this transaction locked.
@@ -393,7 +420,8 @@ public class DeliveryStore {
   private static final String RECOVERY_ATTEMPTS =
       """
       UPDATE delivery_attempts a
-      SET outcome = 'UNKNOWN', error_code = 'LEASE_EXPIRED', completed_at = clock_timestamp()
+      SET outcome = 'UNKNOWN', error_code = 'LEASE_EXPIRED',
+          completed_at = GREATEST(clock_timestamp(), a.started_at)
       FROM unnest(?::uuid[], ?::uuid[], ?::uuid[]) AS u(project_id, delivery_id, lease_token)
       WHERE a.project_id = u.project_id AND a.delivery_id = u.delivery_id
         AND a.lease_token = u.lease_token AND a.outcome = 'STARTED'
@@ -432,7 +460,7 @@ public class DeliveryStore {
   private static final String RECOVERY_CLOSE_CYCLES =
       """
       UPDATE delivery_cycles c
-      SET terminal_status = 'DEAD_LETTERED', terminal_at = u.terminal_at
+      SET terminal_status = 'DEAD_LETTERED', terminal_at = GREATEST(u.terminal_at, c.started_at)
       FROM unnest(?::uuid[], ?::uuid[], ?::integer[], ?::timestamptz[])
              AS u(project_id, delivery_id, cycle_number, terminal_at)
       WHERE c.project_id = u.project_id AND c.delivery_id = u.delivery_id
@@ -470,7 +498,7 @@ public class DeliveryStore {
         RETURNING d.project_id, d.id, d.cycle_number, d.terminal_at, d.last_error_code
       ), closed AS (
         UPDATE delivery_cycles c
-        SET terminal_status = 'DEAD_LETTERED', terminal_at = expired.terminal_at
+        SET terminal_status = 'DEAD_LETTERED', terminal_at = GREATEST(expired.terminal_at, c.started_at)
         FROM expired
         WHERE c.project_id = expired.project_id AND c.delivery_id = expired.id
           AND c.cycle_number = expired.cycle_number AND c.terminal_status IS NULL
@@ -1019,7 +1047,7 @@ public class DeliveryStore {
               perProjectBatch,
               widestClaim * CANDIDATE_OVERSELECTION);
       afterCandidates.run();
-      return lockAndClaim(candidates, free, owner, lease, afterLocks);
+      return lockAndClaim(candidates, free, owner, lease, afterLocks, tx.isNewTransaction());
     });
   }
 
@@ -1033,7 +1061,8 @@ public class DeliveryStore {
     return transactions.execute(tx -> {
       List<Candidate> candidates =
           jdbc.query(CLAIM_CANDIDATE_ROW, (rs, row) -> candidate(rs), projectId, id);
-      return lockAndClaim(candidates, 1, owner, lease, () -> {}).stream().findFirst();
+      return lockAndClaim(candidates, 1, owner, lease, () -> {}, tx.isNewTransaction()).stream()
+          .findFirst();
     });
   }
 
@@ -1072,12 +1101,21 @@ public class DeliveryStore {
    * empty). So when statement 3 drops rows of a statement 2 that locked every row it was asked for,
    * both run again for the workers still free, over the candidates not locked yet. Each round locks
    * at least one more candidate, and another round needs a row that another instance committed in
-   * between, so the rounds end. {@code afterLocks} runs once, after the first statement 2.
+   * between, so the rounds end. {@code afterLocks} runs once, after the first statement 2. When the
+   * claim has a transaction of its own ({@code ownTransaction}), that transaction commits
+   * asynchronously ({@link #CLAIM_ASYNCHRONOUS_COMMIT}); a claim that joined a caller's transaction
+   * leaves the caller's commit as it is.
    */
   private List<Delivery> lockAndClaim(
-      List<Candidate> candidates, int free, String owner, Duration lease, Runnable afterLocks) {
+      List<Candidate> candidates,
+      int free,
+      String owner,
+      Duration lease,
+      Runnable afterLocks,
+      boolean ownTransaction) {
     if (candidates.isEmpty()) return List.of();
     CLAIMABLE.forEach(status -> status.requireTransitionTo(DeliveryStatus.IN_PROGRESS));
+    if (ownTransaction) jdbc.execute(CLAIM_ASYNCHRONOUS_COMMIT);
     List<Delivery> claimed = new ArrayList<>();
     List<Candidate> remaining = candidates;
     Runnable hook = afterLocks;
@@ -1266,7 +1304,8 @@ public class DeliveryStore {
       int changed =
           jdbc.update(
               """
-              UPDATE delivery_attempts SET outcome=?, http_status=?, duration_ms=?, error_code=?, completed_at=?
+              UPDATE delivery_attempts SET outcome=?, http_status=?, duration_ms=?, error_code=?,
+                completed_at=GREATEST(?, started_at)
               WHERE project_id=? AND delivery_id=? AND id=? AND lease_token=? AND outcome='STARTED'
               """,
               outcome.name(),
@@ -1324,7 +1363,8 @@ public class DeliveryStore {
           || d.leaseExpiresAt().isAfter(now)) return false;
       jdbc.update(
           """
-          UPDATE delivery_attempts SET outcome='UNKNOWN', completed_at=?, error_code='LEASE_EXPIRED'
+          UPDATE delivery_attempts SET outcome='UNKNOWN', completed_at=GREATEST(?, started_at),
+            error_code='LEASE_EXPIRED'
           WHERE project_id=? AND delivery_id=? AND lease_token=? AND outcome='STARTED'
           """,
           Timestamp.from(now),
@@ -1451,7 +1491,8 @@ public class DeliveryStore {
       Instant now = now();
       jdbc.update(
           """
-          UPDATE delivery_attempts SET outcome='ABORTED',completed_at=?,error_code=?
+          UPDATE delivery_attempts SET outcome='ABORTED',completed_at=GREATEST(?, started_at),
+            error_code=?
           WHERE project_id=? AND delivery_id=? AND outcome='STARTED'
           """,
           Timestamp.from(now),
@@ -2115,10 +2156,12 @@ public class DeliveryStore {
             fence,
             fence);
     if (changed != 1) throw new IllegalStateException("Delivery transition was fenced");
+    // The cycle's end is never before its start (its check); the delivery's own terminal_at has no
+    // such check and stays the database clock, so after a clock step it can lie a moment earlier.
     if (next.terminal())
       jdbc.update(
           """
-          UPDATE delivery_cycles SET terminal_status=?,terminal_at=?
+          UPDATE delivery_cycles SET terminal_status=?,terminal_at=GREATEST(?, started_at)
           WHERE project_id=? AND delivery_id=? AND cycle_number=? AND terminal_status IS NULL
           """,
           next.name(),
