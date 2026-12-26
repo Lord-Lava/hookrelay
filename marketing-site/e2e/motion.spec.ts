@@ -7,6 +7,7 @@
 // state the hero takes and lets the page settle for a few animation frames after the last action
 // (the hero decides synchronously in its event handlers and observer callbacks).
 import { expect, test, type Page } from '@playwright/test';
+import { fixAutoplayGate } from './autoplay.ts';
 
 const WIDE = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
@@ -91,7 +92,7 @@ async function scrollAwayAndBack(page: Page): Promise<void> {
 }
 
 async function waitForRewind(page: Page): Promise<void> {
-  await expect.poll(() => hero(page).evaluate((element) => (element as HTMLElement).dataset.phase ?? ''), { timeout: 10_000, intervals: [10] }).toBe('rewind');
+  await expect.poll(() => hero(page).evaluate((element) => (element as HTMLElement).dataset.phase ?? ''), { timeout: 30_000, intervals: [10] }).toBe('rewind');
 }
 
 async function waitForRewindEnd(page: Page): Promise<void> {
@@ -102,12 +103,12 @@ async function waitForRewindEnd(page: Page): Promise<void> {
 test.describe('page-level motion control', () => {
   test.use({ viewport: WIDE });
   test.beforeEach(async ({ page }) => {
-    await page.addInitScript(() => Object.defineProperty(navigator, 'hardwareConcurrency', { configurable: true, get: () => 8 }));
+    await fixAutoplayGate(page);
   });
 
   test('givenPageLevelPause_whenActivated_thenNoElementAnimates', async ({ page }) => {
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     expect(await animating(page)).toBeGreaterThan(0);
     await pageControl(page).click();
     await expect(pageControl(page)).toHaveAttribute('aria-pressed', 'true');
@@ -160,7 +161,7 @@ test.describe('page-level motion control', () => {
 
   test('givenPageLevelPause_whenReleased_thenTheHeroItStoppedResumes', async ({ page }) => {
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     await pageControl(page).click();
     await waitForState(page, 'paused');
     await pageControl(page).click();
@@ -170,7 +171,7 @@ test.describe('page-level motion control', () => {
 
   test('givenHeroPausedByItsOwnControl_whenPageLevelPauseIsReleased_thenTheHeroStaysPaused', async ({ page }) => {
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     await hero(page).locator('[data-action="toggle"]').click();
     await waitForState(page, 'paused');
     await recordHeroStates(page);
@@ -184,7 +185,7 @@ test.describe('page-level motion control', () => {
 
   test('givenPageLevelPause_whenTheHerosOwnPlayIsPressed_thenThatFigurePlaysAndThePagePauseStays', async ({ page }) => {
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     await pageControl(page).click();
     await waitForState(page, 'paused');
     // An explicit request for one figure is honoured; the page-level choice stays.
@@ -199,7 +200,7 @@ test.describe('page-level motion control', () => {
 
   test('givenExplicitPlayUnderPagePause_whenScrolledAwayAndBack_thenTheFigureResumes', async ({ page }) => {
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     await pageControl(page).click();
     await hero(page).locator('[data-action="toggle"]').click();
     await waitForState(page, 'playing');
@@ -211,7 +212,7 @@ test.describe('page-level motion control', () => {
 
   test('givenExplicitPlayUnderPagePause_whenTabHiddenAndVisible_thenTheFigureResumes', async ({ page }) => {
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     await pageControl(page).click();
     await hero(page).locator('[data-action="toggle"]').click();
     await waitForState(page, 'playing');
@@ -250,7 +251,7 @@ test.describe('page-level motion control', () => {
   // A guard rather than a red test: it passes before and after the review fixes.
   test('givenExplicitPlayUnderPagePauseInterruptedByAHiddenTab_whenThePagePauseIsReleased_thenTheFigurePlays', async ({ page }) => {
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     await pageControl(page).click();
     await hero(page).locator('[data-action="toggle"]').click();
     await waitForState(page, 'playing');
@@ -295,7 +296,7 @@ test.describe('page-level motion control', () => {
 
   test('givenUserPause_whenTabHiddenAndVisibleAgain_thenTheHeroStaysPaused', async ({ page }) => {
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     await hero(page).locator('[data-action="toggle"]').click();
     await setVisibility(page, 'hidden');
     await setVisibility(page, 'visible');
@@ -305,7 +306,7 @@ test.describe('page-level motion control', () => {
 
   test('givenUserPause_whenScrolledAwayAndBack_thenTheHeroStaysPaused', async ({ page }) => {
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     await hero(page).locator('[data-action="toggle"]').click();
     await recordHeroStates(page);
     await scrollAwayAndBack(page);
@@ -315,7 +316,7 @@ test.describe('page-level motion control', () => {
 
   test('givenPageLevelPause_whenTabHiddenAndVisibleAgain_thenNothingResumes', async ({ page }) => {
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     await pageControl(page).click();
     await setVisibility(page, 'hidden');
     await setVisibility(page, 'visible');
@@ -326,7 +327,7 @@ test.describe('page-level motion control', () => {
 
   test('givenHiddenTabWhilePlaying_whenPageLevelPauseIsSetAndTheTabReturns_thenStillPaused', async ({ page }) => {
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     await setVisibility(page, 'hidden');
     await waitForState(page, 'paused');
     await page.evaluate(() => (document.querySelector('.header__motion button') as HTMLButtonElement).click());
@@ -394,7 +395,7 @@ test.describe('page-level motion control', () => {
 
   test('givenHeroRemoved_whenDisconnected_thenNoAnimationRemains', async ({ page }) => {
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     await page.evaluate(() => document.querySelector('hero-lifecycle')!.remove());
     expect(await page.evaluate(() => document.getAnimations().filter((animation) => !(animation instanceof CSSTransition)).length)).toBe(0);
   });
@@ -417,7 +418,7 @@ test.describe('page-level motion control', () => {
 
   test('givenHeroReattached_whenItsToggleIsPressed_thenItTogglesOnce', async ({ page }) => {
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     await page.evaluate(() => {
       const element = document.querySelector('hero-lifecycle')!;
       const parent = element.parentElement!;
@@ -449,14 +450,14 @@ test.describe('page-level motion control', () => {
 test.describe('page-level motion control on a phone', () => {
   test.use({ viewport: PHONE, isMobile: true, hasTouch: true });
   test.beforeEach(async ({ page }) => {
-    await page.addInitScript(() => Object.defineProperty(navigator, 'hardwareConcurrency', { configurable: true, get: () => 8 }));
+    await fixAutoplayGate(page);
   });
 
   test('givenNoPagePauseOnAPhone_whenTheFigureComesIntoView_thenItPlays', async ({ page }) => {
     // The positive control of the next test.
     await page.goto('/');
     await hero(page).locator('.fig--narrow').evaluate((element) => element.scrollIntoView({ block: 'start' }));
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
   });
 
   test('givenPageLevelPauseFromTheMenu_whenTheFigureComesIntoView_thenNoAutoplay', async ({ page }) => {

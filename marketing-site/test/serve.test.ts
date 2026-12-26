@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { headersFor, loopbackPolicy, parseHeaders, serve } from '../scripts/serve.ts';
+import { headersFor, isWebKit, loopbackPolicy, OPENER_POLICY, parseHeaders, serve } from '../scripts/serve.ts';
 
 const rules = parseHeaders(readFileSync(new URL('../public/_headers', import.meta.url), 'utf8'));
 
@@ -72,6 +72,40 @@ test('givenCommittedPolicy_whenServedOnLoopback_thenOnlyUpgradeInsecureRequestsI
   assert.doesNotMatch(local, /upgrade-insecure-requests/);
   assert.deepEqual(local.split('; '), policy.split(/;\s*/).filter((directive) => directive !== 'upgrade-insecure-requests'));
 });
+
+const USER_AGENTS = {
+  webkit: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15',
+  chromium: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36',
+  firefox: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:151.0) Gecko/20100101 Firefox/151.0',
+};
+
+test('givenUserAgent_whenClassified_thenOnlyWebKitIsWebKit', () => {
+  assert.deepEqual(Object.entries(USER_AGENTS).filter(([, agent]) => isWebKit(agent)).map(([name]) => name), ['webkit']);
+  assert.equal(isWebKit(''), false);
+});
+
+for (const webkitWithoutOpenerPolicy of [false, true]) {
+  test(`givenServerWithWebkitWithoutOpenerPolicy_${webkitWithoutOpenerPolicy}_whenEachBrowserAsks_thenOnlyThatOptionAndOnlyWebKitLoseTheHeader`, async (t) => {
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const path = await import('node:path');
+    const dist = mkdtempSync(path.join(tmpdir(), 'serve-'));
+    t.after(() => rmSync(dist, { recursive: true }));
+    // The committed header file, so this also fails if the site stops sending the header.
+    writeFileSync(path.join(dist, '_headers'), readFileSync(new URL('../public/_headers', import.meta.url)));
+    writeFileSync(path.join(dist, 'index.html'), 'home');
+    const server = serve(dist, 0, { webkitWithoutOpenerPolicy });
+    t.after(() => server.close());
+    await new Promise((resolve) => server.on('listening', resolve));
+    const { port } = server.address() as { port: number };
+    for (const [name, agent] of Object.entries(USER_AGENTS)) {
+      const response = await fetch(`http://127.0.0.1:${port}/`, { headers: { 'user-agent': agent, connection: 'close' } });
+      await response.text();
+      assert.equal(response.headers.get(OPENER_POLICY), webkitWithoutOpenerPolicy && name === 'webkit' ? null : 'same-origin', name);
+      assert.equal(response.headers.get('Cross-Origin-Resource-Policy'), 'same-origin', name);
+    }
+  });
+}
 
 test('givenPathOutsideTheServedDirectory_whenRequested_thenRefused', async () => {
   const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');

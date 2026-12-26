@@ -118,13 +118,15 @@ test.describe('layout detector', () => {
 
 test.describe('every page', () => {
   for (const path of PAGES) {
-    test(`givenPage_${path}_whenLoaded_thenNoCspViolationForeignRequestOrError`, async ({ page }) => {
+    test(`givenPage_${path}_whenLoaded_thenNoCspViolationForeignRequestOrError`, async ({ page, browserName }) => {
       const watched = await watch(page);
       const response = await page.goto(path, { waitUntil: 'networkidle' });
       // Only the waitlist form's page may load the challenge script (plan 11.5; ADR-042 exception A).
       const scripts = path === '/early-access/' ? "script-src 'self' https://challenges.cloudflare.com;" : "script-src 'self';";
       expect(response?.headers()['content-security-policy']).toContain(scripts);
       expect(response?.headers()['x-robots-tag']).toBe('noindex, nofollow');
+      // The test server leaves this header out for WebKit only (scripts/serve.ts, OPENER_POLICY).
+      expect(response?.headers()['cross-origin-opener-policy']).toBe(browserName === 'webkit' ? undefined : 'same-origin');
       expect(response?.headers()['set-cookie']).toBeUndefined();
       expect(response?.headers()['cache-control']).toBe('no-cache');
       await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', 'noindex, nofollow');

@@ -5,6 +5,7 @@
 // layout shift, axe clean during and after the animation in both themes.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { fixAutoplayGate } from './autoplay.ts';
 
 const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 const WIDE = { width: 1440, height: 900 };
@@ -33,14 +34,14 @@ async function scriptTimes(page: Page): Promise<(CSSNumberish | null)[]> {
 
 test.describe('hero with motion', () => {
   test.use({ viewport: WIDE });
-  // Review L6: the autoplay gate reads the core count; fix it so the runner's own does not matter.
+  // Review L6: the autoplay gate reads the core count and the frame rate; fix both so the runner's own do not close it.
   test.beforeEach(async ({ page }) => {
-    await page.addInitScript(() => Object.defineProperty(navigator, 'hardwareConcurrency', { configurable: true, get: () => 8 }));
+    await fixAutoplayGate(page);
   });
 
   test('givenMotionWelcome_whenFigureInView_thenAutoplaysOnceAndRestsAtTheStaticFrame', async ({ page }) => {
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     expect(await running(page)).toBeGreaterThan(0);
     await waitForState(page, 'rest');
     // The rest frame is the static markup: no animation and no particle remain.
@@ -63,14 +64,14 @@ test.describe('hero with motion', () => {
       new MutationObserver(() => (window as unknown as { heroAnnouncements: string[] }).heroAnnouncements.push(status.textContent ?? ''))
         .observe(status, { childList: true, characterData: true, subtree: true });
     });
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     await waitForState(page, 'rest');
     expect(await page.evaluate(() => (window as unknown as { heroAnnouncements: string[] }).heroAnnouncements)).toEqual([]);
   });
 
   test('givenAutoplay_whenPauseActivated_thenAnimationStopsAndFocusStays', async ({ page }) => {
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     const toggle = hero(page).locator('[data-action="toggle"]');
     await expect(toggle).toHaveAccessibleName('Pause');
     await toggle.click();
@@ -98,7 +99,7 @@ test.describe('hero with motion', () => {
   test('givenKeyboardOnly_whenSteppingThroughTheFigure_thenEachStepIsAnnouncedAndMarked', async ({ page, browserName }) => {
     test.skip(browserName === 'webkit', 'WebKit does not move focus to buttons with Tab by default');
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     await hero(page).locator('[data-action="toggle"]').focus();
     await page.keyboard.press('Space');
     await waitForState(page, 'paused');
@@ -135,7 +136,7 @@ test.describe('hero with motion', () => {
 
   test('givenPlaying_whenTabHidden_thenPausesAndResumesWhenVisibleAgain', async ({ page }) => {
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     const setVisibility = (state: string) => page.evaluate((value) => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
       document.dispatchEvent(new Event('visibilitychange'));
@@ -149,7 +150,7 @@ test.describe('hero with motion', () => {
 
   test('givenPlaying_whenScrolledOffScreen_thenPausesAndResumesInView', async ({ page }) => {
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight / 2));
     await waitForState(page, 'paused');
     await hero(page).scrollIntoViewIfNeeded();
@@ -159,7 +160,7 @@ test.describe('hero with motion', () => {
   test('givenPlaying_whenReducedMotionTurnsOn_thenStopsAtTheRestFrame', async ({ page }) => {
     // Review L3.
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await waitForState(page, 'rest');
     expect(await page.evaluate(() => document.getAnimations().filter((animation) => !(animation instanceof CSSTransition)).length)).toBe(0);
@@ -169,7 +170,7 @@ test.describe('hero with motion', () => {
   test('givenFirstFrame_whenPlaying_thenTheReturnRouteAndFanOutAreFaintUntilTheirSteps', async ({ page }) => {
     // Review L5: the frame's later routes are drawn faintly and come up with their steps.
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     await hero(page).locator('[data-action="toggle"]').click();
     await hero(page).locator('[data-action="restart"]').click();
     await hero(page).locator('[data-action="toggle"]').click();
@@ -192,6 +193,22 @@ test.describe('hero with motion', () => {
     await waitForState(page, 'playing');
   });
 
+  test('givenFramesSlowerThan50Ms_whenLoaded_thenNoAutoplayAndTheFinalFrameStays', async ({ page }) => {
+    // Over the clock of beforeEach: init scripts run in the order they are added.
+    await fixAutoplayGate(page, 51);
+    await page.goto('/');
+    // The gate let the hero measure its frames (data-autoplay), so only their rate can stop it.
+    await expect(hero(page)).toHaveAttribute('data-autoplay', 'used', { timeout: 30_000 });
+    // Longer than the 30 measured frames and the 360 ms rewind that would start an autoplay.
+    await page.evaluate(() => new Promise<void>((resolve) => {
+      let left = 90;
+      const frame = () => (--left <= 0 ? resolve() : requestAnimationFrame(frame));
+      requestAnimationFrame(frame);
+    }));
+    expect(await heroState(page)).toBe('rest');
+    expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
+  });
+
   test('givenSaveData_whenLoaded_thenNoAutoplay', async ({ page }) => {
     await page.addInitScript(() => Object.defineProperty(navigator, 'connection', { get: () => ({ saveData: true }) }));
     await page.goto('/');
@@ -202,7 +219,7 @@ test.describe('hero with motion', () => {
   test('givenHeroRunning_whenItPlays_thenNoLayoutShift', async ({ page, browserName }) => {
     test.skip(browserName !== 'chromium', 'The Layout Instability API is Chromium only');
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     // Every shift from the start of playback to its rest frame (the controls row is reserved in the
     // markup, and the animation changes only opacity, transform and stroke offsets).
     await page.evaluate(() => {
@@ -226,7 +243,7 @@ test.describe('hero with motion', () => {
       }).observe({ type: 'event', durationThreshold: 16, buffered: true } as PerformanceObserverInit);
     });
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     for (const action of ['toggle', 'next', 'next', 'previous', 'restart', 'toggle']) {
       await hero(page).locator(`[data-action="${action}"]`).click();
       await page.waitForTimeout(150);
@@ -238,7 +255,7 @@ test.describe('hero with motion', () => {
 
   test('givenResizeAcrossTheBreakpoint_whenPlaying_thenTheOtherCompositionContinues', async ({ page }) => {
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     await page.setViewportSize(PHONE);
     await expect(hero(page).locator('.fig--narrow')).toBeVisible();
     await expect.poll(() => hero(page).evaluate((element) => document.getAnimations()
@@ -249,7 +266,7 @@ test.describe('hero with motion', () => {
     // Rebase review L1: the compositions follow the page's width in rem, so enlarged text alone
     // switches them, in both directions.
     await page.goto('/');
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
     const animatesIn = (composition: string) => hero(page).evaluate((element, name) => document.getAnimations()
       .some((animation) => element.querySelector(`.fig--${name}`)!.contains((animation.effect as KeyframeEffect).target)), composition);
     await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
@@ -276,7 +293,7 @@ test.describe('hero with motion', () => {
     test(`givenHeroInTheme_${theme}_whenScannedDuringAndAfterTheAnimation_thenNoSeriousOrCriticalViolation`, async ({ page }) => {
       await page.addInitScript((value) => window.localStorage.setItem('hr-theme', value), theme);
       await page.goto('/');
-      await waitForState(page, 'playing', 10_000);
+      await waitForState(page, 'playing');
       // While it runs.
       await page.waitForTimeout(2500);
       const running = await new AxeBuilder({ page }).include('hero-lifecycle').withTags(AXE_TAGS).analyze();
@@ -317,6 +334,9 @@ test.describe('hero with motion', () => {
 
 test.describe('hero on a phone', () => {
   test.use({ viewport: PHONE, isMobile: true, hasTouch: true });
+  test.beforeEach(async ({ page }) => {
+    await fixAutoplayGate(page);
+  });
 
   test('givenViewportUnder768_whenLoaded_thenKeyFrameVisibleAboveFoldAndNoAutoplayBeforeInView', async ({ page }) => {
     await page.goto('/');
@@ -325,7 +345,7 @@ test.describe('hero on a phone', () => {
     await page.waitForTimeout(1500);
     expect(await heroState(page)).toBe('rest');
     await hero(page).locator('.fig--narrow').evaluate((element) => element.scrollIntoView({ block: 'start' }));
-    await waitForState(page, 'playing', 10_000);
+    await waitForState(page, 'playing');
   });
 });
 
