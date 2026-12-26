@@ -2728,3 +2728,32 @@ Not verified here: the complete backend image with its jar (the Spring Boot upgr
 change); the Alpine step of the dashboard and Newman images, because containers here do not trust the TLS
 proxy in front of Alpine's package index (the log of CI run 51169877323 shows that it installs BusyBox 1.37.0-r35 and OpenSSL
 3.5.10-r0 in both); and the live Compose smoke. CI covers all three.
+
+### npm override: `svgo` 4.1.0 with `css-select` 7.0.0
+
+`domutils` 3.2.2 is reached only through `astro` 7.5.1, `svgo` 4.1.0 and `css-select` 6.0.0. It has no fix
+in the 3.x line; both HIGH advisories are fixed in 4.1.0. No parent release helps: `svgo` 4.1.0 is the
+newest, and the newest `astro` (7.5.3) still asks for `svgo ^4.1.0`. `npm audit` proposes an older `astro`
+major instead, which is not acceptable.
+
+`docs-site/package.json` therefore has one override, `"svgo@4.1.0": {"css-select": "7.0.0"}`, which
+resolves `domutils` to 4.1.2. The lock file changes only in the subtree of `css-select`.
+**Approved by the maintainer on 2026-12-26 (decision 433),** for docs-site only: Section 7.5 of
+DEVELOPER_DOCS_PLAN.md allowed no override before. `scripts/check-docs-site.py` now accepts exactly this value (`REVIEWED_OVERRIDES`) and still
+refuses any other, and any override of the deploy project.
+
+- **Identity and licence:** `css-select` 7.0.0 (2026-03-22, BSD-2-Clause), `domutils` 4.1.2
+  (2026-12-04), `domhandler` 6.0.1, `domelementtype` 3.0.0, `css-what` 8.1.0 and `nth-check` 3.0.1 (all
+  BSD-2-Clause), `dom-serializer` 3.2.0 (MIT) and `boolbase` 2.0.0 (ISC). All have the same npm
+  maintainer (`fb55`) and come from `https://registry.npmjs.org/`.
+- **Compatibility:** `css-select` 7 is ESM-only (Node.js 20.19 or later), removes deprecated exports and
+  narrows `:enabled` ([release notes](https://github.com/fb55/css-select/releases/tag/v7.0.0)). `svgo`
+  4.1.0 imports only `is`, `selectAll` and `selectOne`, with its own adapter.
+- **Exposure:** `svgo` is Astro's optional SVG optimizer. The site does not configure it, so neither
+  version runs in a build; `docs-site/test/svgo-override.test.ts` runs it on the site's favicon and runs
+  the style inliner, which selects elements through `css-select`.
+- **Removal:** delete the override, the constant and the test when `svgo` resolves a fixed version itself.
+
+Verification (2026-12-26): the audit gate exits 0 (2 HIGH before); `npm audit signatures` and `npm ls
+--all` exit 0; lint and 345 unit tests pass in `scripts/run-in-container.sh`; the type check, projection,
+build, gates, rebrand test and internal link check pass in the same pinned image without network.
