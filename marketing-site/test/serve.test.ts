@@ -53,7 +53,8 @@ test('givenFormRoute_whenServed_thenOnlyItAllowsTurnstileAndEveryRouteHasOnePoli
   assert.deepEqual(strip(form), strip(site));
   for (const pathname of ['/', '/confirm/', '/manage/', '/waitlist/check-email/', '/how-it-works/', '/early-access/index.html', '/early-access/x/']) {
     const policy = headersFor(rules, pathname).get('Content-Security-Policy') ?? '';
-    assert.doesNotMatch(policy, /challenges\.cloudflare\.com/, pathname);
+    // No source with a scheme: no third-party host at all, Turnstile's included.
+    assert.deepEqual(policy.split(/[;\s]+/).filter((source) => source.includes('://')), [], pathname);
     assert.match(policy, /frame-src 'none'/, pathname);
   }
 });
