@@ -54,7 +54,8 @@ export default defineConfig({
     toHaveScreenshot: { threshold: 0.02, maxDiffPixels: 0, animations: 'allow', caret: 'hide', scale: 'css' },
   },
   webServer: {
-    command: `node scripts/serve.ts --port ${PORT}`,
+    // WebKit gets no Cross-Origin-Opener-Policy: with it, page.goto sometimes never ends (scripts/serve.ts, OPENER_POLICY).
+    command: `node scripts/serve.ts --port ${PORT} --webkit-without-opener-policy`,
     url: `http://127.0.0.1:${PORT}/robots.txt`,
     reuseExistingServer: false,
     timeout: 30_000,
