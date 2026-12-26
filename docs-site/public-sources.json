@@ -286,6 +286,7 @@
     "sitemap-index.xml",
     "sitemap-0.xml",
     "robots.txt",
+    "llms.txt",
     "release.json",
     "_headers",
     "third-party-notices.txt",
