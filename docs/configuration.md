@@ -118,7 +118,7 @@ unsafe values") scans `backend/src/main/resources/application*.yml` except
 ## Tomcat connector hardening
 
 Ruling X-08 pins four Tomcat settings in `application.yml` for every profile, so that a changed
-Tomcat default cannot loosen them silently. Spring Boot 4.1.2 has a property for the swallow size
+Tomcat default cannot loosen them silently. Spring Boot 4.1.4 has a property for the swallow size
 (`server.tomcat.max-swallow-size`) but no `server.tomcat.*` property for the connector attributes
 `encodedSolidusHandling`, `allowBackslash` and `allowTrace`. HookRelay therefore binds them as
 `hookrelay.http.tomcat.*` (`TomcatHardeningProperties`) and applies them to every connector with a
@@ -198,7 +198,7 @@ stays 500, its outcome being unknown), background loops retry on their next run.
 longest legitimate wait for one reply (docs/PHASE_3_DELIVERY_ENGINE.md, "Database hang behaviour").
 It is a pgjdbc connection property passed through HikariCP, in whole seconds; a `socketTimeout` in
 `SPRING_DATASOURCE_URL` takes precedence over it. Before the pool connects, startup refuses a value
-that is not a whole number from 0 to 2147483 (`DatabaseSocketTimeoutValidator`; pgjdbc 42.7.14
+that is not a whole number from 0 to 2147483 (`DatabaseSocketTimeoutValidator`; pgjdbc 42.7.15
 would ignore a negative value and overflow a larger one), and production rule CFG-17 also refuses
 0, which disables the bound.
 `deploy/compose.prod.yml` does not forward `DB_SOCKET_TIMEOUT_SECONDS`, so production runs with the

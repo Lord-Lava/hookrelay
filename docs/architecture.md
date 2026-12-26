@@ -39,7 +39,7 @@ rejected fan-out notifications, each also recorded in `fanout_rejections` (R5.5,
 
 ## ADR-007: Runtime and framework baseline
 
-Use Java 25 LTS, Spring Boot 4.1.2, Gradle 9.9.3, PostgreSQL 18.7, and RabbitMQ 4.4.1 (initial baseline verified 2026-11-13). Compile and run with the same Java major version. Spring Boot's BOM owns the versions of Spring Framework, Jackson, Micrometer, Flyway, pgJDBC, and other managed dependencies. See `docs/stack-versions.md` for current patch-level evidence, build plugins, checksums, and official references. Update deliberately after compatibility review and all checks.
+Use Java 25 LTS, Spring Boot 4.1.4, Gradle 9.9.3, PostgreSQL 18.7, and RabbitMQ 4.4.1 (initial baseline verified 2026-11-13). Compile and run with the same Java major version. Spring Boot's BOM owns the versions of Spring Framework, Jackson, Micrometer, Flyway, pgJDBC, and other managed dependencies. See `docs/stack-versions.md` for current patch-level evidence, build plugins, checksums, and official references. Update deliberately after compatibility review and all checks.
 
 ## ADR-008: Registration DNS policy and transaction boundaries
 
@@ -5519,6 +5519,15 @@ a runtime lock entry is missing from it ([dependency-review.md](dependency-revie
 Open for the maintainer's licence review: `client-only` and `server-only` ship no licence file and
 take the MIT text of facebook/react.
 
+**Amendment (shared brand tokens, 2026-12-16).** Maintainer decision MW-Q24 replaces the dashboard's
+Inter 4.1 with the brand registry's typefaces, Atkinson Hyperlegible Next 2.001 and JetBrains Mono
+2.304 (SIL OFL 1.1), self-hosted variable Latin and Latin Extended subsets that
+`scripts/build-brand.py` copies from `brand/assets/fonts/` into the image's build context, with
+their checksums tested on every run and both licences in `THIRD-PARTY-NOTICES.txt`
+([dependency-review.md](dependency-review.md#shared-typefaces---2026-12-16-maintainer-decision-mw-q24)).
+No runtime dependency changes; the faces are loaded by `@font-face` rules in the bundled CSS instead
+of `next/font/local`.
+
 **Evidence (step F.4).** The Playwright suite (28 tests per browser in the main phase and one in
 the backend-401 phase, Chromium and Firefox) against the real Keycloak and backend, with axe scans
 (no serious or critical violation) of these states in both browsers: onboarding, the overview, the
@@ -5708,9 +5717,10 @@ That suite includes the F.7 base's last end-to-end regression (a delayed Keycloa
 Follow-up regressions of 2026-12-11 add the skip link followed by Tab with the page held behind
 its loading skeleton (the wait, a second Tab, a header before the skeleton and the 1 s limit) and
 on ten fresh loads of an organization's overview (`keyboard.spec.ts`; the dashboard now holds a Tab
-from `main` while the page is behind its loading skeleton, design D.1). That brings the Playwright
-suite to its current size (109 tests per browser in the main phase and one in the backend-401
-phase, Chromium and Firefox). E3 of `docs/EMAIL_PLAN.md` added the invitation Resend journey.
+from `main` while the page is behind its loading skeleton, design D.1). The shared brand tokens
+(MW-Q24, 2026-12-16) add a check that both typefaces are served from the dashboard's origin and
+load. That brings the Playwright suite to its current size (110 tests per browser in the main phase
+and one in the backend-401 phase, Chromium and Firefox). E3 of `docs/EMAIL_PLAN.md` added the invitation Resend journey.
 
 **Amendment (Node.js baseline, 2026-12-10).** The maintainer moved the dashboard's toolchain from
 Node.js 26.13.0 and npm 11.20.0 to **Node.js 26.15.0 'Lithium' (LTS) and its bundled npm 11.21.3**:
@@ -6420,3 +6430,642 @@ authorized; R11 keeps an upgrade a configuration change should one be approved. 
 `EmailOutboxIntegrationTest`, `EmailFailureInjectionIntegrationTest`, `InvitationEmailHttpIntegrationTest`,
 `SecurityNotificationHttpIntegrationTest`, and the fake provider of the e2e and live stacks
 (`scripts/fake-resend.py`).
+
+## ADR-042: Marketing site and private-beta waitlist
+
+**Status.** Accepted (maintainer, 2026-12-16), including the two security exceptions of this ADR
+and the restore and re-join behaviour of decisions 6, 9 and 10. Drafted by step MW.0b of the
+marketing programme: the maintainer set the architecture defaults on 2026-12-15, accepted the
+architecture in principle on 2026-12-16 and accepted this reviewed text on the same day, which
+unblocks step MW.4 (the waitlist Worker); steps MW.1 to MW.3 (brand registry, static site, interactive figures) do not wait for
+it. Accepting it approves no spend, legal text, domain registration, name or launch: each keeps its
+own approval (MW-Q20 the name, MW-Q22 the mail provider's spend, MW-Q26 the legal text, MW-Q27 the
+public launch). It is also the AGENTS.md section 16 record of a new datastore and runtime
+(Cloudflare D1 and Workers) that sit outside the product; the product's persistence stays
+PostgreSQL (ADR-002). Numbering: ADR-033 to ADR-036 stay reserved for the billing steps; ADR-042
+and ADR-043 were unused on `main` and on every open pull request on 2026-12-16.
+
+*Context.* The private beta needs a public site that explains the product truthfully and lets
+prospective customers register interest. The site must not become a second SaaS platform, and it
+must not weaken the product's isolation: ADR-039 accepts the same-site exposure of `docs.` beside
+`auth.` only for static content with no server code and no third-party script (D-DD28), while a
+waitlist needs both. Waitlist mail cannot use the product's Resend team, whose allowance serves
+product mail (ADR-041). A waitlist collects personal data (an address and its consent), so
+consent, retention, erasure and restoration need the same care as product data, and every
+delivery of mail is at least once, never exactly once (ADR-004). The product name is provisional
+(decision #72), so nothing here may bind the name into a persisted or wire value (ADR-043).
+
+*Decision.* The architecture accepted in principle:
+
+1. **Static site.** Astro and TypeScript in `marketing-site/` of this repository, with its own
+   pinned toolchain and the supply-chain controls of ADR-038 and ADR-039 (one lock file from the
+   public registry, `npm ci --ignore-scripts`, `npm audit signatures`, the audit gate, a licence
+   allowlist, an SBOM, CodeQL); plain CSS from the token source of ADR-043; vanilla TypeScript
+   custom elements; no island framework, no client-side analytics, and no third-party request
+   except Turnstile (exception A). Every reliability sentence renders from the shared claims
+   register (`docs-site/claims.json`) read at the newest release tag; access, beta-status and
+   pricing-status sentences render from a separate register of maintainer-approved programme
+   statements. Every response carries `noindex` until the name is final, with crawling allowed so
+   that crawlers see it.
+2. **One Worker, one origin, a separate registrable domain.** One Cloudflare Worker serves the
+   static assets and a same-origin `/api/*` on a registrable domain separate from the product's
+   (`<final-domain>`, chosen with the name; `www` redirects to the apex). Mail is sent from
+   `updates.<final-domain>`, never from the product's `notify.*` domains. No marketing code,
+   script, Worker route or DNS record ever exists under `hook-relay.dev`, and after a rebrand the
+   product's hosts and the marketing site stay on different registrable domains (MW-Q21). The site
+   is independent of the beta and staging hosts, the backend, RabbitMQ, Keycloak and Resend.
+   Workers with static assets, not Pages Functions, because the waitlist needs cron, rate-limit
+   and mail bindings.
+3. **Dedicated account and deploy credentials.** A dedicated Cloudflare account holds only the
+   marketing site: one member with phishing-resistant MFA, its audit log reviewed monthly. One
+   GitHub environment, `marketing-prod`, with a required reviewer, guards both deploy jobs (preview
+   and production); the deploy workflow runs on `workflow_dispatch` only, with `permissions: {}`
+   at the top and an exact step allowlist. Its token has Workers Scripts Edit only (no D1, DNS,
+   zone, registrar or email permission), an expiry and a 90-day rotation. A table-driven isolation
+   test, shared with the documentation deploy, fails when a marketing secret appears outside its
+   workflow. D1 migrations are applied by the maintainer from a workstation, preview first, always
+   expand-and-contract (AGENTS.md section 9). The production Worker is created no earlier than
+   MW.6, with `workers_dev: false` and `preview_urls: false`. The code checks a `schema_version`
+   row: below its minimum, `/api/v1/health` and every mutating route answer 503. A failed
+   post-deploy check rolls the production Worker back automatically.
+4. **A separate preview.** The Worker `marketing-preview` on a brand-neutral `workers.dev`
+   subdomain has its own D1 database and key rings (key versions prefixed `prev-`, production's
+   `prod-`, asserted after each deploy), `noindex`, a "working name" banner, the capture mail
+   transport only (no real mail binding), accepts only addresses on reserved test domains
+   (`.example`, `.test`, `.invalid`) and is purged daily. Version URLs of the production Worker
+   are not used, because a version binds its own resources and could reach production D1.
+5. **Data in D1.** `STRICT` tables; instants are UTC epoch milliseconds (SQLite has no
+   `timestamptz`; AGENTS.md section 9's intent); migrations are append-only. The address is stored
+   encrypted (AES-256-GCM, versioned keys, a purpose-bound AAD) beside a keyed HMAC for lookup; no
+   raw address, IP address, user agent, token or free text is stored in clear (an outbox row's
+   encrypted parameters hold the recipient and the raw confirmation token only while the row can
+   still be sent), and no free-text answer is collected. Funnel metrics are daily aggregates with no
+   per-entry source. Encryption protects exports, Time Travel snapshots and a leaked D1 credential;
+   it does not protect against malicious deployed code, which reads both D1 and the key rings
+   (threat 2).
+6. **Tokens.** Confirmation and follow-up tokens are 256-bit random values stored as SHA-256,
+   single use, one live per entry (48 hours and 1 hour). The manage token
+   (`m1.<keyVersion>.<entryId>.<epoch>.<mac>`, `HMAC-SHA256` over `"manage|"`, the entry id and
+   an epoch) can unsubscribe and erase; the one-click token (`u1.…`, over `"unsubscribe|"`) can
+   only unsubscribe (exception B). MACs are verified in constant time (WebCrypto `verify`,
+   AGENTS.md section 7.1); links are regenerated per mail. Neither token has a time expiry: each
+   stays valid until the entry no longer accepts its epoch or its key version retires. A *pending
+   re-join* is a PENDING entry whose `unsubscribed_at` is set, that is, a submission after an
+   unsubscribe. Its mail carries links at `manage_epoch + 1`, the epoch its confirmation will set;
+   every other entry's mail carries `manage_epoch`. An entry accepts a token at its `manage_epoch`
+   and, only while it is a pending re-join, also at `manage_epoch + 1`; any other epoch answers
+   invalid-link. `manage_epoch` changes in exactly three places in normal operation, each
+   authenticated, and is only ever raised, never lowered, by the restore procedure of decision 10:
+   - *The confirmation of a pending re-join* sets it to `manage_epoch + 1`, and the same atomic
+     batch deletes the address's `unsubscribed` ledger row if its retention has not already ended
+     (decision 10); while the row is held, the pre-send re-check lets only the re-join's own
+     `confirm` mail past it (decision 9).
+     After the confirmation, links sent before the unsubscribe, which may have leaked, can no
+     longer unsubscribe or erase the re-joined entry, while the links in the re-join's own
+     confirmation mail keep working.
+   - *An unsubscribe that ends a pending re-join*, by a token at either accepted epoch, sets it to
+     `manage_epoch + 1`, returns the entry to UNSUBSCRIBED, cancels its queued confirmation mail
+     and supersedes its confirmation token. The cancelled mail's links keep answering, and a path
+     leaked from mail sent before the re-join can cancel it only once.
+   - *The maintainer's revocation tool*, on the recipient's request, moves it past every epoch the
+     entry's links have carried (by 2 for a pending re-join, otherwise by 1); a pending
+     confirmation token stays valid.
+
+   A submission never changes it, because submitting is unauthenticated and would let anyone
+   revoke another person's links. An ordinary unsubscribe, of a CONFIRMED entry or of a PENDING
+   entry that is not a re-join, leaves it unchanged, so RFC 8058 retries of the same `POST` and a
+   later erasure through the same mail's manage link still work. A restore never lowers it
+   (decision 10). Confirmation and manage tokens travel in the URL fragment, which the page
+   removes from the address bar before it sends the token in a `POST` body. A forwarded mail
+   carries the manage link, and whoever holds it can unsubscribe or erase that entry; the mail
+   copy says not to forward it, and the recipient can join again.
+7. **Lifecycle.** Mandatory double opt-in: a submission creates a PENDING entry; the confirmation
+   page confirms by a `POST` from a button, never on a `GET`, because link scanners prefetch;
+   UNSUBSCRIBED by the manage link or the RFC 8058 one-click route; erasure from any state; a hard
+   bounce or complaint suppresses the address in any state. A submission's answer is byte-identical
+   for new, pending, confirmed and unsubscribed addresses. An optional, unticked design-partner
+   checkbox and three enumerated follow-up answers are accepted only after confirmation. A
+   confirmation needs a PENDING entry and its live token, and every unsubscribe of a PENDING entry
+   supersedes that token, in normal operation and in the restore procedure (decision 10). The
+   submission that turns an UNSUBSCRIBED entry into a pending re-join deletes the entry's earlier
+   answers, design-partner choice and consent events, so a re-joined entry holds only what a new
+   submission would.
+8. **Submission.** `POST` only on an exact route table; JSON only; a reader that aborts past 4 KiB
+   whatever `Content-Length` says; unknown fields, duplicate keys and depth over 3 rejected; a
+   honeypot; `Origin` equal to the site origin and `Sec-Fetch-Site: same-origin` when present; the
+   per-IP rate-limit binding; an idempotency fast path; Turnstile `siteverify`, failing closed;
+   then **one atomic D1 batch** that takes the submission caps, claims the `Idempotency-Key`,
+   applies the mail caps and writes the entry, token, outbox row, consent event and funnel count,
+   every statement guarded on this request's claim. Reading the claim back decides 202, the stored
+   202, 409, 429 or 503. Errors are RFC 9457 problems with `type: about:blank` and a stable `code`
+   member, so the API adds no brand-bearing identifier. The contract is
+   `marketing-site/worker/openapi.yaml`, kept equal to the handlers by a contract test (MW.4).
+9. **Mail.** A fenced outbox in D1: after the 202, the Worker leases the row with a random lease
+   token, re-checks the entry and the withdrawal ledger, takes the send budget, renders the mail
+   with links minted at the entry's current epoch (decision 6), and calls the provider through a
+   `MailTransport` port with no transaction open (AGENTS.md rule 9), the outbox id together with the
+   rendered epoch as the provider's idempotency key where it has one, and a timeout shorter than the
+   lease; the outcome write is fenced on the lease token. A retry after a revocation is therefore a
+   new send, a duplicate that at-least-once delivery allows, rather than one the provider drops or
+   rejects. The pre-send re-check cancels a mail whose entry is gone, a `confirm` mail whose entry
+   is no longer PENDING or whose confirmation token is no longer the entry's live one, and a
+   `beta_update` whose entry is not CONFIRMED. A ledger row that applies to the entry (decision 10)
+   cancels every mail, except that an `unsubscribed` row lets through the `confirm` mail of a
+   pending re-join, which the re-join needs while the row is held (decision 6); the entry check
+   still cancels that mail once the re-join is cancelled, because the entry is then UNSUBSCRIBED and
+   its token superseded. The maintainer's revocation leaves the re-join pending and its token valid,
+   so its mail is sent with links at the new epoch. The per-address budget bounds how many
+   confirmation mails re-joins can bring to an unsubscribed address. A cron re-dispatches due rows
+   and expired leases with exponential backoff and jitter until a 23-hour give-up. Delivery is at
+   least once: a duplicate mail stays possible after a crash, and the links of both copies work
+   unless a revocation between the attempts retired the first copy's. Budgets per address, network
+   prefix, IP and in total, and a send budget over a rolling 24 hours and a rolling 31 days, counted
+   at send time, with a share reserved for confirmation mail. Two mail kinds: `confirm` and
+   `beta_update` (queued by hand by the maintainer through the outbox, never sent from a personal
+   mailbox, never automated). Every mail carries `List-Unsubscribe`, `List-Unsubscribe-Post` and a
+   manage link; plain text plus minimal HTML, with no remote image, tracking pixel or click
+   tracking. Only the chosen provider's adapter and a capture transport exist, and the capture
+   transport refuses to run on the production origin.
+10. **Withdrawal ledger and restore.** A mandatory hash-only ledger (`erased`, `unsubscribed`,
+    `suppressed`; the address hash, its version and the row's time only) outlives the entries it
+    withdraws. An `erased` or `unsubscribed` row applies only to an entry created before the row was
+    written, so a new sign-up after an erasure or after an unsubscribed entry's purge is an ordinary
+    new entry; a `suppressed` row applies to every entry of its address. Every unsubscribe in normal
+    operation that starts an UNSUBSCRIBED period, one that ends a pending re-join included, writes
+    its address's `unsubscribed` row afresh with its own time; a repeated unsubscribe of an
+    UNSUBSCRIBED entry only extends the row's expiry and changes neither the row's time nor the
+    entry's `purge_after`, so a leaked path cannot prolong the entry's retention. The row is thus
+    kept for the D1 Time Travel window plus one day after the latest unsubscribe (MW-Q15), its time
+    is the start of the current UNSUBSCRIBED period, and the export holds every unsubscribe made
+    after any restore point that the window still allows. A configuration check refuses a ledger
+    period shorter than the window plus one day; when the window grows (Workers Free to Paid), the
+    expiry of every existing row is extended to the new window first; and the restore tool refuses a
+    restore point earlier than the latest change of the address-hash version. Every Time Travel
+    restore runs a procedure under maintenance mode (a Worker secret, never a D1 row, because the
+    restore rewinds D1):
+    1. export the ledger and, for every entry whose epoch is above 1 or that is a pending re-join,
+       its id, its `manage_epoch` and whether it is a pending re-join;
+    2. restore, and replace the restored ledger with the exported one;
+    3. raise each exported entry that still exists to the larger of its restored and exported
+       `manage_epoch` (its *raised epoch*);
+    4. re-apply the ledger, each row to the entries it applies to (delete the entries of `erased`
+       rows, suppress those of `suppressed` rows, unsubscribe those of `unsubscribed` rows), and end
+       every other pending re-join that the restore brought back as an unsubscribe ends one
+       (decision 6), cancelling their mail;
+    5. run the retention cleanup, which deletes every entry whose period has ended, including one
+       that retention deleted after the restore point;
+    6. cancel every outbox row created before the restore point that is still pending or sending,
+       then re-open.
+
+    Every entry that is UNSUBSCRIBED after step 4 moves to one past its raised epoch when the export
+    lists it as a pending re-join (the epoch of the links in its latest mail), and otherwise keeps
+    its raised epoch; this replaces decision 6's increment, which would count from the restored
+    epoch. Step 4 keeps the exported rows as they are and writes a row only where an entry it leaves
+    UNSUBSCRIBED has none: for a re-join it ends, at the restore's time taken from D1 in the same
+    statement, and for any other such entry, at its `unsubscribed_at`, each expiring as any
+    `unsubscribed` row does from its time, so a later restore cannot bring it back subscribed and
+    the row's time stays the start of its UNSUBSCRIBED period. No step extends retention: an entry
+    that step 4 unsubscribes keeps its restored `purge_after` when that is earlier than the
+    UNSUBSCRIBED period counted from the exported row it re-applies, or from the restore for a
+    re-join ended without such a row. Step 4 ends every restored pending re-join, even one whose
+    re-join was confirmed after the restore point, because the export cannot tell that confirmation
+    from one of a later re-join, and the restored confirmation token may be one that a cancellation
+    after the restore point superseded. A restore therefore loses every submission, confirmation and
+    follow-up answer made after the restore point, and every re-join pending at it, except where the
+    restored state already matches their result, and the people affected confirm or join again. It
+    never undoes an erasure, an unsubscribe or a suppression, never resends mail, never revives a
+    link that a re-join, a cancelled re-join or a revocation retired, or a confirmation token that a
+    cancellation superseded (decision 6), and never keeps an entry past its retention. Bumping every
+    entry's epoch instead would break the unsubscribe links of every mail already delivered. The
+    epoch export is handled as an export (decision 12, PRIV-7).
+11. **Secrets and logs.** Versioned JSON key rings as Worker secrets, set by the maintainer, never in
+    GitHub, distinct for the preview and production Workers; the Turnstile widget is restricted to
+    the site's hostnames. One structured log line per request (`route`, `outcome`, `code`,
+    `durationMs`, `requestId`); never an address, token, IP address, user agent, challenge token,
+    answer or full URL.
+12. **Tools instead of an admin interface.** Export, erasure, `beta_update` queueing, status counts,
+    link revocation (an epoch bump, decision 6) and the restore procedure are scripts that the
+    maintainer runs with a token scoped to the marketing account and D1; exports are written only
+    outside the git work tree, and the tools print counts, never addresses or tokens.
+
+*Maintainer decisions recorded here (2026-12-16; not reopened).*
+
+- **Retention (MW-Q15).** Accepted with confirmed entries kept 12 months instead of the proposed
+  18; the other proposed defaults stand:
+
+  | Data | Retention |
+  |---|---|
+  | PENDING entry and its token | 7 days after the last token was issued |
+  | CONFIRMED entry, answers and consent events | 12 months after the last confirmation or follow-up answer |
+  | UNSUBSCRIBED entry | 30 days |
+  | Outbox parameters | wiped at the terminal state; metadata 30 days |
+  | Idempotency records and rate counters | 24 hours, at most 48 |
+  | Ledger rows `erased` and `unsubscribed` | the D1 Time Travel window plus one day after the latest withdrawal of the address |
+  | Ledger rows `suppressed` | 12 months |
+  | Funnel aggregates | 24 months |
+  | Worker logs | at most 7 days; no personal data written by the Worker |
+  | D1 Time Travel | 7 days (Workers Free) or 30 days (Workers Paid); erased data survives in Cloudflare's history for this window, disclosed in the privacy notice (PRIV-8); a restore follows decision 10 |
+  | Exports | deleted after use; never committed or mailed (PRIV-7) |
+
+  Requirements: every period is configurable; a scheduled cleanup enforces it; sending or opening
+  a mail never extends it; an unsubscribe stops further mail at once, whatever the cleanup
+  schedule (the ledger row, the cancelled outbox rows and the dispatcher's pre-send re-check),
+  and after it only a confirmation mail that a new submission requests can reach the address
+  until the address is confirmed again (decision 9);
+  suppression and erasure records are minimised (hash only, no event, no proof); the restore
+  safeguards of decision 10 keep deleted or unsubscribed entries from returning; expiry
+  boundaries, cleanup idempotency and backup restoration are tested; the final privacy notice
+  states the policy as implemented. The final policy has legal review in MW.8 before the public
+  launch; that review does not block MW.4.
+- **Consent proof (MW-Q16).** The hash-only ledger only: no pseudonymised proof of consent or
+  withdrawal outlives the entry (an erasure removes it at once; an UNSUBSCRIBED entry's goes with
+  the entry after its 30 days, or at a re-join, decision 7); only the hash-only ledger remains,
+  until counsel advises otherwise. A consent record holds the notice version and the hash of the
+  exact consent sentence, the form version, the purposes (the design-partner purpose only when its
+  checkbox was ticked), and the times of `submitted`, `confirmation_sent` (with the mail template
+  version and the provider's message id) and `confirmed`; no raw IP address and no user agent. The
+  build fails when the consent text or a mail template no longer hashes to its registered version.
+- **D1 location (MW-Q19).** The production database uses the `apac` location hint, disclosed in the
+  privacy notice without any residency claim. The location cannot change without migrating the
+  data.
+- **Mail provider (MW-Q22).** Cloudflare Email Service on the Workers Paid plan, its monthly send
+  budget capped at the plan's included 3,000 mails, if MW.6's checks pass (consent mail permitted at
+  the service's release status, a data-processing agreement, `beta_update` mail permitted, bounce
+  and complaint notifications); otherwise Amazon SES in `ap-south-1`. Never Resend, and never a
+  `notify.*` domain. The recurring cost starts only at MW.6, with the maintainer's own account
+  action.
+- **Legal text (MW-Q26).** The maintainer drafts the privacy notice, terms and consent text (a first
+  draft may be prepared for the maintainer); counsel reviews; counsel is engaged early.
+- **Public waitlist (MW-Q27).** No precondition beyond the waitlist's own launch criteria, an
+  independent APPROVE on the launch record and the maintainer's explicit approval; no real sign-up
+  is accepted before then.
+
+*Exception A: Turnstile, an unpinned third-party script (AGENTS.md section 4).*
+
+- **What is excepted.** Cloudflare Turnstile's `api.js` is loaded at run time from
+  `challenges.cloudflare.com`. It cannot be pinned to a version, locked, hashed or covered by
+  subresource integrity, and it executes in the page's origin, which AGENTS.md sections 2.1, 4.2
+  and 15 otherwise forbid for a dependency. It is the only control against distributed bots that
+  would spend the mail budget on victims' addresses.
+- **Scope.** The routes `/` and `/early-access` only, and only after the visitor focuses the form;
+  no other page, including `/confirm` and `/manage` (whose expired-link states link to
+  `/early-access` instead of embedding a form). On those two routes only, `script-src` adds
+  `https://challenges.cloudflare.com` and `frame-src` becomes that origin; every other directive
+  stays as on the rest of the site (no `'unsafe-inline'`, `'unsafe-eval'` or `'unsafe-hashes'`).
+  The server-side `siteverify` call is made by the Worker with `TURNSTILE_SECRET`.
+- **Threat model.** (a) A compromised or malicious `api.js`, through a Cloudflare compromise, runs
+  as the page: it can read the address being typed, change the form or submit on the visitor's
+  behalf, and send what it reads to its own frame. (b) Challenge-solving farms or replayed tokens
+  bypass the challenge. (c) Turnstile is unavailable or blocked by the browser. (d) Cloudflare
+  processes the visitor's IP address and browser signals for the challenge. (e) The allowance
+  weakens the site's CSP.
+- **Mitigations.** The same vendor already hosts the static site, the Worker, D1 and the domain's
+  DNS, so Turnstile adds no new party to the trust boundary, only a new code path into the page.
+  The pages it loads on hold no token, secret or cookie (the Worker sets no cookie; confirmation
+  and manage tokens are used only on pages that never load it). `connect-src 'self'` everywhere.
+  The token is verified server-side, valid 300 seconds and single use; the `siteverify`
+  `idempotency_key` is an HMAC over the `Idempotency-Key` and the request fingerprint, so a solved
+  token cannot carry another body; the widget is restricted to the site's hostnames; any failure is
+  a refusal (403, or 503 with nothing stored). Turnstile is not relied on alone: double opt-in and
+  the per-address, per-prefix, per-IP and global budgets stop human list-bombing and quota
+  exhaustion. The service is recorded through AGENTS.md section 4.1 admission in
+  `docs/dependency-review.md` in MW.4 (identity, terms, data role, CSP allowance).
+- **Residual risks.** A Cloudflare compromise can read and alter what visitors type on the two form
+  routes while it lasts. Cloudflare can change the script without notice and break the form;
+  submissions then fail closed until the change is handled. Visitors who block
+  `challenges.cloudflare.com` cannot join. Cloudflare's own role for challenge data, and any storage
+  the widget uses, are disclosed in the privacy notice (counsel confirms, MW-Q26). The widget's
+  accessibility is Cloudflare's.
+- **Verification.** SEC-1 (`csp.ts` against the reviewed inline-hash list), SEC-2
+  (`givenAnyPage_whenLoaded_thenNoCspViolation`, with the Turnstile stub in MW.4 and with
+  Cloudflare's test sitekey on the preview in MW.5), SEC-3
+  (`givenFormRoute_whenFocused_thenOnlyTurnstileOriginRequested`,
+  `givenAnyPage_whenLoaded_thenNoThirdPartyRequest`), SEC-11 (no `TURNSTILE_SECRET` in the tree,
+  CI or `dist/`), and the failure tests `givenTurnstileScriptBlocked_whenSubmitting_thenNoRequestAndRetryMessage`,
+  `givenSiteverifyUnreachable_whenSubmitting_thenServiceUnavailableAndNothingStored`,
+  `givenDuplicateChallengeToken_whenSubmitting_thenForbidden` and
+  `givenIdempotencyKeyWithDifferentBody_whenSubmitting_thenConflict`. To be verified in MW.4 and MW.5
+  before they are relied on: the `idempotency_key` semantics, the hostname restriction, the real
+  script size (ceiling 80 KB), whether Turnstile needs a different `Referrer-Policy` or
+  `Permissions-Policy`, its behaviour under COOP and a hashed CSP, and whether it uses storage. The
+  launch criteria require zero CSP violations with the real Turnstile on the production origin.
+- **Owner, review and removal.** Owner: the maintainer. Review: at MW.4's security review, at
+  MW.9's launch review, on any Cloudflare security advisory about Turnstile or any CSP violation it
+  causes, and in any case by 2027-03-16. Removal: when the waitlist form is retired; when a
+  first-party challenge or another approved control replaces it; or when Cloudflare offers a
+  versioned script that can be pinned by integrity, which then replaces the exception with an
+  ordinary admission.
+
+*Exception B: the one-click unsubscribe token in a URL path (AGENTS.md section 11).*
+
+- **What is excepted.** AGENTS.md section 11 forbids secrets in query strings, and a bearer token
+  in a URL path has the same exposure. RFC 8058 requires the `List-Unsubscribe` header to carry an
+  HTTPS URL that a mailbox provider `POST`s to without any other credential, and large mailbox
+  providers' sender requirements ask for it, so the token that authorises the unsubscribe must be
+  in the URL. It is in the path, never in a query string.
+- **Scope.** The route `POST /api/v1/waitlist/unsubscribe/{oneClickToken}` only, with the token
+  format `u1.<keyVersion>.<entryId>.<epoch>.<mac>`. The route accepts only the body
+  `List-Unsubscribe=One-Click` (`application/x-www-form-urlencoded` or `multipart/form-data`) and is
+  exempt from the `Origin` check, because a mailbox provider's server sends it; the only other
+  exempt route is MW.6's provider-events route, which a provider signature authenticates instead.
+  Every other route keeps the check. The token grants exactly one action, unsubscribing its
+  entry; the erasure route refuses it. Every other token stays in fragments and request bodies.
+- **Threat model.** The path can be recorded by Cloudflare's invocation logs, the mail provider's
+  logs, the recipient's mailbox provider and mail-security scanners, and in forwarded mail. Whoever
+  obtains it can unsubscribe that one entry. A forged or altered token, a token for another entry, or
+  a link prefetch by a scanner must achieve nothing.
+- **Mitigations.** The token is a purpose-bound MAC over the entry id and its epoch, separated from
+  the manage token by its label, verified in constant time; it cannot erase, confirm, read or change
+  anything else, and its response reveals nothing about the entry. Only a `POST` with the exact body
+  acts, so `GET` prefetches change nothing. The token is revoked when its key version retires or the
+  entry's epoch moves past it (decision 6): at the confirmation of a pending re-join (a PENDING
+  entry whose `unsubscribed_at` is set), at an unsubscribe that ends a pending re-join, and on the
+  maintainer's revocation at the recipient's request, never on a submission; a restore only raises
+  the epoch (decision 10). A path leaked from mail sent before an unsubscribe therefore cannot
+  unsubscribe a recipient who has joined again, and the re-join's confirmation mail, minted at the
+  epoch its confirmation sets, keeps a working unsubscribe for as long as the entry stays at that
+  epoch. The route is rate-limited (30 per 60 seconds per IP). The Worker never logs a path or
+  token; MW.5 verifies what Cloudflare's invocation logs capture and configures observability to
+  minimise it. An unsubscribe takes effect at once (ledger row, queued mail cancelled, pre-send
+  re-check).
+- **Residual risks.** The token has no time expiry. Anyone who sees a recipient's mail headers or a
+  log that holds the path can unsubscribe that recipient; the recipient can join again through a
+  fresh double opt-in, whose confirmation retires the leaked path while the confirmation mail's own
+  links keep working. Until that confirmation a path leaked from mail sent before the re-join can
+  cancel the re-join, once, because the cancellation retires that path's epoch. An observer who
+  keeps reading new mail headers or logs can keep unsubscribing the recipient, and the maintainer's
+  revocation does not stop that. After a Time Travel restore, every re-join that was pending at, or
+  submitted after, the restore point is lost, unless the restored state already matches its result,
+  and the recipient joins again; the links of a lost re-join's earlier mail may then answer
+  invalid-link while its address stays unsubscribed, and no retired link comes back (decision 10).
+  Logs outside the Worker's control (the provider's and Cloudflare's) may keep the path for their
+  own retention, disclosed in the privacy notice. Access to Cloudflare's logs already implies access
+  to the account, which grants more than an unsubscribe.
+- **Verification.** SEC-8 (`givenMissingOrigin_whenPostingJson_thenForbidden`; the exception on its
+  route only), SEC-10 (`givenOneClickToken_whenErasing_thenInvalidLink`), SEC-5
+  (`givenSentinelValues_whenFlowRuns_thenNoLogLineOrColumnContainsThem`), PRIV-3
+  (`givenOneClickPost_whenListUnsubscribeBody_thenUnsubscribedWithoutOriginHeader`),
+  `givenManageLinkWithOldEpoch_whenUnsubscribing_thenInvalidLink`, and, added by this ADR for MW.4,
+  `givenUnsubscribeDuringLease_whenDispatcherRechecks_thenMailCancelled`,
+  `givenPendingRejoin_whenConfirmMailDispatched_thenSentDespiteUnsubscribedLedgerRow`,
+  `givenCancelledRejoin_whenItsConfirmMailDispatched_thenCancelled`,
+  `givenUnsubscribedLedgerRow_whenBetaUpdateDispatched_thenCancelled`,
+  `givenRevokedPendingRejoin_whenConfirmMailDispatched_thenSentWithLinksAtNewEpoch`,
+  `givenRejoinedAfterUnsubscribe_whenOldOneClickTokenPosted_thenInvalidLinkAndEntryStaysConfirmed`,
+  `givenRejoinedAfterUnsubscribe_whenOldManageTokenErases_thenInvalidLinkAndEntryKept`,
+  `givenRejoinConfirmed_whenOneClickTokenFromItsConfirmationMailPosted_thenUnsubscribed`,
+  `givenPendingRejoin_whenNextEpochOneClickTokenPosted_thenRejoinCancelled` (the confirmation
+  mail cancelled and the confirmation token superseded),
+  `givenCancelledRejoin_whenOldEpochOneClickTokenPosted_thenInvalidLink`,
+  `givenRejoinConfirmed_whenLedgerRead_thenNoUnsubscribedRowForAddress`,
+  `givenSubmissionForAnyState_whenProcessed_thenEpochUnchanged`,
+  `givenMaintainerRevocation_whenOldOneClickTokenPosted_thenInvalidLink`,
+  `givenPendingRejoinRevoked_whenEitherEarlierEpochTokenPosted_thenInvalidLink` (parameterised over
+  both epochs; the confirmation token still confirms),
+  `givenRestoreBeforeRejoinConfirmation_whenRestoreCompletes_thenOldEpochLinksStayInvalid` and
+  `givenRejoinConfirmedAfterRestorePoint_whenRestoreCompletes_thenUnsubscribedAndLatestMailLinksAnswer`
+  (decision 10); in MW.6,
+  `givenSentConfirmation_whenHeadersInspected_thenListUnsubscribeAndPostPresent`, DKIM coverage of
+  both unsubscribe headers in a captured received header, and a working one-click unsubscribe at
+  Gmail. MW.5 records what the invocation logs capture.
+- **Owner, review and removal.** Owner: the maintainer. Review: at MW.4's security review, at MW.6
+  when real mail starts, at MW.9's launch review, and in any case by 2027-03-16. Removal: when the
+  waitlist stops sending mail, or when a successor to RFC 8058 that mailbox providers accept no
+  longer needs a bearer secret in the URL.
+
+*Threat model.*
+
+| # | Threat | Mitigations | Residual risk | Criteria |
+|---|---|---|---|---|
+| 1 | A compromised build dependency | Lock file from the public registry, `npm ci --ignore-scripts`, signature and audit gates, licence allowlist, SBOM; refused outputs; deploy from an empty directory of reviewed build output; zero runtime npm dependencies in the Worker | A malicious package that passes every gate ships until detected | SEC-12, SEC-13 |
+| 2 | A Workers Scripts Edit token deploys code that reads D1 and the key rings through the bindings, including the preview job's token reaching the production Worker if tokens cannot be scoped per script | One protected environment with a required reviewer, `workflow_dispatch` only, step allowlist, isolation test, token expiry and rotation; encryption does not help here (deployed code reads both) and protects exports, Time Travel snapshots and leaked D1 credentials instead | A reviewer who approves a malicious change; per-script scoping is verified in MW.5 | SEC-11, SEC-14, SEC-17 |
+| 3 | Turnstile or Cloudflare compromise on the form routes | Exception A | Exception A | SEC-1 to SEC-3, SEC-16 |
+| 4 | List-bombing and mail-quota exhaustion | Double opt-in; per-address, per-prefix, per-IP and global caps; rolling send budgets counted at send time with a reserved share for confirmation mail; the monthly cap; the Workers spending limit | A determined attacker can delay legitimate confirmation mail until the budget window frees | MW.4's budget tests (`givenFourthConfirmationForSameAddressToday_whenSubmitting_thenAcceptedWithoutMail`, `givenGlobalSendBudgetReached_whenSubmitting_thenStoredAndMailDeferred`, `givenMonthlyCapReached_whenDispatching_thenNoSendBeyondCap`) and MW.6's breaker rehearsal |
+| 5 | Token leakage through request logs, mail headers or forwarded mail | Exception B; the epoch rules of decision 6 (a confirmed or cancelled re-join and the maintainer's revocation retire older links, and a re-join's confirmation mail is minted at the epoch its confirmation sets) | Exception B; a forwarded mail's manage link lets its holder unsubscribe or erase that entry (decision 6) | SEC-5, SEC-8, SEC-10, SEC-16 |
+| 6 | Personal data on the public preview | Test-domain addresses only, daily purge, capture transport only, no real mail binding, own D1 and key rings | None known while the checks pass | SEC-18 |
+| 7 | Same-site exposure after the rebrand | Separate registrable domains for the marketing site and the product (MW-Q21); no marketing record under the product's domain | A future decision to share a domain needs a new same-site analysis (ADR-039) | SEC-15, SEC-19 |
+| 8 | A restore undoing withdrawals, resending mail or reviving retired links | The withdrawal ledger, the maintenance-mode restore procedure with its max-epoch re-application and its retention cleanup before re-opening (decision 10), rehearsed on the preview by someone other than its author | Mail already in flight at an erasure can still be delivered once (disclosed); every submission, confirmation and follow-up answer after the restore point, and every re-join pending at it, is lost unless the restored state already matches its result, and the people affected confirm or join again (decision 10) | PRIV-9, SEC-10 |
+
+*Acceptance criteria.* The identifiers are those of the marketing programme's security, privacy,
+accessibility and performance requirements; the security and privacy ones this ADR relies on are:
+SEC-1 no unsafe CSP keyword, inline scripts by reviewed hash only; SEC-2 zero CSP violations on
+every page; SEC-3 no third-party request except Turnstile, on the form routes after focus; SEC-4 the
+Worker sets no cookie; SEC-5 no personal data in logs; SEC-6 no raw address, IP address, user agent,
+token or free text in D1; SEC-7 4 KiB body limit while streaming, unknown fields rejected, exact
+routes; SEC-8 `Origin` and `Sec-Fetch-Site` checks, the one-click exception on its route only and
+the signature-authenticated provider-events route (SEC-20) the only other exemption; SEC-9
+byte-identical answers whatever the address's state; SEC-10 token strength, single use,
+constant-time MACs, fragments removed, one-click cannot erase; SEC-11 secrets only as Worker
+secrets; SEC-12 no runtime npm module in the Worker, bundle at most 50 KB; SEC-13 the docs-site
+supply-chain gates and the Wrangler and workerd admission; SEC-14 deploy-credential isolation;
+SEC-15 nothing under the product's registrable domain; SEC-16 both exceptions recorded here with
+owner, review date and removal condition; SEC-17 account hardening and token rotation; SEC-18 no
+real data or mail on the preview; SEC-19 production reachable only on its domain; SEC-20 provider
+events accepted only with a valid signature; SEC-21 mutating routes refuse service under maintenance
+mode or a stale schema; PRIV-1 versioned notice, terms and consent text before any real sign-up;
+PRIV-2 retention jobs; PRIV-3 unsubscribe by link and one-click, erasure of every store; PRIV-4
+complete consent events; PRIV-5 no answers before confirmation; PRIV-6 no remote image, pixel or
+click tracking in mail; PRIV-7 exports refuse the work tree and never print addresses; PRIV-8 the
+notice discloses processors, locations, provider retention, the Time Travel window, the
+in-flight-mail caveat and the ledger's retention; PRIV-9 a restore never undoes a withdrawal or
+resends mail. This ADR extends SEC-10 with the epoch revocation of decision 6, and PRIV-9 with
+keeping retired links retired (decision 10).
+
+| Design element or exception | Criteria | Verified in |
+|---|---|---|
+| Static site, CSP and headers (1) | SEC-1, SEC-2, SEC-3 | MW.2 (content pages), MW.4 (form routes), MW.5 (preview), MW.9 (production) |
+| Supply chain of the site and the Worker (1, 2) | SEC-12, SEC-13 | MW.2, MW.4 |
+| Same-origin Worker, guards and error contract (2, 8) | SEC-4, SEC-7, SEC-8, SEC-9 | MW.4; SEC-4 again after each deploy (MW.5) |
+| Separate registrable domain (2) | SEC-15, SEC-19 | MW.5, MW.6 |
+| Dedicated account and deploy credentials (3) | SEC-14, SEC-17 | MW.5 |
+| Schema check, maintenance mode and rollback (3, 10) | SEC-21 | MW.4, MW.5 |
+| Separate preview (4) | SEC-18 | MW.4 (the refusal), MW.5 |
+| Encrypted data in D1, no raw identifiers (5) | SEC-5, SEC-6, SEC-11 | MW.4, MW.5 |
+| Purpose-bound tokens and epoch revocation (6) | SEC-10 | MW.4 (including exception B's re-join, cancellation, ledger, no-change-on-submission and revocation tests) |
+| Double opt-in and consent records (7, MW-Q16) | PRIV-1 (mechanism), PRIV-4, PRIV-5 | MW.4; PRIV-1 text in MW.8 |
+| Mail outbox, pre-send re-check, budgets and templates (9) | PRIV-3, PRIV-6, SEC-20 | MW.4 (outbox, budgets), MW.6 (provider, templates, bounce path) |
+| Retention (MW-Q15) | PRIV-2, PRIV-8 | MW.4 (mechanism, configurable values, the decided defaults), MW.8 (legal review of the final policy, production `vars` equal to the decided values, the notice) |
+| Unsubscribe and erasure (7) | PRIV-3 | MW.4; one-click at Gmail in MW.6 |
+| Withdrawal ledger and restore (10) | PRIV-9, SEC-10 | MW.4 (tests, including the epoch re-application and the restored re-joins), MW.5 (drill on the preview) |
+| Secrets and logs (11) | SEC-5, SEC-11 | MW.4, MW.5 |
+| Export and tools (12) | PRIV-7 | MW.4 |
+| D1 location (MW-Q19) and mail provider (MW-Q22) | PRIV-8, SEC-20 | MW.6, MW.8 |
+| Exception A, Turnstile | SEC-16, SEC-1, SEC-2, SEC-3, SEC-11 | MW.4 (review), MW.5 (real Turnstile on the preview), MW.9 |
+| Exception B, one-click path token | SEC-16, SEC-5, SEC-8, SEC-10, PRIV-3 | MW.4 (including the epoch-revocation tests), MW.5 (invocation logs), MW.6 (headers, DKIM, Gmail) |
+
+The MW-Q15 retention requirements add these MW.4 tests, beside the clock-injected test per table of
+PRIV-2: `givenEntryAtRetentionBoundary_whenCronRuns_thenDeletedOnlyFromBoundary` (parameterised
+per table), `givenRetentionCronRunTwice_whenSecondRunCompletes_thenNothingFurtherChanges`,
+`givenBetaUpdateSentToConfirmedEntry_whenRetentionComputed_thenPurgeAfterUnchanged` and
+`givenRetentionPeriodsConfigured_whenCronRuns_thenConfiguredPeriodsApplied`; backup restoration is
+covered by `givenRestoreBeforeUnsubscribe_whenLedgerReapplied_thenEntryUnsubscribedAndNoMailQueued`,
+`givenRestoreBeforeErasure_whenLedgerReapplied_thenEntryGone`,
+`givenRestoredOutboxRows_whenRestoreCompletes_thenCancelled`,
+`givenRestoreBeforeRejoinConfirmation_whenRestoreCompletes_thenOldEpochLinksStayInvalid`,
+`givenRejoinConfirmedAfterRestorePoint_whenRestoreCompletes_thenUnsubscribedAndLatestMailLinksAnswer`,
+`givenRejoinCancelledThenRejoinConfirmedAfterRestorePoint_whenRestoreCompletes_thenRestoredTokenSuperseded`,
+`givenPendingRejoinAtRestorePoint_whenRestoreCompletes_thenRejoinEndedAndLatestMailLinksAnswer`,
+`givenLedgerRowDeletedAfterRestorePoint_whenRestoreCompletes_thenRestoredLedgerEqualsExport`,
+`givenEntryPurgedByRetentionAfterRestorePoint_whenRestoreCompletes_thenDeletedBeforeReopen`,
+`givenEntryUnsubscribedByRestore_whenPurgeAfterComputed_thenNotLaterThanRestoredValue`,
+`givenRestoreBeforeRevocation_whenRestoreCompletes_thenRevokedLinksStayInvalid`,
+`givenRejoinConfirmedBeforeRestorePoint_whenLedgerReapplied_thenEntryStaysConfirmed` and
+`givenRestorePointBeforeHashVersionChange_whenRestoreRequested_thenRefused`. Decisions 7, 9 and 10
+also add `givenErasedAddressResubmitted_whenConfirmMailDispatched_thenSent`,
+`givenUnsubscribedEntryPurgedWhileLedgerRowHeld_whenResubmitted_thenConfirmMailSent`,
+`givenRepeatedUnsubscribe_whenProcessed_thenOnlyLedgerRowExpiryExtended`,
+`givenRepeatedUnsubscribe_whenRestoreReappliesRow_thenPurgeAfterCountedFromFirstUnsubscribe`,
+`givenRestoreLeavesUnsubscribedEntryWithoutRow_whenStepFourRuns_thenRowWrittenAtUnsubscribedAt`,
+`givenLedgerPeriodShorterThanTimeTravelWindow_whenConfigChecked_thenRejected`,
+`givenUnsubscribedPendingEntry_whenEarlierConfirmationTokenPosted_thenExpiredLink`,
+`givenRejoinSubmitted_whenProcessed_thenEarlierAnswersAndConsentEventsDeleted` and
+`givenRevocationBetweenAttempts_whenRetried_thenIdempotencyKeyIncludesRenderedEpoch`.
+
+*Deferred unless demonstrably required* (the maintainer's list of 2026-12-15, each a separate
+reviewed step if ever needed): an admin dashboard; advanced attribution; newsletter automation;
+automated beta invitations; lead scoring; product analytics; automated re-permission campaigns;
+dogfooding; generic site-kit extraction; additional email provider implementations. Also left out
+of the launch scope, with no loss of security, privacy, consent or integrity: a second provider
+adapter, an "already on the list" notice mail, re-permission and digest mails, free-text answers,
+per-entry source attribution, a re-keying tool before a rotation needs one, and a timing-regression
+test (the byte-identical response test is the control).
+
+*Consequences.* Marketing adds one Worker, two D1 databases and one mail provider in an account
+that holds nothing of the product; a Cloudflare outage takes the site and the waitlist down
+together, with nothing accepted and nothing lost, and no failover. The waitlist proves locally and
+on the preview (MW.4, MW.5) before any real sign-up is accepted, and the public waitlist opens
+only after its own launch criteria, an independent APPROVE and the maintainer's explicit approval;
+joining it grants no access to the beta. The Worker's tests run with `node --test` over a D1
+adapter on `node:sqlite`, whose stability in Node 26 is "Release candidate", plus one integration
+suite on `wrangler dev --local`. The two exceptions stay open until their removal conditions are
+met and are reviewed on their dates. Facts about Cloudflare, D1, Turnstile and the mail providers
+that this design depends on are verified by the step that relies on them (MW.4 to MW.6), not
+assumed from this ADR.
+
+## ADR-043: Brand registry and brand-bearing wire identifiers
+
+**Status.** Proposed (2026-12-16), drafted by step MW.0b of the marketing programme; step MW.1
+implements the registry, and the brand-neutral wire-identifier steps WI.1 to WI.3 and the rebrand
+release implement the migrations. The registry's single source (MW-Q04), the frozen API key prefix
+(MW-Q03.5), the migrations and their sequencing (MW-Q03.1 to MW-Q03.4 and MW-Q03.8) were decided by
+the maintainer on 2026-12-15, and the shared visual identity on the dashboard (MW-Q24) on
+2026-12-16; this ADR records those decisions and does not reopen them. It becomes Accepted when the
+maintainer accepts it; the open questions below stay open until the maintainer answers them.
+
+*Context.* The product name is provisional (decision #72) and the maintainer asked for one
+cross-surface brand registry consumed by the marketing site, the documentation site, the dashboard,
+the backend's email templates and the Keycloak theme (decision #73), so that a rebrand is one
+change. Today the name is spread across those surfaces, and some brand-bearing values are not copy:
+they are wire contracts, issuer identifiers, or labels bound into stored ciphertext and database
+objects. No external customer holds a key, token, session or receiver integration yet, so a
+contract change is cheapest now; a binding that is not customer-visible gains nothing from a rename
+and can break stored data.
+
+*Decision.*
+
+1. **One registry.** `brand/brand.json` is the single source of brand values (MW-Q04, decided
+   2026-12-15), validated by a schema. Every surface reads generated or asserted outputs:
+   `docs-site/src/brand.ts` is generated from it with the same exports, `frontend/src/lib/brand.ts`
+   replaces the dashboard's literal name, `deploy/keycloak/bin/render-realm.py` substitutes the
+   realm and client display names and the SMTP sender display name, the backend's
+   `common/Brand.java` is generated from or asserted equal to it, and the email `product-name` and
+   `from-name` defaults come from it. ADR-039's sentence that every brand value is in
+   `docs-site/src/brand.ts`, and D-DD29, are reworded in MW.1 to name the registry as the source.
+2. **One token source.** The registry's directory also holds the design-token source that builds the
+   CSS custom properties of the marketing site, the documentation site and the dashboard, with one
+   internal prefix, `--hr-`, on all three (an internal identifier, kept). The token build is
+   deterministic, a committed output that differs from a fresh build fails CI, and every contrast
+   pair is checked in both themes. The dashboard adopts the shared colour tokens and typefaces in a
+   separate, independently reviewed dashboard pull request before the marketing screenshots are
+   captured (MW-Q24, decided 2026-12-16). Its source is the MW.1 registry; it adopts the marketing
+   site's carbon-and-paper palette with its cyanotype accent and the typefaces Atkinson
+   Hyperlegible Next and JetBrains Mono, after verifying their coverage, licence, loading and
+   bundle-size impact. It preserves dark-first, light and system themes, the semantic colours of
+   delivery success, failure, retries and warnings, information density, readability and
+   usability, accessibility and contrast, responsive behaviour and the performance budgets, and
+   leaves navigation, workflows and functionality unchanged. The existing dashboard regression,
+   accessibility and end-to-end tests pass; no brand value is hard-coded in new components, so the
+   change stays compatible with the rebrand; the DD.3 deterministic screenshots are recaptured
+   after the pull request is approved. It blocks neither MW.3 nor MW.4 and does not disrupt
+   Phase 9 qualification. The documentation site adopts the colours first and the typefaces only
+   after a measured budget check.
+3. **Five categories of brand-bearing identifiers**, each with its own rule:
+   - *Internal implementation identifiers* (the `com.hookrelay` package, the `hookrelay.*`
+     configuration tree and `HOOKRELAY_*` variables, meter and alert names, systemd units and host
+     paths, image names, dashboard internals): kept; a rename has no customer-visible benefit and
+     breaks deployments, dashboards and alert routing. Image names and the signature-verification
+     identity follow a repository rename, not the brand, and verifiers then accept both identities.
+   - *Public API contracts*: the problem-type URN and the machine API challenge realm become
+     brand-neutral (decision 5); the API key prefix `hr_live_` is frozen (MW-Q03.5); the invitation
+     prefix `hri_` is open question 1; the Standard
+     Webhooks identifiers (`whsec_`, `webhook-id`, `webhook-timestamp`, `webhook-signature`, the
+     `v1,` scheme, the envelope fields) carry no brand and stay; the OpenAPI title and the public
+     hosts follow the registry and the rebrand release.
+   - *Authentication and issuer identifiers*: the console challenge realm becomes neutral with the
+     machine one; the Keycloak realm id and client ids are renamed at the auth-host move (decision
+     5); the opaque `__Host-hr_*` cookies are open question 1.
+   - *Persisted data and cryptographic bindings*: never renamed blindly (decision 4).
+   - *Customer-visible branding only* (dashboard copy, email names, Keycloak display names, the
+     documentation's prose, the OpenAPI title): moved behind the registry in MW.1. The licence's
+     title and SPDX reference are a legal decision of the copyright holder, not a string swap.
+4. **Frozen identifiers.** `brand/frozen-identifiers.json` lists each frozen value with its defining
+   path, its reason and the migration plan if a rename is ever forced: the API key prefix
+   `hr_live_` (its stored hash covers the whole key, prefix included, so a rename can only add an
+   accepted prefix); the AES-GCM AAD labels `hookrelay.endpoint.signing-secret` and
+   `hookrelay.notification.email-content` (a rename fails every stored secret's or message's tag
+   check; only a dual-read re-encryption job could move them); the advisory-lock label
+   `hookrelay.notification.email.budget` (mixed labels in a rolling deploy would let two locks guard
+   one budget); the audit GUC `hookrelay.audit_purge` and its trigger functions (append-only
+   migrations; a mismatch fails the purge closed); the hash binding of token prefixes; the backup
+   stanza and dump names (the archive chain and restores of existing backups); and the database,
+   broker and Compose names (persisted topology, grants and volumes). Until open question 1 is
+   answered, `hri_` and the `__Host-hr_*` cookies are provisional entries.
+5. **Decided migrations and their sequence** (MW-Q03.1 to MW-Q03.4 and MW-Q03.8, 2026-12-15):
+   - *WI.1, any release, no contract change*: the hard-coded realm path leaves the dashboard's BFF
+     and the Caddy matchers and comes from configuration; `scripts/check-keycloak-realm.py` asserts
+     that the realm id agrees in the realm file, the issuer and Caddy (MW-Q03.3).
+   - *WI.2, release N, additive*: console problems gain a stable `code` member (today's slug), and
+     the BFF matches `code` first, falling back to the URN (MW-Q03.1).
+   - *WI.3, release N+1*: problem `type` becomes `about:blank`, the BFF drops the URN fallback, and
+     the challenges become `ApiKey realm="api"` and `Bearer realm="console"` (MW-Q03.2); the OpenAPI
+     contract moves from 0.2.0 to 0.3.0, documented as a pre-onboarding change, and billing B.3's
+     429 problems are born neutral.
+   - WI.1 to WI.3 land before external beta onboarding and before billing B.3, each red-first with
+     BDD tests and its own independent review. They do not block marketing steps MW.1 to MW.5.
+   - *The rebrand release*, driven by the registry and allowed to follow external onboarding: the
+     domains (with a dual-host API for a period, since a `POST` cannot be redirected safely, and
+     permanent redirects for the documentation, dashboard and marketing hosts), the issuer host
+     together with the realm and client ids (values chosen then; one cut-over with a forced
+     re-login, re-sent links and passkey re-enrolment), new sending domains (whose DNS and
+     reputation restart), the webhook `User-Agent` (which stays `HookRelay-Webhooks/1` in v0.4.0
+     and changes with advance notice to customers, since one header value cannot be dual-accepted,
+     MW-Q03.4), and the copy. Mail queued before the release goes out under the old name until it
+     expires (at most 23 hours).
+6. **Checks.** A repository-wide brand check (`scripts/check-brand.py`, sharing its matcher fixtures
+   with the TypeScript check) fails on the product's name outside the registry and its generated
+   outputs, including names split by invisible characters; it allows frozen values by exact token,
+   and allows the values that a decided migration will remove as "migrating" with the step that
+   removes them. A rebrand rehearsal (nightly and on every change under `brand/`) builds every
+   surface with a sentinel brand and finds no old spelling in the built documentation, dashboard,
+   marketing site, rendered realm, email templates and backend constant. The change classifier
+   gains a `brand` class.
+
+*Open questions* (for the maintainer; none is decided by this ADR):
+
+1. **MW-Q03.6: the invitation prefix `hri_` and the `__Host-hr_*` cookies** (including
+   `__Host-hr_theme`). Recommended: freeze them, because they are opaque, cheap to change at any
+   time, and a host move resets the cookies anyway. Consequence: low.
+2. **The final name and its domains (MW-Q20, MW-Q21).** The registry is built for a name that is
+   not chosen yet; the rebrand release, the marketing domain and the neutral realm and client values
+   wait for it.
+3. **The neutral realm and client id values** are chosen at the auth-host move, not now.
+4. **Repository rename.** Whether the repository is renamed with the brand is not decided; if it
+   is, image names and the signature-verification identity change with it, and verifiers accept
+   both identities for a period.
+
+*Consequences.* A rebrand becomes one change to the registry plus the rebrand release's compatibility
+work; frozen identifiers never change, so stored secrets, queued mail, locks, triggers, backups and
+broker state survive it. Customers see two contract changes before onboarding (the problem `code`
+and `type`, and the challenge realms) and, later, the `User-Agent` with notice and the host move
+with a dual-host period. Every surface gains a generated brand module that must stay in step with
+the registry, which the brand check and the rehearsal enforce.

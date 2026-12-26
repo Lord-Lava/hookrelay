@@ -11,18 +11,17 @@ dependency_records = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dependency_records)
 
 CATALOG = '''[versions]
-spring-boot = "4.1.2"
+spring-boot = "4.1.4"
 google-java-format = "2.0.0"
 lombok = "1.18.48"
-rabbitmqAmqpClient = "5.34.0"
 apacheHttpClient5 = "5.6.5"
 
 [plugins]
 spring-boot = { id = "org.springframework.boot", version.ref = "spring-boot" }
 '''
-REVIEW = ('## Lombok 1.18.48\n## Security override: amqp-client\n## Admission review - httpclient5 5.6.5\n'
+REVIEW = ('## Lombok 1.18.48\n## Admission review - httpclient5 5.6.5\n'
           '## Netty decision\n')
-STACK = '| Lombok | 1.18.48 |\n| amqp-client | 5.34.0 |\n| httpclient5 | 5.6.5 |\n'
+STACK = '| Lombok | 1.18.48 |\n| httpclient5 | 5.6.5 |\n'
 FRONTEND = {'dependencies': {'next': '16.5.0'}, 'devDependencies': {'@types/node': '26.6.11'}}
 FRONTEND_ROWS = ('| Package | Version | Licence |\n|---|---|---|\n| `next` | 16.5.0 | MIT |\n'
                  '| `@types/node` | 26.6.11 | MIT |\n| `astro` | 7.5.1 | MIT |\n| `wrangler` | 4.173.1 | MIT OR Apache-2.0 |\n')
@@ -90,18 +89,18 @@ class DependencyRecordsTest(unittest.TestCase):
 
     def test_givenCatalogLibraryWithoutReviewRecord_whenChecked_thenFail(self):
         # Given
-        review = '## Lombok 1.18.48\n## Admission review - httpclient5 5.6.5\n## Netty decision\n'
+        review = '## Admission review - httpclient5 5.6.5\n## Netty decision\n'
 
         # When
         problems = self._check(review=review)
 
         # Then
         self.assertEqual(1, len(problems))
-        self.assertIn('amqp-client', problems[0])
+        self.assertIn('lombok', problems[0])
 
     def test_givenCatalogLibraryMissingFromStackVersions_whenChecked_thenFail(self):
         # Given
-        stack = '| Lombok | 1.18.48 |\n| amqp-client | 5.34.0 |\n'
+        stack = '| Lombok | 1.18.48 |\n'
 
         # When
         problems = self._check(stack=stack)

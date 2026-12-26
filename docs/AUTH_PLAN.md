@@ -305,7 +305,7 @@ the limits exceed 8,192 minus 1,536 MiB.
 
 | Service | Networks (fixed IPv4) | Memory limit, beta | Memory limit, staging | CPU limit | Source |
 |---|---|---|---|---|---|
-| caddy | ingress .10 (172.27.0.0/24), edge .10 (172.30.0.0/24) | 256 MiB | 256 MiB | none | R8.3 |
+| caddy | ingress .10 (172.27.0.0/24), edge .10 (172.30.0.0/24) | 256 MiB | 256 MiB | 0.50 (since 2026-12-16, CVE-2026-97044) | R8.3 |
 | backend | edge .20, data .20 (172.29.0.0/24), egress .20 (172.28.0.0/24) | 1,536 MiB | 1,536 MiB | none | R8.3 |
 | postgres | data .10, backup .10 (172.31.0.0/24) | 1,280 MiB (raised for the keycloak database in A.1) | 1,280 MiB | none | R8.3, A.1 |
 | rabbitmq | data .11 | 1,024 MiB | 1,024 MiB | none | R8.3 |
@@ -314,7 +314,7 @@ the limits exceed 8,192 minus 1,536 MiB.
 | prometheus | edge .50, data .50, obs .10 (172.33.0.0/24) | 384 MiB | 384 MiB | 0.50 | ADR-040 |
 | alertmanager | obs .20; alert-egress .20 (172.34.0.0/24) on the beta host only | 128 MiB | 128 MiB | 0.25 | ADR-040 |
 | grafana | obs .30 | 384 MiB | 384 MiB | 0.50 | ADR-040 |
-| **Sum of limits** | | **6,528 MiB** | **6,528 MiB** | 1.25 of 2 vCPU (monitoring only) | |
+| **Sum of limits** | | **6,528 MiB** | **6,528 MiB** | 1.75 of 2 vCPU (monitoring and Caddy) | |
 | **Left outside the limits** | | **1,664 MiB** for the kernel, page cache, Docker, containerd shims, sshd and the JVMs' memory outside their limits' accounting (at least 1,536 MiB is required) | **1,664 MiB** | | |
 
 Arithmetic: 256 + 1,536 + 1,280 + 1,024 + 1,024 + 512 = 5,632 MiB before ADR-040, plus 384 + 128 +
@@ -323,9 +323,11 @@ not measured use. Samples on 2026-12-12 (local Docker Engine 29.9.3, two live sm
 `docker stats` sample each, which the smoke prints together with the limits the engine applied):
 Prometheus 49 to 118 MiB, Alertmanager 19 to 31 MiB, Grafana 156 to 284 MiB (every data source but
 Prometheus disabled), so Grafana's 384 MiB has the least room. G-A4 of the R9.2 game day measures the real headroom under load (at least 512 MiB
-`available`). The CPU limits apply to the monitoring services only: on a burstable host
+`available`). The CPU limits apply to the monitoring services and Caddy: on a burstable host
 with a 40 % base, they keep Prometheus's compaction, Grafana's queries and Alertmanager's
-notifications from spending the credits the application needs. If G-A4 finds less than 512 MiB of
+notifications from spending the credits the application needs, and Caddy's half CPU (2026-12-16)
+confines a CPU-exhaustion attack on the TLS handshake (CVE-2026-97044, `docs/dependency-review.md`,
+"Image advisories of 2026-12-16") to the edge. If G-A4 finds less than 512 MiB of
 headroom, reduce in this order: follow Q-A05 for Keycloak (1,024 MiB is above its measured use);
 Prometheus to 256 MiB, keeping 15 days but measuring its head memory first; Grafana only after
 measuring it under use (284 MiB was sampled during the smoke's queries). Moving the monitoring off the host, or to `Standard_B4s_v2`,
@@ -832,7 +834,8 @@ authoritative for the details.
     Keycloak's mail client deserializes nothing, and no privileged local program is reachable.
   - Abuse: the four paths of D-A19 (registration, password reset, verification resend, email change).
     Keycloak throttles only the last two, per user (`emailResendCooldownSeconds`, 120 s since D-A26;
-    its default is 30 s); the user-initiated action lifespan stays at its default of 300 s;
+    its default is 30 s; since the upgrade to Keycloak 26.8.4 also password reset, one email per
+    user every 30 s); the user-initiated action lifespan stays at its default of 300 s;
     brute-force protection covers sign-in only; Resend's team rate limit (10 requests per second,
     SMTP included) caps the volume for every component that shares the team, which is one team for
     all environments. The risk on the beta and staging: Accepted (maintainer, 2026-12-12) (D-A19, D-A24:
@@ -2856,7 +2859,7 @@ Each question has a recommendation; the maintainer answers in the PR of the step
 | Q-A01 | Confirm the dashboard lives in this repository under `frontend/` (decision recorded as "accepted implicitly"). | Yes: one CI, one release, shared OpenAPI contract and docs lint; `frontend/README.md` already exists. | F.1 |
 | Q-A02 | Host names. The Azure DNS label gives one name (`<label>.<region>.cloudapp.azure.com`); separate `api.`, `app.`, `auth.` names need a registered domain. | Register a domain and use three sub-domains (separate origins isolate cookies and CSP; Keycloak cookies never reach the dashboard origin). Fallback with one name: Caddy path routing (`/v1/*` → backend, `/realms/*` and `/resources/*` → Keycloak, the rest → frontend); this changes what the API host answers for unmatched paths (no longer the backend's 401) and shares one cookie origin between Keycloak and the dashboard; not recommended. **DECIDED 2026-12-06**: registered domain `hook-relay.dev` with the three sub-domains (D-A14). | A.1 |
 | Q-A03 | Email delivery: Keycloak needs SMTP for verification and password reset; invitations and billing alerts would also send email. | Choose one transactional email provider with an SMTP relay, DKIM and SPF on the domain of Q-A02, and a data-processing agreement; until then run the console only on staging. Invitation emails stay a follow-up (Phase A shows a link). **ANSWERED 2026-12-12** (D-A19): Resend, one team for all environments; Keycloak through its SMTP relay on 465 (implicit TLS), the backend later over its HTTPS API, one API key per component; sending domains `notify.beta.hook-relay.dev` (beta), `notify.staging.hook-relay.dev` (staging, bounded verification windows, never during R9.2) and `notify.hook-relay.dev` (production, refused by `deploy.sh` until the edge controls of D-A19 exist: D-A24). The abuse risk of open registration and password reset is accepted by the maintainer for the beta and staging (D-A19); the resend cooldown is 120 s (D-A26). Security review: D-A21 (Keycloak's Java trust without eMudhra: the root removed and seven cross-certified intermediates blocked; the Trivy exception is approved after the CCADB check, and `deploy.sh` refuses SMTP while it is not); D-A22 (the file vault); D-A23 and D-A25 (pinned relay, egress 465 only). Resend's DPA and terms: reviewed and accepted by the maintainer on 2026-12-13 (D-A19); the retention of message content and Q-A08 stay open. | A.1 (beta) |
-| Q-A04 | The LICENSE decision is still pending in R8.7. | Decide before F.1 merges: npm dependency licence review (AGENTS.md section 4.1 item 5) needs the project's own licence; Keycloak (Apache-2.0) runs as a separate service and is compatible with any choice. | F.1 |
+| Q-A04 | The project's own licence, which R8.7 left open. | Decide before F.1 merges: npm dependency licence review (AGENTS.md section 4.1 item 5) needs the project's own licence; Keycloak (Apache-2.0) runs as a separate service and is compatible with any choice. **DECIDED 2026-12-05** (maintainer): HookRelay is proprietary, all rights reserved ([LICENSE](../LICENSE), SPDX `LicenseRef-HookRelay-Proprietary`); every admission checks its licence against proprietary hosted use ([dependency-review.md](dependency-review.md#hookrelays-own-licence--2026-12-05)). | F.1 |
 | Q-A05 | Keycloak's footprint on the B2ms VM (8 GiB shared with PostgreSQL, RabbitMQ, backend, Caddy, frontend and possibly the observability profile; Section 5.10 totals about 6.5 GiB of container limits plus observability). | Accept a 1 GiB limit for the beta, measure in A.1 and the game day (G-A4); if headroom is below 512 MiB, move the observability profile off the VM first, then consider Standard_B4ms. | A.1 |
 | Q-A06 | Is the dashboard part of the private beta (F.1 to F.7 merged before R9.2)? | Yes, so the game day covers sign-in and console use; otherwise Phase A is proven by API tests only. | before R9.2 |
 | Q-A07 | Multi-factor authentication. | Optional TOTP for everyone in the beta; require it for owners before paid production (a Keycloak required action per user group, follow-up step). | before Phase B |

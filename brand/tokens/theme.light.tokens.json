@@ -63,6 +63,14 @@
       "on-accent": {
         "$type": "color",
         "$value": "{color.neutral.25}"
+      },
+      "error": {
+        "$type": "color",
+        "$value": "{color.red.700}"
+      },
+      "on-danger": {
+        "$type": "color",
+        "$value": "{color.neutral.25}"
       }
     },
     "border": {
@@ -77,6 +85,10 @@
       "control": {
         "$type": "color",
         "$value": "{color.neutral.500}"
+      },
+      "invalid": {
+        "$type": "color",
+        "$value": "{color.red.700}"
       }
     },
     "accent": {
@@ -91,6 +103,54 @@
       "line": {
         "$type": "color",
         "$value": "{color.cyan.600}"
+      }
+    },
+    "danger": {
+      "fill": {
+        "$type": "color",
+        "$value": "{color.red.700}"
+      },
+      "fill-hover": {
+        "$type": "color",
+        "$value": "{color.red.800}"
+      }
+    },
+    "disabled": {
+      "bg": {
+        "$type": "color",
+        "$value": "{color.neutral.100}"
+      },
+      "text": {
+        "$type": "color",
+        "$value": "{color.neutral.600}"
+      },
+      "border": {
+        "$type": "color",
+        "$value": "{color.neutral.300}"
+      }
+    },
+    "nav": {
+      "current-bg": {
+        "$type": "color",
+        "$value": "{color.cyan.50}"
+      },
+      "current-text": {
+        "$type": "color",
+        "$value": "{color.cyan.800}"
+      },
+      "current-bar": {
+        "$type": "color",
+        "$value": "{color.cyan.700}"
+      }
+    },
+    "tooltip": {
+      "bg": {
+        "$type": "color",
+        "$value": "{color.neutral.950}"
+      },
+      "text": {
+        "$type": "color",
+        "$value": "{color.neutral.25}"
       }
     },
     "focus-ring": {
@@ -177,6 +237,10 @@
       "neutral-banner-bg": {
         "$type": "color",
         "$value": "{color.neutral.100}"
+      },
+      "banner-link": {
+        "$type": "color",
+        "$value": "{color.cyan.800}"
       }
     },
     "route": {

@@ -19,7 +19,8 @@ after(() => rmSync(workDirectory, { recursive: true, force: true }));
 const ISC = 'ISC License\n\nCopyright (c) 2026 Lucide Icons and Contributors\n';
 const FEATHER = 'The following Lucide icons are derived from the Feather project:\n\ncheck, x\n\nThe MIT License (MIT) (for the icons listed above)\n\nCopyright (c) 2013-present Cole Bemis\n';
 const REACT_MIT = 'MIT License\n\nCopyright (c) Meta Platforms, Inc. and affiliates.\n';
-const OFL = 'Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)\n\nSIL OPEN FONT LICENSE Version 1.1\n';
+const ATKINSON_OFL = 'Copyright 2020-2024 The Atkinson Hyperlegible Next Project Authors (https://github.com/googlefonts/atkinson-hyperlegible-next)\n\nSIL OPEN FONT LICENSE Version 1.1\n';
+const JETBRAINS_OFL = 'Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)\n\nSIL OPEN FONT LICENSE Version 1.1\n';
 
 interface Installed {
   readonly version?: string;
@@ -47,10 +48,11 @@ function project({ packages, installed, font = true }: Fixture): string {
       writeFileSync(path.join(directory, name), content);
     }
   }
+  mkdirSync(path.join(root, 'src/styles/fonts'), { recursive: true });
   if (font) {
-    mkdirSync(path.join(root, 'src/styles/fonts'), { recursive: true });
-    writeFileSync(path.join(root, 'src/styles/fonts/OFL.txt'), OFL);
+    writeFileSync(path.join(root, 'src/styles/fonts/AtkinsonHyperlegibleNext-OFL.txt'), ATKINSON_OFL);
   }
+  writeFileSync(path.join(root, 'src/styles/fonts/JetBrainsMono-OFL.txt'), JETBRAINS_OFL);
   return root;
 }
 
@@ -86,7 +88,9 @@ describe('scripts/third-party-notices.mjs', () => {
     assert.match(notices, /^lucide-react 1\.89\.0\nLicense: ISC\n\n--- node_modules\/lucide-react\/LICENSE ---\n\nISC License/m);
     assert.ok(notices.includes(FEATHER.trimEnd()), 'the MIT licence of the Feather-derived icons is carried in full');
     assert.match(notices, /^react 19\.3\.1\nLicense: MIT\n/m);
-    assert.match(notices, /^Inter 4\.1 \(font, InterVariable\.woff2\)\nLicense: OFL-1\.1\n\nCopyright \(c\) 2016 The Inter Project Authors/m);
+    assert.match(notices, /^Atkinson Hyperlegible Next 2\.001 \(font, atkinson-hyperlegible-next-latin-wght\.woff2\)\nLicense: OFL-1\.1\n\nCopyright 2020-2024 The Atkinson Hyperlegible Next Project Authors/m);
+    assert.match(notices, /^JetBrains Mono 2\.304 \(font, jetbrains-mono-latin-wght\.woff2\)\nLicense: OFL-1\.1\n\nCopyright 2020 The JetBrains Mono Project Authors/m);
+    assert.doesNotMatch(notices, /Inter/);
     assert.doesNotMatch(notices, /typescript|csstype/);
   });
 
@@ -120,7 +124,7 @@ describe('scripts/third-party-notices.mjs', () => {
       { packages: REACT, installed: { 'node_modules/react': { version: '19.2.0', files: { LICENSE: REACT_MIT } } } },
       /node_modules\/react is installed at 19\.2\.0, the lock file has 19\.3\.1/,
     ],
-    ['givenFontLicenceMissing_whenGenerated_thenBuildFails', { packages: {}, installed: {}, font: false }, /src\/styles\/fonts\/OFL\.txt is missing/],
+    ['givenFontLicenceMissing_whenGenerated_thenBuildFails', { packages: {}, installed: {}, font: false }, /src\/styles\/fonts\/AtkinsonHyperlegibleNext-OFL\.txt is missing/],
   ];
   for (const [name, fixture, message] of failures) {
     test(name, () => {

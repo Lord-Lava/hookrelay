@@ -21,8 +21,12 @@ change later in their own approved product pull requests, are listed in `frozen-
 | `tokens/primitives.tokens.json` | Colour scales, font families, the type scale, weights, leading, tracking, space, radii, focus ring, durations, easings and breakpoints. Names are hue and step names, never brand names. |
 | `tokens/theme.dark.tokens.json`, `tokens/theme.light.tokens.json` | The semantic colour roles of each theme as references to primitives. Dark is the default. |
 | `tokens/contrast-pairs.json` | Every foreground and background pair a component may produce, with its WCAG 2.2 minimum (text 4.5:1, non-text 3:1). |
+| `tokens/legacy-aliases.json` | The dashboard's custom-property names that differ from the registry's, each with the role it reads (Design tokens). |
+| `tokens/docs-starlight.json` | The documentation site's colours: each variable of Starlight's colour scale mapped to a registry role or primitive per theme, how Starlight derives its other colour variables, and the site's contrast pairs (Design tokens). |
 | `templates/` | The templates of the generated source modules. |
-| `generated/tokens.css`, `generated/tokens.json` | Generated: the tokens as `--hr-*` custom properties, and resolved per theme with every contrast ratio. |
+| `assets/fonts/` | The shared typefaces: Atkinson Hyperlegible Next and JetBrains Mono as Latin and Latin Extended variable subsets (WOFF2), their SIL OFL 1.1 licences, `SHA256SUMS` and `coverage.txt` (the code points each subset maps). Built, never edited (below). |
+| `tools/fonts/` | How the typefaces are built: the pinned upstream sources (`SOURCES`), the code points (`unicode-ranges.txt`), the subset script and `build-fonts.sh`. |
+| `generated/tokens.css`, `generated/tokens.json`, `generated/contrast.md` | Generated: the tokens as `--hr-*` custom properties, resolved per theme with every contrast ratio, and the contrast record as a table. |
 | `test-fixtures/brand-matcher.json` | Matcher cases with a fictitious brand, run by both matchers (below). |
 
 ## Generated outputs
@@ -37,7 +41,9 @@ job, so an edited output, or a registry change without its outputs, fails the pu
 | `frontend/src/lib/brand.ts` | The dashboard's only brand module: titles, the sidebar and public-shell wordmark, copy, the audit log's system actor and the third-party notices heading. |
 | `backend/src/main/java/com/hookrelay/common/Brand.java` | `PRODUCT_NAME`: the webhook `User-Agent` (`<name>-Webhooks/1`), the email provider client's `User-Agent` and the default email product and sender name. The build refuses a `productName` that is not an RFC 9110 token (a name with a space), since it is the product token of both `User-Agent`s. |
 | `config/keycloak/hookrelay-realm.local.json` | The local realm: the beta template rendered by `render()` of `deploy/keycloak/bin/render-realm.py` with the registry's name, `http://localhost:3001` and `verifyEmail` false. |
-| `brand/generated/tokens.css`, `brand/generated/tokens.json` | The design tokens (below). |
+| `brand/generated/tokens.css`, `brand/generated/tokens.json`, `brand/generated/contrast.md` | The design tokens and their contrast record (below). |
+| `frontend/src/styles/tokens.generated.css`, `frontend/src/styles/fonts/` | The dashboard's colours, font stacks and legacy names, and byte copies of `assets/fonts/` (its image's build context is `frontend/`). |
+| `docs-site/src/styles/brand-tokens.css` | The documentation site's Starlight colour scale, resolved per theme. |
 
 Values that live outside the generated files are **asserted** equal to the registry by
 `scripts/check-brand.py`: the backend's `hookrelay.notification.email.product-name` and the
@@ -167,19 +173,69 @@ and, for `:root[data-theme='system']`, under `prefers-color-scheme: light`; dura
 `prefers-reduced-motion: reduce`. Breakpoints are in the JSON only.
 
 Gates (the build stops on any): a known type and a valid value for every token, every alias naming
-a primitive, both themes defining the same roles, every role a colour, every pair of
-`contrast-pairs.json` at or above its minimum in both themes, and no brand string in a token file.
+a primitive, both themes defining the same roles, every role a colour, every legacy alias naming a
+role of both themes and none named like a registry property, every pair of `contrast-pairs.json` at
+or above its minimum in both themes, and no brand string in a token file. `generated/contrast.md`
+records every pair with its ratio in both themes and the lowest ratio per theme and kind.
 
 The values are those of the marketing site's Datasheet direction, which the dashboard's dark-first
 palette shares: the same primitives and the dashboard's full status sets (success, warning, danger,
 info and neutral, each with `-bg`, `-border` and `-banner-bg` under `color.status`; `info` is the
-dashboard's Queued state and its banners). The dashboard's other roles (current navigation item,
-tooltip, disabled controls, error text, invalid border, danger fill, the link inside a banner,
-backdrop and shadows) have no registry counterpart yet; the dashboard token step adds them here
-first. Adoption, each in its own reviewed change: the marketing site when it lands (below); the
-dashboard in its token step (MW-Q24), which replaces `frontend/src/styles/tokens.css` and its
-byte-equality test; the documentation site's colours first, its typefaces after a measured budget
-check. This change alters no dashboard colour.
+dashboard's Queued state and its banners). The dashboard token step (MW-Q24, 2026-12-16) added the
+roles only the dashboard had, with the dashboard's values: `color.text.error` and
+`color.text.on-danger`, `color.border.invalid`, `color.danger.fill` and `fill-hover`,
+`color.disabled.*`, `color.nav.current-*`, `color.tooltip.*` and `color.status.banner-link`, and the
+dashboard's contrast pairs that the marketing record did not hold (their `use` starts with
+`dashboard:`). It also raised the dark `color.surface.overlay` from `neutral-850` to `neutral-900`,
+the dashboard's reviewed value: dialogs and popovers hold hovered items, whose fill
+(`color.surface.hover`, `neutral-850`) must differ from the overlay. The marketing site defines that
+role but uses it nowhere; its interim token file still holds `neutral-850`, so its move to the
+registry takes `neutral-900` with it, and if it starts to use the overlay a dashboard-only role
+(such as `color.surface.popover`) is the alternative. The dashboard's backdrop and shadows stay in its
+own stylesheet, as the marketing site keeps its own (values a surface owns), but they mix the
+registry's colours through `var()`, so a palette change reaches them.
+
+`legacy-aliases.json` lists the dashboard's custom-property names that differ from the registry's
+(`color-page` reads `color.surface.page`, `status-success-text` reads `color.status.success`, and so
+on; MW-D19 keeps the dashboard's names); its other colour names equal a registry property already.
+One former dashboard name was not kept: `--hr-color-surface-sunken` is the registry's darker figure
+plate, so the dashboard's code, JSON, skeleton and hover fills now read `--hr-color-surface-hover`.
+
+Adoption (MW-Q24, 2026-12-16): the dashboard reads every colour and both font stacks from the
+registry (`frontend/src/styles/tokens.generated.css`, design section C of `docs/design/dashboard.md`);
+the documentation site reads its colours (below); the marketing site adopts the generated tokens when
+it lands (below).
+
+The documentation site keeps Starlight's theme mechanism (its default follows the system) and maps
+Starlight's colour scale to registry roles in `tokens/docs-starlight.json`: white, the grey steps and
+black to the neutral roles, the accent scale to the accent and link roles, and the orange, green, blue
+and red scales of asides and banners to the warning, success, info and danger sets. The purple of
+Starlight's tips stays Starlight's, since the registry has no such hue. The gates resolve every
+mapped role in both themes and check the site's pairs (headings, body, secondary text, links, the
+sidebar's current page, inline code, aside titles and text on their tints, the release banner, focus
+and rules), and the site's axe suite checks every built page in light and dark. Its typefaces wait:
+the documentation performance budget admits no web font (`docs/DEVELOPER_DOCS_PLAN.md` Section 10).
+
+## Typefaces
+
+`font.sans` and `font.mono` name **Atkinson Hyperlegible Next** 2.001 and **JetBrains Mono** 2.304,
+each followed by its size-adjusted fallback face (`Atkinson Fallback`, `JetBrains Mono Fallback`)
+and the system stacks. `assets/fonts/` holds the self-hosted files every surface serves: variable
+WOFF2 subsets for Latin and Latin Extended (`tools/fonts/unicode-ranges.txt`), the sans limited to
+weights 400 to 800 with `tnum` and `case` kept, the mono to 400 to 600 with its ligature features
+removed, and both SIL OFL 1.1 licences (no Reserved Font Name).
+
+`brand/tools/fonts/build-fonts.sh` rebuilds them from the pinned upstream files of
+`tools/fonts/SOURCES` (each refused unless its SHA-256 matches), with Debian 13's signed
+`python3-fonttools` and `python3-brotli` in the digest-pinned `python:3.13-slim` image, the second
+container without network, and a fixed `SOURCE_DATE_EPOCH`, so a rebuild gives the same bytes. These
+are the pins, image, packages and subset script of the marketing site's MW.2 subsets (decision 133),
+and the output is byte for byte its files (checked on 2026-12-16 with two runs). The admission record
+is in `docs/dependency-review.md` ("Shared typefaces").
+
+The token gates of `scripts/build-brand.py` also check the typefaces: every file `SHA256SUMS`
+records must have that SHA-256, and no other file may sit beside them, so a changed or added font
+fails the build before any surface copies it.
 
 ## The marketing site (when it lands)
 
@@ -202,13 +258,12 @@ reader parses. Whichever of the two changes merges second does the following:
 4. The marketing rebrand test joins the rehearsal.
 
 The registry holds what an `llms.txt` index (MW-Q30, decided 2026-12-16: generated at build time and
-published on each site at its public launch, only while that site's indexing flag is true) needs: the
-product name, each site's description (`docs.siteDescription`, `marketing.description`), the origins
-(the docs host and `marketing.origin`) and the indexing flags. The documentation site generates its
-index from `docs.siteTitle`, `docs.siteDescription` and the docs host through its brand module
-(`docs-site/scripts/llms-txt.ts`) and publishes it only in an indexable build (`docs-site/src/launch.ts`
-and the build's `release.json`; `indexing.docs` records the same launch for the registry). The
-marketing site reads its values once step 1 above generates its module.
+published on each site at its public launch, only while that site's indexing flag is true) needs: the product name, each
+site's description (`docs.siteDescription`, `marketing.description`), the origins (the docs host
+and `marketing.origin`) and the indexing flags, so a file is published only while its site's flag is
+`true`. Today the documentation module exports the name, the description and the origins; the
+marketing site reads its values once step 1 above generates its module. Neither site has an
+`llms.txt` yet.
 
 ## Rebrand procedure
 

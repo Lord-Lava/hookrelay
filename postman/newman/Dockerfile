@@ -12,12 +12,12 @@ RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund --registry=https://r
  && npm cache clean --force
 
 FROM node:26.15.0-alpine3.24@sha256:5ad993aa6dbdfde1ee44f2e9d3cfba127e9985815965d4269b7ade77b54a8392
-# The pinned base predates Alpine's fixes for CVE-2026-140044 (busybox) and CVE-2026-107494 and
-# CVE-2026-124709 (OpenSSL), reported by Trivy on 2026-12-03. The minimum versions make the build
+# The pinned base predates Alpine's fixes for CVE-2026-140044, CVE-2026-38754 and CVE-2026-124747
+# (busybox) and CVE-2026-107494 and CVE-2026-124709 (OpenSSL), reported by Trivy from 2026-12-03 on. The minimum versions make the build
 # fail instead of shipping an unfixed package. Newman runs on node alone, so the runtime image
 # drops the npm CLI and its bundled dependencies (tar, undici, brace-expansion findings).
-RUN apk add --no-cache --upgrade 'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' \
-      'ssl_client>=1.37.0-r32' 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' \
+RUN apk add --no-cache --upgrade 'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' \
+      'ssl_client>=1.37.0-r35' 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' \
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 COPY --from=install /opt/newman /opt/newman
 USER node

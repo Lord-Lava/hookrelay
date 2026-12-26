@@ -230,7 +230,8 @@ D-A24). `<env>` below is `beta` or `staging`; its sending domain is `notify.<env
 **Abuse risk on the beta and staging: Accepted (maintainer, 2026-12-12).** With SMTP on,
 anyone who reaches the sign-in host can make Keycloak email an address of their choice along four
 paths: (1) registration, which is open and not limited; (2) "Forgot password" for an existing
-account, which Keycloak does not throttle; (3) a verification resend, and (4) an email change
+account, which Keycloak limits to one email per user every 30 seconds since 26.8.3 (it did not
+throttle this path when the risk was accepted); (3) a verification resend, and (4) an email change
 (`UPDATE_EMAIL` is enabled, and `/realms/hookrelay/*`, the account console included, is public
 through Caddy): the last two are limited per user by the realm's 120 s cooldown (D-A26, Keycloak's
 `emailResendCooldownSeconds`, default 30 s). Brute-force protection covers sign-in only, and

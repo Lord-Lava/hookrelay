@@ -896,9 +896,9 @@ const TABLE_WIDTH_SLACK_PX = 214;
  * from operations-accessibility.spec.ts in F.7, unchanged, so the audit log uses the same check.
  *
  * "A little more" is {@link TABLE_WIDTH_SLACK_PX}: F.7's 160 px, measured while every list time read
- * "just now" (54 px at 14 px Inter in Chromium), plus the 54 px by which a list's time is now wider
- * in every state, since it has one width whatever its text (12ch, 108 px: RelativeTime.module.css,
- * after main's Verify run 48651153833). With 160 px the audit log's widest contract row at 320 px
+ * "just now" (54 px at 14 px Inter in Chromium, the face before MW-Q24), plus the 54 px by which a
+ * list's time is now wider in every state, since it has one width whatever its text (12ch, 108 px:
+ * RelativeTime.module.css, after main's Verify run 48651153833). With 160 px the audit log's widest contract row at 320 px
  * (designed 832 px) measured 972 px of its 992 px limit with "just now", so a relative time such as
  * "28 Sept 2025" (96 px) already exceeded it, and the stable time makes that row 1020 px.
  */
@@ -915,9 +915,9 @@ export async function expectTableWithinItsWidth(page: Page, caption: string, lab
 /**
  * A list region's scroll width, its header cells' widths (to the tenth of a pixel) and its number of
  * timestamps, and whether every one of them shows the server's exact UTC text, once the page's web
- * fonts have loaded (Inter uses `display: swap`; in the fallback font 12ch is 100.7 instead of
- * 108 px). " UTC" ends the exact-times text of "Show exact times" too, which these checks never
- * press.
+ * fonts have loaded (the faces use `display: swap`, and in a fallback font 12ch is narrower: 100.7
+ * instead of 108 px when Inter was the face). " UTC" ends the exact-times text of "Show exact
+ * times" too, which these checks never press.
  */
 async function tableWidthAndTimes(page: Page, caption: string): Promise<{ scroll: number; columns: number[]; times: number; serverText: boolean }> {
   await page.evaluate(async () => {

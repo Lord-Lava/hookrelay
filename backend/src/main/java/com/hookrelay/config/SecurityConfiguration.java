@@ -27,7 +27,7 @@ import org.springframework.security.web.util.matcher.AnyRequestMatcher;
  *   <li>The proxy's {@code StrictHttpFirewall} still applies to every request, at its defaults;
  *       {@link PathRejectedRequestHandler} answers its rejections with the existing 400 path
  *       problem (decision D-A16). WebSecurity picks the single {@link RequestRejectedHandler} bean
- *       up (Spring Security 7.1.2 {@code WebSecurity.setApplicationContext}).
+ *       up (Spring Security 7.1.4 {@code WebSecurity.setApplicationContext}).
  *   <li>{@link ConsoleProperties} is bound here, so the admission filter can read whether the
  *       console is enabled; it is the only console-related bean of a context without the console.
  * </ul>

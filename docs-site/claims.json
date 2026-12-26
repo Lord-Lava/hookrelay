@@ -821,6 +821,26 @@
       "since": "0.4.1"
     },
     {
+      "id": "project-start-rate-delay",
+      "text": "The dispatcher limits how many attempts each project starts per second and has in flight; while a project's due deliveries exceed those limits, an attempt, a retry included, can start later than its scheduled time.",
+      "status": "published",
+      "timing": true,
+      "evidence": {
+        "contract": [
+          "openapi.yaml#/info/description",
+          "receiving-webhooks.md#7"
+        ],
+        "tests": [
+          "DispatchControlServiceTest",
+          "DeliveryDispatcherTest"
+        ]
+      },
+      "pages": [
+        "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx"
+      ],
+      "since": "0.4.2"
+    },
+    {
       "id": "disabled-skips-new-events",
       "text": "While an endpoint is disabled, the events fanned out create no delivery for it, so it never receives them, not even after it is enabled again.",
       "status": "published",
