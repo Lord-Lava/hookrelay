@@ -152,15 +152,16 @@ describe('idempotency', () => {
     const h = new Harness();
     const key = crypto.randomUUID();
     const same = h.submission('race@mail.example');
-    const [a, b, c] = await Promise.all([
+    const responses = await Promise.all([
       h.post('/api/v1/waitlist', same, { 'Idempotency-Key': key }),
       h.post('/api/v1/waitlist', { ...same, challengeToken: 'stub-pass-other' }, { 'Idempotency-Key': key }),
       h.post('/api/v1/waitlist', h.submission('race-other@mail.example'), { 'Idempotency-Key': key }),
     ]);
-    assert.equal(a.status, 202);
-    assert.equal(b.status, 202);
-    assert.ok([202, 409].includes(c.status));
-    assert.ok(![a, b, c].some((response) => response.status === 503), 'a concurrent loser never gets 503');
+    // Any of the three can claim the key first: each request awaits WebCrypto before its batch, and those
+    // promises settle in no fixed order. The key then answers 202 to the claimant's body and 409 to any
+    // other body, never 503. The first two send the same submission, so they always agree.
+    const statuses = responses.map((response) => response.status).join(' ');
+    assert.ok(['202 202 409', '409 409 202'].includes(statuses), statuses);
     assert.equal(h.db.count('idempotency_record'), 1);
     assert.equal(h.db.count('email_outbox'), 1);
     assert.equal(h.db.count('waitlist_entry'), 1);
