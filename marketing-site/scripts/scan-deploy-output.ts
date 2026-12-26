@@ -8,7 +8,7 @@
 // formats are skipped. Each finding is printed as its file and category only, never the match.
 // Trivy's secret scanner (scripts/marketing-site-secret-scan.sh) runs beside it on the artefact.
 // Usage: node scripts/scan-deploy-output.ts [--sentinels FILE] PATH...
-import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { readEntries } from '../../docs-site/scripts/lib/tar.ts';
@@ -53,21 +53,45 @@ export function scanText(name: string, text: string, sentinels: readonly string[
   return findings;
 }
 
+/**
+ * What `file` is, and its bytes when it is a regular file that the scan reads. The path is opened once,
+ * without following a symbolic link or blocking on a FIFO, and inspected and read through that one
+ * descriptor, so the bytes scanned are those of the file that was checked. A path that cannot be opened
+ * throws: the scan fails rather than skip it.
+ */
+function inspect(file: string): { kind: 'symbolic-link' | 'directory' | 'other' } | { kind: 'file'; data: Buffer | null } {
+  let descriptor: number;
+  try {
+    descriptor = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ELOOP') return { kind: 'symbolic-link' };
+    throw error;
+  }
+  try {
+    const stat = fstatSync(descriptor);
+    if (stat.isDirectory()) return { kind: 'directory' };
+    if (!stat.isFile()) return { kind: 'other' };
+    return { kind: 'file', data: BINARY.test(file) ? null : readFileSync(descriptor) };
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
 /** The findings in files, directories and tar archives under `inputs`. */
 export function scanPaths(inputs: readonly string[], sentinels: readonly string[] = []): Finding[] {
   const findings: Finding[] = [];
   const visit = (file: string) => {
-    const stat = lstatSync(file);
-    if (stat.isSymbolicLink()) {
-      findings.push({ file, category: 'symbolic-link' });
-    } else if (stat.isDirectory()) {
+    const found = inspect(file);
+    if (found.kind === 'directory') {
       for (const name of readdirSync(file).sort()) visit(path.join(file, name));
-    } else if (file.endsWith('.tar')) {
-      for (const entry of readEntries(readFileSync(file))) {
+    } else if (found.kind !== 'file') {
+      findings.push({ file, category: found.kind === 'other' ? 'not-a-regular-file' : found.kind });
+    } else if (found.data !== null && file.endsWith('.tar')) {
+      for (const entry of readEntries(found.data)) {
         if (entry.type === 'file' && !BINARY.test(entry.path)) findings.push(...scanText(`${file}:${entry.path}`, entry.data!.toString('latin1'), sentinels));
       }
-    } else if (!BINARY.test(file)) {
-      findings.push(...scanText(file, readFileSync(file).toString('latin1'), sentinels));
+    } else if (found.data !== null) {
+      findings.push(...scanText(file, found.data.toString('latin1'), sentinels));
     }
   };
   for (const input of inputs) visit(input);

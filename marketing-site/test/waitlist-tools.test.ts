@@ -3,11 +3,11 @@
 // counts printed.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
-import { csvCell, entriesOf, literal, reconcileOrStayClosed, refuseInsideWorkTree, remoteTargetProblem, render, requireRunnableSchema, SITE, ToolError, WranglerD1, workTreeOf } from '../tools/waitlist/lib.ts';
+import { csvCell, entriesOf, literal, open, reconcileOrStayClosed, refuseInsideWorkTree, remoteTargetProblem, render, requireRunnableSchema, SITE, ToolError, WranglerD1, workTreeOf } from '../tools/waitlist/lib.ts';
 import { SqliteD1 } from '../worker/test/d1-sqlite.ts';
 import { loadConfig } from '../worker/src/config.ts';
 import { randomBytes, toBase64Url } from '../worker/src/crypto.ts';
@@ -17,6 +17,15 @@ import { bytes, q } from '../worker/src/sql.ts';
 const TREE = workTreeOf(SITE);
 
 describe('PRIV-7: files outside the work tree', () => {
+  test('givenKeyPathThatIsMissingOrADirectory_whenAToolOpens_thenRefusedBeforeTheConfigurationIsRead', async () => {
+    const work = mkdtempSync(path.join(tmpdir(), 'waitlist-keys-'));
+    mkdirSync(path.join(work, 'directory'));
+    for (const name of ['missing.json', 'directory']) {
+      await assert.rejects(open({ config: path.join(work, 'no-config.json'), keys: path.join(work, name), remote: false, persistTo: null }),
+        (error) => error instanceof ToolError && /not a regular file/.test(error.message), name);
+    }
+  });
+
   test('givenExportPathInsideWorkTree_whenExporting_thenRefused', () => {
     assert.notEqual(TREE, null);
     const inside = path.join(SITE, 'build', 'leads.csv');

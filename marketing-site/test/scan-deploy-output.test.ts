@@ -2,7 +2,8 @@
 // key rings, captured mail and credentials are found wherever they land, and reported by file and
 // category only; the committed site's own files hold none.
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
@@ -53,6 +54,22 @@ describe('scan of deploy outputs (requirement 4)', () => {
     writeFileSync(path.join(work, 'logs', 'clean.txt'), 'check: PASS');
     const findings = scanPaths([work]);
     assert.deepEqual(findings.map((finding) => finding.category).sort(), ['link-fragment-token', 'link-fragment-token', 'manage-or-one-click-token']);
+  });
+
+  test('givenSymbolicLinkOrNamedPipe_whenScanned_thenReportedWithoutBeingRead', () => {
+    // Given: a link to a file with a sentinel outside the scanned directory, and a pipe that nobody writes to
+    const outsideWork = mkdtempSync(path.join(tmpdir(), 'scan-outside-'));
+    writeFileSync(path.join(outsideWork, 'target.txt'), SENTINELS[0]![1]);
+    const work = mkdtempSync(path.join(tmpdir(), 'scan-'));
+    symlinkSync(path.join(outsideWork, 'target.txt'), path.join(work, 'link.txt'));
+    execFileSync('mkfifo', [path.join(work, 'pipe.log')]);
+
+    // When / Then
+    assert.deepEqual(scanPaths([work]), [{ file: path.join(work, 'link.txt'), category: 'symbolic-link' }, { file: path.join(work, 'pipe.log'), category: 'not-a-regular-file' }]);
+  });
+
+  test('givenMissingPath_whenScanned_thenTheScanFails', () => {
+    assert.throws(() => scanPaths([path.join(tmpdir(), 'scan-missing', 'x.log')]), /ENOENT/);
   });
 
   test('givenOrdinaryDeployOutput_whenScanned_thenNoFinding', () => {

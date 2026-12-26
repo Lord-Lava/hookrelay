@@ -4,8 +4,9 @@
 // the git work tree. The tools print counts and outcomes, never an address, a token or a key, and
 // write files only outside the work tree (PRIV-7).
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import { readRegularFile } from '../../../docs-site/scripts/lib/regular-file.ts';
 import { loadConfig, type Config, type Env } from '../../worker/src/config.ts';
 import type { D1Database, D1PreparedStatement, D1Result } from '../../worker/src/platform.ts';
 import { hmac } from '../../worker/src/crypto.ts';
@@ -248,9 +249,11 @@ export interface ToolContext {
  */
 export async function open(options: { config: string; keys: string; remote: boolean; persistTo: string | null }, runner?: (args: string[]) => string): Promise<ToolContext> {
   const keysFile = refuseInsideWorkTree(options.keys, 'the key file');
-  if (!statSync(keysFile).isFile()) throw new ToolError('the key file is not a file');
+  // Checked and read through one descriptor, so the file that is read is the one that was checked.
+  const keysText = readRegularFile(keysFile)?.toString('utf8');
+  if (keysText === undefined) throw new ToolError('the key file is missing, unreadable or not a regular file');
   const wrangler = JSON.parse(readFileSync(options.config, 'utf8')) as { vars?: Record<string, string>; d1_databases?: { database_name: string }[] };
-  const secrets = JSON.parse(readFileSync(keysFile, 'utf8')) as Record<string, unknown>;
+  const secrets = JSON.parse(keysText) as Record<string, unknown>;
   const env: Record<string, unknown> = { ...wrangler.vars, DB: null };
   for (const name of SECRET_NAMES) if (secrets[name] !== undefined) env[name] = typeof secrets[name] === 'string' ? secrets[name] : JSON.stringify(secrets[name]);
   if (options.remote) {
