@@ -14,7 +14,7 @@
 # read-only root file system. gosu is removed: the official entrypoint uses it only to drop root
 # privileges, this image never starts as root (USER postgres; compose user 999:999), and the base
 # image's gosu binary carries a Go runtime with HIGH findings. A root start therefore fails closed.
-FROM postgres:18.7@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
+FROM postgres:19.0@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8
 
 ARG PGBACKREST_VERSION=2.60.1-1.pgdg13+1
 # The Mozilla CA bundle (/etc/ssl/certs/ca-certificates.crt) that pgBackRest verifies Azure Blob
