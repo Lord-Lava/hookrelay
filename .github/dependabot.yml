@@ -104,6 +104,12 @@ updates:
       prefix: chore(deps)
     labels:
       - dependencies
+    ignore:
+      # A PostgreSQL major version needs a data migration (pg_upgrade or dump and restore), so it is a
+      # maintainer decision and a project of its own. 18.x patches still arrive.
+      - dependency-name: "postgres"
+        update-types:
+          - "version-update:semver-major"
     groups:
       # The dashboard and Newman images build on the same Node.js base, and
       # scripts/check-stack-versions.py requires one Node.js version: group-by dependency-name makes

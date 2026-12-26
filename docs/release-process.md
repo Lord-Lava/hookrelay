@@ -194,6 +194,9 @@ the attempt of the Release run that published it.
 |---|---|---|---|---|---|
 | v0.3.1 | `63afdb1b` | 2026-12-13T22:57:43Z | [49172199334](https://github.com/Lord-Lava/hookrelay/actions/runs/49172199334) | 2 | Attempt 1 failed in the `release` job's image build only: Maven Central answered HTTP 429 on all three attempts of the script then in force (waits of 24 s and 69 s); nothing was pushed or published. Attempt 2 (`gh run rerun 49172199334 --failed`, the `release` job only) passed; the tag did not move. Made before this rule; decision 78 records it as the first re-run |
 | v0.3.2 | `071beb8c` | 2026-12-14T17:53:28Z | [49348730873](https://github.com/Lord-Lava/hookrelay/actions/runs/49348730873) | 1 | none |
+| v0.4.0 | `f890e6fa` | 2026-12-15T09:11:41Z | [49501074674](https://github.com/Lord-Lava/hookrelay/actions/runs/49501074674) | 1 | none |
+| v0.4.1 | `3a9a89e4` | 2026-12-15T23:09:05Z | [49667202552](https://github.com/Lord-Lava/hookrelay/actions/runs/49667202552) | 1 | none |
+| v0.4.2 | `bc62781c` | 2026-12-26T14:25:09Z | [51958325853](https://github.com/Lord-Lava/hookrelay/actions/runs/51958325853) | 1 | none |
 
 Tags should be protected by a repository ruleset (only maintainers may create `v*` tags; no
 update or deletion). That is a repository setting and an operator task; it is not configured yet.
