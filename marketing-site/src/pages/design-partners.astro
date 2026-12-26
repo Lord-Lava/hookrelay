@@ -1,0 +1,83 @@
+---
+// /design-partners: the design-partner terms decided under MW-Q09, as programme statements. No form
+// on this page; interest is marked in the waitlist form (MW.4).
+import Base from '../layouts/Base.astro';
+import ProgrammeText from '../components/ProgrammeText.astro';
+import { calls } from '../config/site.ts';
+import { chrome } from '../content/chrome.ts';
+import { designPartners as d } from '../content/pages.ts';
+---
+
+<Base title={d.title.text} description={d.meta.text}>
+  <div class="wrap">
+    <header class="page-head">
+      <h1 class="display-1 page-title">{d.heading.text}</h1>
+      <p class="lead"><ProgrammeText id={d.offer.id!} /></p>
+    </header>
+    <dl class="terms">
+      <div><dt>{d.offerTitle.text}</dt><dd><ProgrammeText id={d.offer.id!} /></dd></div>
+      <div><dt>{d.askTitle.text}</dt><dd><ul>{d.ask.map((item) => <li><ProgrammeText id={item.id!} /></li>)}</ul></dd></div>
+      <div><dt>{d.termTitle.text}</dt><dd><ProgrammeText id={d.term.id!} /></dd></div>
+    </dl>
+    <p class="dp__action"><a class="button button--primary" href={calls.primary}><ProgrammeText id={chrome.cta.id!} /></a></p>
+    <p class="dp__note"><ProgrammeText id={d.access.id!} /> <ProgrammeText id={d.noAccess.id!} /></p>
+  </div>
+</Base>
+
+<style>
+  .page-title {
+    font-size: clamp(2.25rem, 1.2rem + 3.6vw, 4.25rem);
+  }
+
+  .terms {
+    display: grid;
+    margin-block-start: var(--hr-space-10);
+    border-block-start: 1px solid var(--hr-color-border-strong);
+  }
+
+  .terms > div {
+    display: grid;
+    gap: var(--hr-space-2) var(--hr-gutter);
+    padding-block: var(--hr-space-6);
+    border-block-end: 1px solid var(--hr-color-border-subtle);
+  }
+
+  .terms dt {
+    font-weight: var(--hr-weight-semibold);
+  }
+
+  .terms dd {
+    max-inline-size: 40em;
+    color: var(--hr-color-text-secondary);
+  }
+
+  .terms ul {
+    display: grid;
+    gap: var(--hr-space-2);
+    padding-inline-start: 1.2em;
+  }
+
+  .dp__action {
+    margin-block-start: var(--hr-space-10);
+  }
+
+  .dp__note {
+    margin-block-start: var(--hr-space-4);
+    font-size: var(--hr-text-sm);
+    color: var(--hr-color-text-tertiary);
+  }
+
+  @container page (min-width: 64rem) {
+    .terms > div {
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+    }
+
+    .terms dt {
+      grid-column: 1 / span 4;
+    }
+
+    .terms dd {
+      grid-column: 5 / -1;
+    }
+  }
+</style>

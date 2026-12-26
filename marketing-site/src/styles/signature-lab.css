@@ -1,0 +1,671 @@
+/* The signature lab (src/components/SignatureLab.astro): an instrument panel on Datasheet's palette.
+   Every colour, space, radius and duration comes from tokens.css. Status is never colour alone: every state has its own glyph
+   shape and its own word. The only motion is the glyph and verdict word settling in when a result
+   changes (@starting-style, on opacity and transform only, so a theme change never animates); it
+   uses the shared duration tokens, which reduced motion sets to zero. Layout follows the lab's own
+   width in rem (a container query), so enlarged text moves it to the single column. */
+
+signature-lab {
+  display: grid;
+  gap: var(--hr-space-8);
+  margin-block-start: var(--hr-space-12);
+  min-inline-size: 0;
+  container: lab / inline-size;
+  /* A long token (a header name, a base64 value) breaks rather than widening a column. */
+  overflow-wrap: anywhere;
+}
+
+signature-lab [hidden] {
+  display: none !important;
+}
+
+.lab__intro {
+  display: grid;
+  gap: var(--hr-space-3);
+  max-inline-size: 46rem;
+}
+
+.lab__heading {
+  font-size: var(--hr-text-display-3);
+  line-height: var(--hr-leading-snug);
+  letter-spacing: var(--hr-tracking-heading);
+}
+
+.lab__note {
+  font-size: var(--hr-text-sm);
+  color: var(--hr-color-text-secondary);
+}
+
+.lab__note--warning {
+  padding-inline-start: var(--hr-space-3);
+  box-shadow: inset 2px 0 0 var(--hr-color-status-warning-border);
+}
+
+/* The instrument */
+.lab__instrument {
+  display: grid;
+}
+
+.lab__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--hr-space-4) var(--hr-space-8);
+  padding: var(--hr-space-4) var(--hr-space-5);
+  border-block-end: 1px solid var(--hr-color-border-subtle);
+  background: var(--hr-color-surface-module);
+}
+
+.lab__presets {
+  flex: 1 1 100%;
+}
+
+.lab__group {
+  flex: 0 1 auto;
+}
+
+.lab__presets,
+.lab__group {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.lab__legend {
+  display: block;
+  margin-block-end: var(--hr-space-2);
+  padding: 0;
+  font-family: var(--hr-font-mono);
+  font-size: var(--hr-text-xs);
+  font-weight: var(--hr-weight-medium);
+  letter-spacing: 0.02em;
+  color: var(--hr-color-text-tertiary);
+}
+
+.lab__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hr-space-2);
+}
+
+.lab__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hr-space-2);
+  min-block-size: var(--hr-control-height-sm);
+  min-inline-size: 0;
+  padding: var(--hr-space-1) var(--hr-space-3);
+  border-radius: var(--hr-radius-control);
+  box-shadow: inset 0 0 0 1px var(--hr-color-border-strong);
+  font-size: var(--hr-text-sm);
+  color: var(--hr-color-text-secondary);
+  cursor: pointer;
+}
+
+.lab__chip input {
+  flex: none;
+  inline-size: 1rem;
+  block-size: 1rem;
+  margin: 0;
+  accent-color: var(--hr-color-accent-fill);
+}
+
+.lab__chip:hover {
+  background: var(--hr-color-surface-hover);
+  color: var(--hr-color-text-primary);
+}
+
+.lab__chip:has(input:checked) {
+  box-shadow: inset 0 0 0 1px var(--hr-color-accent-line);
+  color: var(--hr-color-text-primary);
+  font-weight: var(--hr-weight-medium);
+}
+
+.lab__chip:has(input:focus-visible) {
+  outline: var(--hr-focus-ring-width) solid var(--hr-color-focus-ring);
+  outline-offset: var(--hr-focus-ring-offset);
+}
+
+.lab__chip input:focus-visible {
+  outline: 0;
+}
+
+.lab__reset {
+  flex: none;
+  margin-inline-start: auto;
+}
+
+.lab__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.lab__request,
+.lab__result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--hr-space-5);
+  align-content: start;
+  min-inline-size: 0;
+  padding: var(--hr-space-5);
+}
+
+.lab__result {
+  border-block-end: 1px solid var(--hr-color-border-subtle);
+  background: var(--hr-color-surface-module);
+}
+
+.lab__subhead {
+  font-size: var(--hr-text-sm);
+  font-weight: var(--hr-weight-semibold);
+}
+
+.lab__fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--hr-space-4);
+}
+
+.lab__field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--hr-space-1);
+  min-inline-size: 0;
+}
+
+.lab__field label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--hr-space-2);
+}
+
+.lab__field-name {
+  font-family: var(--hr-font-mono);
+  font-size: var(--hr-text-xs);
+  color: var(--hr-color-text-secondary);
+}
+
+.lab__edited {
+  padding: 0 var(--hr-space-2);
+  border-radius: var(--hr-radius-full);
+  background: var(--hr-color-status-warning-bg);
+  box-shadow: inset 0 0 0 1px var(--hr-color-status-warning-border);
+  font-size: var(--hr-text-xs);
+  color: var(--hr-color-status-warning);
+}
+
+.lab__field input,
+.lab__field textarea {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: var(--hr-control-height-sm);
+  margin: 0;
+  padding: var(--hr-space-2) var(--hr-space-3);
+  border: 0;
+  border-radius: var(--hr-radius-control);
+  background: var(--hr-color-surface-sunken);
+  box-shadow: inset 0 0 0 1px var(--hr-color-border-control);
+  color: var(--hr-color-code-string);
+  font-family: var(--hr-font-mono);
+  font-size: var(--hr-text-code);
+  line-height: 1.55;
+}
+
+.lab__field textarea {
+  resize: vertical;
+  field-sizing: content;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.lab__field input:focus-visible,
+.lab__field textarea:focus-visible {
+  outline-offset: 0;
+}
+
+.lab__count {
+  font-size: var(--hr-text-xs);
+  color: var(--hr-color-text-tertiary);
+}
+
+.lab__value {
+  font-family: var(--hr-font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--hr-color-text-secondary);
+}
+
+.lab__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hr-space-2);
+}
+
+.lab__action {
+  white-space: normal;
+  text-align: start;
+}
+
+/* Verification: the verdict, the three checks and the reasons */
+.lab__verdict {
+  display: flex;
+  align-items: center;
+  gap: var(--hr-space-3);
+  padding: var(--hr-space-3) var(--hr-space-4);
+  border-radius: var(--hr-radius-panel);
+  background: var(--hr-color-surface-instrument);
+  box-shadow: inset 3px 0 0 var(--hr-color-border-control);
+  font-size: var(--hr-text-display-3);
+  font-weight: var(--hr-weight-bold);
+  letter-spacing: var(--hr-tracking-heading);
+  line-height: var(--hr-leading-snug);
+}
+
+.lab__verdict[data-state='accepted'] {
+  background: var(--hr-color-status-success-bg);
+  box-shadow: inset 3px 0 0 var(--hr-color-status-success-border);
+  color: var(--hr-color-status-success);
+}
+
+.lab__verdict[data-state='rejected'] {
+  background: var(--hr-color-status-danger-bg);
+  box-shadow: inset 3px 0 0 var(--hr-color-status-danger-border);
+  color: var(--hr-color-status-danger);
+}
+
+.lab__glyph {
+  display: none;
+  flex: none;
+  inline-size: 1.1em;
+  block-size: 1.1em;
+}
+
+.lab__verdict .lab__glyph {
+  inline-size: 0.95em;
+  block-size: 0.95em;
+}
+
+.lab__verdict[data-state='accepted'] [data-glyph='pass'],
+.lab__verdict[data-state='rejected'] [data-glyph='fail'],
+.lab__check[data-state='pass'] [data-glyph='pass'],
+.lab__check[data-state='fail'] [data-glyph='fail'],
+.lab__check[data-state='skip'] [data-glyph='skip'] {
+  display: block;
+}
+
+.lab__glyph-fill {
+  fill: currentColor;
+}
+
+.lab__glyph-mark {
+  fill: none;
+  stroke: var(--hr-color-surface-module);
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lab__glyph-ring {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+}
+
+.lab__glyph-dash {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.lab__checks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-block-start: 1px solid var(--hr-color-border-subtle);
+}
+
+.lab__check {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: var(--hr-space-3);
+  row-gap: var(--hr-space-1);
+  align-items: center;
+  padding-block: var(--hr-space-3);
+  border-block-end: 1px solid var(--hr-color-border-subtle);
+  font-size: var(--hr-text-sm);
+}
+
+.lab__check .lab__glyph {
+  grid-row: 1;
+}
+
+.lab__check[data-state='pass'] .lab__glyph { color: var(--hr-color-status-success); }
+.lab__check[data-state='fail'] .lab__glyph { color: var(--hr-color-status-danger); }
+.lab__check[data-state='skip'] .lab__glyph { color: var(--hr-color-text-tertiary); }
+
+.lab__check-name {
+  grid-column: 2;
+  font-family: var(--hr-font-mono);
+  font-size: var(--hr-text-xs);
+  color: var(--hr-color-text-tertiary);
+}
+
+.lab__check-state {
+  grid-column: 2;
+  font-weight: var(--hr-weight-semibold);
+}
+
+.lab__check-detail {
+  grid-column: 2;
+  font-size: var(--hr-text-xs);
+  color: var(--hr-color-text-tertiary);
+}
+
+.lab__check-detail .lab__value {
+  color: var(--hr-color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.lab__why .lab__legend {
+  margin-block-end: var(--hr-space-2);
+}
+
+.lab__reasons {
+  display: grid;
+  gap: var(--hr-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--hr-text-sm);
+  color: var(--hr-color-text-secondary);
+}
+
+.lab__reasons li {
+  padding-inline-start: var(--hr-space-4);
+  box-shadow: inset 2px 0 0 var(--hr-color-border-strong);
+}
+
+.lab__edited-list > span:not([hidden]) ~ span:not([hidden])::before {
+  content: ', ';
+}
+
+.lab__edited-list > span {
+  font-family: var(--hr-font-mono);
+  font-size: var(--hr-text-xs);
+  color: var(--hr-color-text-primary);
+}
+
+/* The signed content: three segments joined by dots, each with its own underline style */
+.lab__trace {
+  display: grid;
+  gap: var(--hr-space-2);
+  padding: var(--hr-space-5);
+  border-block-start: 1px solid var(--hr-color-border-subtle);
+  background: var(--hr-color-surface-plate);
+}
+
+.lab__trace-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--hr-space-2);
+}
+
+.lab__trace-head .lab__legend {
+  margin: 0;
+}
+
+.lab__trace-head:not(:first-child) {
+  margin-block-start: var(--hr-space-3);
+}
+
+.lab__signed,
+.lab__computed {
+  font-family: var(--hr-font-mono);
+  font-size: var(--hr-text-code);
+  line-height: 1.9;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.lab__segment {
+  text-decoration-line: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 0.3em;
+}
+
+.lab__segment--id,
+.lab__key-item[data-key='id']::before {
+  color: var(--hr-color-code-key);
+  text-decoration-style: solid;
+}
+
+.lab__segment--timestamp,
+.lab__key-item[data-key='timestamp']::before {
+  color: var(--hr-color-text-link);
+  text-decoration-style: dashed;
+}
+
+.lab__segment--body,
+.lab__key-item[data-key='body']::before {
+  color: var(--hr-color-code-string);
+  text-decoration-style: dotted;
+}
+
+.lab__segment[data-edited] {
+  text-decoration-color: var(--hr-color-status-warning-border);
+  text-decoration-style: wavy;
+  text-decoration-thickness: 2px;
+}
+
+.lab__dot {
+  padding-inline: 0.1em;
+  color: var(--hr-color-text-primary);
+  font-weight: var(--hr-weight-bold);
+}
+
+.lab__key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hr-space-1) var(--hr-space-5);
+  font-size: var(--hr-text-xs);
+  color: var(--hr-color-text-tertiary);
+}
+
+.lab__key-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--hr-space-2);
+  font-family: var(--hr-font-mono);
+}
+
+.lab__key-item::before {
+  content: '';
+  inline-size: 1.5rem;
+  border-block-end: 1.5px solid currentColor;
+  transform: translateY(-0.25em);
+}
+
+.lab__key-item[data-key='timestamp']::before {
+  border-block-end-style: dashed;
+}
+
+.lab__key-item[data-key='body']::before {
+  border-block-end-style: dotted;
+  border-block-end-width: 2px;
+}
+
+.lab__computed {
+  color: var(--hr-color-text-link);
+}
+
+.lab__items {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--hr-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lab__item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: var(--hr-space-3);
+  align-items: baseline;
+  font-size: var(--hr-text-xs);
+  color: var(--hr-color-text-tertiary);
+}
+
+.lab__item .lab__glyph {
+  grid-row: 1 / span 2;
+  align-self: start;
+  margin-block-start: 0.35em;
+}
+
+.lab__item[data-state='pass'] [data-glyph='pass'],
+.lab__item[data-state='fail'] [data-glyph='fail'] {
+  display: block;
+}
+
+.lab__item[data-state='pass'] .lab__glyph { color: var(--hr-color-status-success); }
+.lab__item[data-state='fail'] .lab__glyph { color: var(--hr-color-status-danger); }
+
+.lab__item-value {
+  grid-column: 2;
+  font-family: var(--hr-font-mono);
+  font-size: var(--hr-text-code);
+  line-height: 1.9;
+  color: var(--hr-color-code-string);
+  word-break: break-all;
+}
+
+.lab__item-state {
+  grid-column: 2;
+}
+
+.lab__item[data-state='pass'] [data-when='fail'],
+.lab__item[data-state='fail'] [data-when='pass'],
+.lab__item[data-state='skip'] .lab__item-state {
+  display: none;
+}
+
+.lab__item .lab__glyph-mark {
+  stroke: var(--hr-color-surface-plate);
+}
+
+/* How the check works: static, shown with or without JavaScript */
+.lab__method {
+  display: grid;
+  gap: var(--hr-space-4);
+  padding: var(--hr-space-5);
+  border-block-start: 1px solid var(--hr-color-border-subtle);
+}
+
+.lab__instrument[hidden] + .lab__method {
+  border-block-start: 0;
+}
+
+.lab__method-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--hr-space-4) var(--hr-gutter);
+}
+
+.lab__method-step {
+  display: grid;
+  gap: var(--hr-space-1);
+  align-content: start;
+  min-inline-size: 0;
+  padding-block-start: var(--hr-space-3);
+  border-block-start: 1px solid var(--hr-color-border-strong);
+}
+
+.lab__method-step dt {
+  font-family: var(--hr-font-mono);
+  font-size: var(--hr-text-xs);
+  color: var(--hr-color-text-tertiary);
+}
+
+.lab__method-step dd {
+  font-size: var(--hr-text-sm);
+  color: var(--hr-color-text-secondary);
+}
+
+.lab__method-step code {
+  overflow-wrap: anywhere;
+  color: var(--hr-color-code-key);
+}
+
+/* A result settles in when it changes: opacity and transform only, with the shared duration tokens. */
+.lab__verdict > [data-when],
+.lab__glyph {
+  transition: opacity var(--hr-duration-base) var(--hr-easing-standard),
+    transform var(--hr-duration-base) var(--hr-easing-standard);
+}
+
+@starting-style {
+  .lab__verdict > [data-when],
+  .lab__glyph {
+    opacity: 0;
+    transform: translateY(0.15em) scale(0.85);
+  }
+}
+
+@container lab (min-width: 40rem) {
+  .lab__method-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container lab (min-width: 56rem) {
+  .lab__grid {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  }
+
+  .lab__request {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .lab__result {
+    grid-column: 2;
+    grid-row: 1;
+    border-block-end: 0;
+    border-inline-start: 1px solid var(--hr-color-border-subtle);
+  }
+
+  .lab__method-list {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* The narrowest labs (enlarged text on a phone): tighter padding leaves room for the longest words. */
+@container lab (max-width: 15rem) {
+  .lab__bar,
+  .lab__request,
+  .lab__result,
+  .lab__trace,
+  .lab__method {
+    padding-inline: var(--hr-space-3);
+  }
+
+  .lab__verdict {
+    padding-inline: var(--hr-space-3);
+    font-size: var(--hr-text-lead);
+  }
+}
+
+@media (forced-colors: active) {
+  .lab__glyph-fill { fill: CanvasText; }
+  .lab__glyph-mark { stroke: Canvas; }
+  .lab__glyph-ring,
+  .lab__glyph-dash { stroke: CanvasText; }
+  .lab__verdict { border: 1px solid CanvasText; }
+}

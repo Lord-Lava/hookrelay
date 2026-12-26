@@ -1894,6 +1894,23 @@ maintainer; it is reviewed on 2027-03-13; and the fallback below applies when it
 | Install scripts | None among the new entries; `fsevents` stays the only allowlisted entry. Scripts never run (`ignore-scripts`). |
 | Provenance | sha512 `integrity` for every entry; `npm audit signatures` (host npm against the public registry, 2026-12-13): 590 installed packages with verified registry signatures, 193 with verified provenance attestations, among them `lighthouse`, `typescript-eslint` and `eslint-plugin-astro`. No `overrides`, `legacy-peer-deps` or `force`. |
 
+## Marketing site - 2026-12-15 (step MW.2 of the marketing website plan)
+
+Decision 135 (2026-12-15): this register is authoritative; the detailed marketing evidence stays in
+[`marketing-site/docs/dependency-review.md`](../marketing-site/docs/dependency-review.md).
+
+- **npm tree:** no new package. Every entry of `marketing-site/package-lock.json` is an entry this
+  register already admitted for `docs-site/` (same version, resolved URL and integrity), enforced by
+  `marketing-site/scripts/check-lock.ts` in the marketing-site gates that Verify calls (decision 134).
+- **Typefaces (new, shipped):** Atkinson Hyperlegible Next 2.001 (commit
+  `7925f50f649b3813257faf2f4c0b381011f434f1` of `googlefonts/atkinson-hyperlegible-next`) and
+  JetBrains Mono 2.304 (release `v2.304` of `JetBrains/JetBrainsMono`), both SIL OFL 1.1, subset to
+  Latin, Latin Extended and the figure operators; sums in `marketing-site/public/fonts/SHA256SUMS`
+  (decision 133).
+- **Build-time tools (not shipped):** Debian 13's `python3-fonttools` 4.57.0-1+deb13u1 and
+  `python3-brotli` 1.1.0-2+deb13u1 in the digest-pinned `python:3.13-slim` image, for the font subsets
+  only (`marketing-site/tools/fonts/build-fonts.sh`).
+
 ## Keycloak SMTP through Resend — 2026-12-12 (question Q-A03)
 
 The maintainer chose Resend for all of HookRelay's email on 2026-12-12 ([AUTH_PLAN.md](AUTH_PLAN.md)
@@ -2145,6 +2162,69 @@ proposes updates for `/docs-site/deploy` on their own.
 | Install scripts | `esbuild`, `workerd` and `fsevents` declare one; they are on the deploy project's allowlist in `scripts/check-docs-site.py` and never run (`ignore-scripts=true` in `docs-site/deploy/.npmrc`, `npm ci --ignore-scripts` in the deploy jobs). `esbuild`'s and `workerd`'s scripts only fetch or verify a platform binary that the matching optional package already supplies. |
 | Provenance | sha512 `integrity` for every entry; `npm audit signatures` (2026-12-15, the installed Linux arm64 tree): 80 packages with verified registry signatures, 24 with verified provenance attestations, `wrangler` among them. No `overrides`, `legacy-peer-deps` or `force`. |
 | Owner and review | The maintainer; reviewed at every Wrangler update (Dependabot, outside any group), and the deploy token's scope is re-checked then (the runbook). |
+
+## Marketing waitlist Worker: Wrangler, workerd and Miniflare run locally - 2026-12-16 (step MW.4 of the marketing website plan)
+
+Admission for MW.4 (MW-D32): the waitlist Worker's local runtime and test bundling. DD.5 admitted
+Wrangler 4.173.1 for the documentation deploy jobs ("Developer documentation deploy: Wrangler",
+above), where only `wrangler pages deploy` runs. MW.4 reuses that tree and **runs more of it**:
+`wrangler dev --local` (workerd, Miniflare's local D1, rate-limit and static-assets emulation) and
+`wrangler deploy --dry-run` (esbuild bundling of the Worker). This record covers that delta. Detail
+in [`marketing-site/docs/dependency-review.md`](../marketing-site/docs/dependency-review.md) ("Waitlist
+Worker"). Registry metadata, advisories and signatures were read on 2026-12-16 from
+`https://registry.npmjs.org/` and the GitHub advisory API.
+
+**Project and lock file.** `marketing-site/deploy/` (`package.json`, `package-lock.json`, `.npmrc`
+with `ignore-scripts=true` and the public registry, `.nvmrc` 26.15.0), package name
+`marketing-site-deploy`. Its lock is `docs-site/deploy/package-lock.json` with only the root entry's
+name changed: 136 entries, the same version, resolved URL and sha512 integrity each, which
+`marketing-site/scripts/check-lock.ts` (`deployProblems`) enforces in the marketing-site gates,
+together with the one-dependency manifest without scripts and the `.npmrc` rules. Installed with
+`npm ci --ignore-scripts`, `NPM_CONFIG_USERCONFIG=/dev/null` and `--registry=https://registry.npmjs.org`:
+on this workstation the TLS-intercepting proxy is not trusted inside containers, so the host's npm
+filled a cache from the public registry and npm 11.21.3 in the pinned `node:26.15.0-alpine3.24`
+image installed from that cache with `--offline` (README of docs-site, "Development on a
+TLS-intercepting network"); `npm ls --all` exit 0 there. The Worker bundle contains **no npm
+module** (SEC-12): `worker/src` imports only its own files, `src/config/site.ts` and, through it, the generated `src/config/brand.ts`
+(`worker/test/bundle.test.ts`), and the integration suite checks the bundle Wrangler builds.
+`@cloudflare/vitest-pool-workers` is **not** admitted (MW-D11: its releases pin an alpha Miniflare);
+the Worker's unit tests run on `node --test` with a D1 adapter on `node:sqlite`.
+
+### Packages run by MW.4 (all transitive of `wrangler`, pinned exactly by it)
+
+| Package | Version | Scope | Licence | Source and publisher | Published | Use and notes |
+|---|---|---|---|---|---|---|
+| `wrangler` | 4.173.1 | local runtime, test bundling | MIT OR Apache-2.0 | github.com/cloudflare/workers-sdk, GitHub Actions trusted publishing, SLSA v1 provenance | 2026-12-10 | As DD.5. MW.4 runs `wrangler dev --local`, `wrangler d1 migrations apply --local`, `wrangler d1 execute --local` and `wrangler deploy --dry-run`; never a command that reaches Cloudflare (no account, no login, no token; the integration container has no network). |
+| `workerd` | 1.20261208.1 | local runtime | Apache-2.0 | github.com/cloudflare/workerd, GitHub Actions trusted publishing, SLSA v1 provenance; platform binaries `@cloudflare/workerd-linux-64` and `-linux-arm64` of the same version and provenance | 2026-12-09 | The Workers runtime behind `wrangler dev`. Its `postinstall` (`install.js`) only verifies or copies the matching platform binary, which the optional platform package already supplies. **Measured without install scripts** (2026-12-16, linux/arm64, the digest-pinned Playwright image, `--network none`, read-only root): `workerd --version` prints `workerd 2026-12-08`, and `wrangler dev --local` served a Worker whose D1 query ran, offline. workerd ships glibc binaries only, so it runs in the Playwright (Ubuntu noble) image, not on Alpine. Advisories: one published (GHSA-8vx6-69vg-c46f, medium, `< 1.20230419.0`), not affecting this version. About 280 releases in 2026, from Cloudflare's CI. |
+| `miniflare` | 5.20261208.1 | local runtime | MIT | github.com/cloudflare/workers-sdk, GitHub Actions, SLSA v1 provenance | 2026-12-09 | Local D1 (SQLite), rate-limit bindings and static assets. Advisories: GHSA-fwvg-2739-22v7 (high, SSRF, `>= 3.20230821.0, < 3.20231030.2`), not affecting this version. Depends on `sharp` 0.35.5 for its images binding, which the Worker does not use; `sharp`'s LGPL-3.0-or-later libvips binaries (DD.5's licence note) are installed but never loaded by MW.4. Pins two pre-releases exactly, `youch` 4.1.0-beta.10 (error pages of `wrangler dev`) and `unenv` 2.0.0-rc.24 (Node.js compatibility shims, unused: the Worker sets no `nodejs_compat`), recorded here because AGENTS.md section 2.1 forbids pre-release pins in production builds; neither is in the Worker bundle, and neither is overridden (decision row 323). A third pre-release comes through Wrangler's `cloudflare` API client: `formdata-node` 4.4.1 pins `web-streams-polyfill` 4.0.0-beta.3; the API client is not used by any local command of MW.4 and is not in the bundle either. |
+| `esbuild` | 0.28.2 | test bundling | MIT | github.com/evanw/esbuild, GitHub Actions, SLSA v1 provenance; platform binary `@esbuild/linux-*` | 2026-12 | Bundles the Worker for `wrangler dev` and `wrangler deploy --dry-run`. Its `postinstall` only verifies the platform binary the optional package supplies; it runs without it. Advisories: GHSA-g7r4-m6w7-qqqr (low, Windows dev server, `< 0.28.1`) and GHSA-67mh-4wv8-2f99 (medium, `<= 0.24.2`), neither affecting this version; GHSA-gv7w-rqvm-qjhr is withdrawn. |
+
+### Checklist (AGENTS.md section 4.1)
+
+| Item | Record |
+|---|---|
+| Identity | Every entry from `https://registry.npmjs.org/` (lock `resolved` URLs), equal to DD.5's lock; names, repositories and publishers agree with Cloudflare's `wrangler dev` documentation. |
+| Maintainer health | Cloudflare's workers-sdk and workerd repositories, releases several times a week, published only from GitHub Actions with provenance; security policy as DD.5 (Cloudflare's `security.txt`). |
+| Compatibility | `engines.node >=22.19.0` (wrangler, miniflare); the local runtime runs on the Playwright image's Node.js 26.14.0 (the image the site's tests already use); installs with npm 11.21.3 on Node.js 26.15.0. Workers `compatibility_date` 2026-12-01, inside workerd 2026-12-08's range. |
+| Vulnerabilities | `npm audit` (2026-12-16, the installed Linux arm64 tree): 0 at any severity. GitHub advisories for `wrangler`, `workerd`, `miniflare` and `esbuild`: none open for these versions (above). |
+| Licence | As DD.5 (136 entries; the LGPL entries are `sharp`'s optional libvips binaries). Nothing of the tree is shipped: it runs on workstations and in CI only; the Worker bundle holds none of it. This record does not decide legal compatibility (Q-A04). |
+| Transitive footprint | As DD.5; executed by MW.4: wrangler, miniflare, workerd and its platform binary, esbuild and its platform binary, undici, ws, zod, youch, `@cloudflare/kv-asset-handler`, `@cloudflare/workers-shared` assets code, `path-to-regexp`. |
+| Alternatives | Testing against D1 only through the `node:sqlite` adapter: chosen for the unit tests (MW-D11), but it cannot show D1's own SQL authoriser, batch semantics, migrations runner, `_headers` handling or rate-limit bindings, which the integration suite checks under workerd. `@cloudflare/vitest-pool-workers`: not chosen (MW-D11). |
+| Install scripts | `esbuild`, `workerd` and `fsevents` declare one; none runs (`ignore-scripts=true`, `npm ci --ignore-scripts`), and the deploy lock policy allows exactly these three. workerd and esbuild were measured working without them (above). |
+| Provenance | sha512 `integrity` for every entry; `npm audit signatures` (2026-12-16, the installed tree): 82 packages with verified registry signatures, 25 with verified attestations, `wrangler`, `workerd`, its platform binaries, `miniflare` and `esbuild` among them. No `overrides`, `legacy-peer-deps` or `force`. |
+| Owner and review | The maintainer; reviewed with every Wrangler update (Dependabot entries `/docs-site/deploy` and `/marketing-site/deploy`, outside any group, merged together). |
+
+### Cloudflare Turnstile (a run-time service, ADR-042 exception A)
+
+| Item | Record |
+|---|---|
+| Identity | Cloudflare Turnstile: the widget script `https://challenges.cloudflare.com/turnstile/v0/api.js` (loaded at run time, not an npm package) and the server-side `siteverify` endpoint `https://challenges.cloudflare.com/turnstile/v0/siteverify`, called by the Worker with `TURNSTILE_SECRET` (a Worker secret). |
+| Terms and data role | Cloudflare's terms for Turnstile; Cloudflare processes the visitor's IP address and browser signals for the challenge. Its role for that data and any storage the widget uses are disclosed in the privacy notice (MW-Q26; counsel confirms in MW.8). Not decided here. |
+| Pinning | Not possible: the script is unversioned and cannot carry subresource integrity. This is ADR-042's exception A (owner the maintainer; review at MW.4's security review, MW.9, on any Turnstile advisory and by 2027-03-16; removal conditions as the ADR states). |
+| CSP allowance | Only on the route that shows the form, `/early-access/`: `script-src` adds `https://challenges.cloudflare.com` and `frame-src` becomes that origin; no `'unsafe-*'`. Every other page keeps `frame-src 'none'` and no third-party origin (`marketing-site/public/_headers`, checked by `scripts/check-csp.ts`). The homepage has no form in MW.4, so it gets no allowance (decision row 330). |
+| Loading | The script is requested only after the visitor focuses the form (SEC-3), from a same-origin module; without it the form explains the failure and sends nothing. |
+| Local stand-in | Tests and `wrangler dev --local` never contact Cloudflare: the Worker's `stub` verifier (refused on the production origin by the configuration check) and, in the browser tests, a route that answers the script URL with a local stub. |
+| Not verified in MW.4 (no Cloudflare contact allowed) | The real script's size (ceiling 80 KB), `idempotency_key` semantics (the Worker sends a version-8 UUID derived from the Idempotency-Key and the request fingerprint), the hostname restriction and the `hostname` field the Worker checks, whether the widget needs another `Referrer-Policy` or `Permissions-Policy`, its behaviour under COOP and the hashed CSP, and its storage use. MW.5 verifies them on the preview with Cloudflare's test sitekey before they are relied on. |
 
 ## Image advisories of 2026-12-16 (Go 1.27.5, x/net 0.64.0, shadow, dpkg and SQLite)
 
@@ -2758,6 +2838,9 @@ refuses any other, and any override of the deploy project.
   version runs in a build; `docs-site/test/svgo-override.test.ts` runs it on the site's favicon and runs
   the style inliner, which selects elements through `css-select`.
 - **Removal:** delete the override, the constant and the test when `svgo` resolves a fixed version itself.
+- **Marketing site:** `marketing-site/` has the same override for the same path (its lock must equal this
+  one), approved by the maintainer on 2026-12-26 (decision 458) and recorded in
+  `marketing-site/docs/dependency-review.md`.
 
 Verification (2026-12-26): the audit gate exits 0 (2 HIGH before); `npm audit signatures` and `npm ls
 --all` exit 0; lint and 345 unit tests pass in `scripts/run-in-container.sh`; the type check, projection,

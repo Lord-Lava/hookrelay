@@ -1,0 +1,247 @@
+---
+// Sticky header (plan 7): lockup, primary navigation, theme control and the primary call to action.
+// Below 900 px the navigation moves into a popover menu, which opens and closes without JavaScript
+// (popovertarget), dismisses on Escape and returns focus to its button.
+import Lockup from './Lockup.astro';
+import ThemeControl from './ThemeControl.astro';
+import MotionControl from './MotionControl.astro';
+import ProgrammeText from './ProgrammeText.astro';
+import { calls, navigation } from '../config/site.ts';
+import { chrome } from '../content/chrome.ts';
+
+interface Props {
+  /** The page has animations: show the page-level "Pause animations" control. */
+  motion?: boolean;
+}
+
+const { motion = false } = Astro.props;
+const current = Astro.url.pathname;
+---
+
+<header class="header">
+  <div class="wrap header__bar">
+    <Lockup />
+    <nav class="header__nav" aria-label={chrome.primaryNav.text}>
+      <ul>
+        {navigation.map((item) => (
+          <li><a href={item.href} aria-current={current === item.href ? 'page' : undefined}>{item.label}</a></li>
+        ))}
+      </ul>
+    </nav>
+    <div class="header__actions">
+      {motion && <div class="header__motion"><MotionControl /></div>}
+      <div class="header__theme"><ThemeControl /></div>
+      <a class="button button--primary button--small header__cta" href={calls.primary}><ProgrammeText id={chrome.cta.id!} /></a>
+      <button class="header__menu-button" type="button" popovertarget="site-menu" aria-label={chrome.menu.text}>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14" /></svg>
+      </button>
+    </div>
+  </div>
+  <div id="site-menu" class="menu" popover>
+    <nav aria-label={chrome.primaryNav.text}>
+      <ul>
+        {navigation.map((item) => (
+          <li><a href={item.href} aria-current={current === item.href ? 'page' : undefined}>{item.label}</a></li>
+        ))}
+      </ul>
+      <a class="button button--primary menu__cta" href={calls.primary}><ProgrammeText id={chrome.cta.id!} /></a>
+    </nav>
+    {motion && <div class="menu__motion"><span>{chrome.motion.label.text}</span><MotionControl /></div>}
+    <div class="menu__theme"><span>{chrome.theme.label.text}</span><ThemeControl /></div>
+    <button class="menu__close" type="button" popovertarget="site-menu" popovertargetaction="hide">{chrome.closeMenu.text}</button>
+  </div>
+</header>
+
+<style>
+  .header {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 20;
+    background: color-mix(in srgb, var(--hr-color-surface-page) 94%, transparent);
+    backdrop-filter: saturate(140%) blur(14px);
+    -webkit-backdrop-filter: saturate(140%) blur(14px);
+    border-block-end: 1px solid var(--hr-color-border-subtle);
+  }
+
+  .header__bar {
+    display: flex;
+    align-items: center;
+    gap: var(--hr-space-8);
+    block-size: var(--hr-header-height);
+  }
+
+  /* A very narrow page (a phone with enlarged text): the bar grows and its items wrap instead of
+     widening the page. At the default text size no page is this narrow. */
+  @container page (max-width: 24rem) {
+    .header__bar {
+      flex-wrap: wrap;
+      gap: var(--hr-space-2) var(--hr-space-4);
+      block-size: auto;
+      min-block-size: var(--hr-header-height);
+      padding-block: var(--hr-space-2);
+    }
+  }
+
+  .header__nav {
+    display: none;
+    margin-inline-start: var(--hr-space-6);
+  }
+
+  .header__nav ul {
+    display: flex;
+    gap: var(--hr-space-1);
+    padding: 0;
+    list-style: none;
+  }
+
+  .header__nav a,
+  .menu a:not(.button) {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 2.25rem;
+    padding: 0 var(--hr-space-3);
+    border-radius: var(--hr-radius-control);
+    color: var(--hr-color-text-nav);
+    font-size: var(--hr-text-sm);
+    font-weight: var(--hr-weight-medium);
+    text-decoration: none;
+  }
+
+  .header__nav a:hover {
+    color: var(--hr-color-text-primary);
+    background: var(--hr-color-surface-hover);
+    transition: background-color var(--hr-duration-fast) var(--hr-easing-standard);
+  }
+
+  .header__nav a[aria-current='page'] {
+    color: var(--hr-color-text-primary);
+    box-shadow: inset 0 -2px 0 var(--hr-color-accent-line);
+    border-radius: 0;
+  }
+
+  .header__actions {
+    display: flex;
+    align-items: center;
+    gap: var(--hr-space-3);
+    margin-inline-start: auto;
+  }
+
+  .header__cta,
+  .header__theme,
+  .header__motion {
+    display: none;
+  }
+
+  .menu__theme,
+  .menu__motion {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-block-start: var(--hr-space-4);
+    padding-block-start: var(--hr-space-4);
+    border-block-start: 1px solid var(--hr-color-border-subtle);
+    font-size: var(--hr-text-sm);
+    color: var(--hr-color-text-secondary);
+  }
+
+  /* Without JavaScript the theme and motion controls stay hidden, and so do their labels. */
+  .menu__theme:has(theme-control[hidden]),
+  .menu__motion:has(motion-control:not([data-ready])) {
+    display: none;
+  }
+
+  .header__menu-button {
+    display: grid;
+    place-items: center;
+    inline-size: 2.75rem;
+    block-size: 2.75rem;
+    border: 0;
+    border-radius: var(--hr-radius-control);
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--hr-color-border-control);
+    color: var(--hr-color-text-primary);
+    cursor: pointer;
+  }
+
+  .header__menu-button svg {
+    inline-size: 1.25rem;
+    block-size: 1.25rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linecap: round;
+  }
+
+  .menu {
+    inset: var(--hr-header-height) var(--hr-margin) auto auto;
+    inline-size: min(22rem, calc(100vw - 2 * var(--hr-margin)));
+    margin: 0;
+    padding: var(--hr-space-4);
+    border: 0;
+    border-radius: var(--hr-radius-panel);
+    background: var(--hr-color-surface-overlay);
+    color: var(--hr-color-text-primary);
+    box-shadow: var(--hr-shadow-popover);
+    /* A short viewport (a phone in landscape, or zoomed text) scrolls the menu, not the page. */
+    max-block-size: calc(100dvh - var(--hr-header-height) - var(--hr-space-4));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .menu ul {
+    display: grid;
+    gap: var(--hr-space-1);
+    padding: 0;
+    margin: 0 0 var(--hr-space-4);
+    list-style: none;
+  }
+
+  .menu a:not(.button) {
+    display: flex;
+    min-block-size: var(--hr-control-height);
+    font-size: var(--hr-text-body);
+  }
+
+  .menu a:not(.button):hover {
+    background: var(--hr-color-surface-hover);
+  }
+
+  .menu__cta {
+    inline-size: 100%;
+  }
+
+  .menu__close {
+    margin-block-start: var(--hr-space-3);
+    inline-size: 100%;
+    min-block-size: var(--hr-control-height);
+    border: 0;
+    border-radius: var(--hr-radius-control);
+    background: transparent;
+    color: var(--hr-color-text-secondary);
+    font: inherit;
+    font-size: var(--hr-text-sm);
+    cursor: pointer;
+  }
+
+  .menu__close:hover {
+    color: var(--hr-color-text-primary);
+    background: var(--hr-color-surface-hover);
+  }
+
+  @container page (min-width: 56.25rem) {
+    .header__nav,
+    .header__theme,
+    .header__motion {
+      display: block;
+    }
+
+    .header__cta {
+      display: inline-flex;
+    }
+
+    .header__menu-button,
+    .menu {
+      display: none;
+    }
+  }
+</style>

@@ -1,0 +1,407 @@
+/* Element defaults, layout primitives and the shared controls of the marketing site. Values come
+   from tokens.css only. Transitions are declared on interaction states only, so a theme change never
+   animates (plan 5.6). */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scroll-padding-top: calc(var(--hr-header-height) + var(--hr-space-4));
+  background: var(--hr-color-surface-page);
+}
+
+/* The page is the query container of every layout breakpoint: container queries in rem follow the
+   root font size, so enlarged text moves the layout to its narrower arrangement as a narrower window
+   does. Viewport media queries in em would ignore an author or bookmarklet text enlargement. */
+body {
+  container: page / inline-size;
+  margin: 0;
+  min-block-size: 100vh;
+  font-family: var(--hr-font-sans);
+  font-size: var(--hr-text-body);
+  line-height: var(--hr-leading-body);
+  font-weight: var(--hr-weight-regular);
+  color: var(--hr-color-text-primary);
+  background: var(--hr-color-surface-page);
+  font-kerning: normal;
+  overflow-wrap: break-word;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+ol,
+ul,
+dl,
+dd,
+figure,
+pre {
+  margin: 0;
+}
+
+h1,
+h2,
+h3 {
+  font-weight: var(--hr-weight-bold);
+  text-wrap: balance;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+img,
+svg {
+  display: block;
+  max-inline-size: 100%;
+}
+
+code,
+kbd,
+pre,
+samp {
+  font-family: var(--hr-font-mono);
+  font-variant-ligatures: none;
+  font-size: var(--hr-text-code);
+}
+
+a {
+  color: var(--hr-color-text-link);
+  text-decoration-line: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.22em;
+}
+
+a:hover {
+  color: var(--hr-color-text-link-hover);
+  text-decoration-thickness: 2px;
+}
+
+:focus-visible {
+  outline: var(--hr-focus-ring-width) solid var(--hr-color-focus-ring);
+  outline-offset: var(--hr-focus-ring-offset);
+}
+
+@media (forced-colors: active) {
+  :focus-visible {
+    outline-color: Highlight;
+  }
+}
+
+::selection {
+  background: var(--hr-cyan-800);
+  color: var(--hr-neutral-25);
+}
+
+.visually-hidden {
+  position: absolute !important;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: absolute;
+  inset-block-start: var(--hr-space-2);
+  inset-inline-start: var(--hr-space-2);
+  z-index: 100;
+  padding: var(--hr-space-2) var(--hr-space-4);
+  border-radius: var(--hr-radius-control);
+  background: var(--hr-color-accent-fill);
+  color: var(--hr-color-text-on-accent);
+  font-weight: var(--hr-weight-semibold);
+  text-decoration: none;
+  transform: translateY(-200%);
+}
+
+.skip-link:focus-visible {
+  transform: none;
+}
+
+/* The working-name banner of a preview deployment (MW-D23); a preview build only. */
+.preview-banner {
+  margin: 0;
+  padding: var(--hr-space-2) var(--hr-margin);
+  background: var(--hr-color-accent-fill);
+  color: var(--hr-color-text-on-accent);
+  font-weight: var(--hr-weight-semibold);
+  text-align: center;
+}
+
+/* Layout */
+.wrap {
+  inline-size: 100%;
+  max-inline-size: calc(var(--hr-wrap) + 2 * var(--hr-margin));
+  margin-inline: auto;
+  padding-inline: var(--hr-margin);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  column-gap: var(--hr-gutter);
+}
+
+@container page (min-width: 48rem) {
+  .grid {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+}
+
+@container page (min-width: 64rem) {
+  .grid {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+}
+
+/* Buttons */
+.button {
+  --button-bg: transparent;
+  --button-fg: var(--hr-color-text-primary);
+  --button-edge: var(--hr-color-border-control);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hr-space-2);
+  min-block-size: var(--hr-control-height);
+  padding: 0 var(--hr-space-5);
+  border: 0;
+  border-radius: var(--hr-radius-control);
+  background: var(--button-bg);
+  box-shadow: inset 0 0 0 1px var(--button-edge);
+  color: var(--button-fg);
+  font: inherit;
+  font-size: var(--hr-text-body);
+  font-weight: var(--hr-weight-semibold);
+  line-height: 1.2;
+  letter-spacing: -0.005em;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.button:hover {
+  color: var(--button-fg);
+  text-decoration: none;
+  transition: background-color var(--hr-duration-fast) var(--hr-easing-standard),
+    box-shadow var(--hr-duration-fast) var(--hr-easing-standard);
+}
+
+.button--primary {
+  --button-bg: var(--hr-color-accent-fill);
+  --button-fg: var(--hr-color-text-on-accent);
+  --button-edge: transparent;
+}
+
+.button--primary:hover {
+  --button-bg: var(--hr-color-accent-fill-hover);
+}
+
+.button--secondary:hover {
+  --button-bg: var(--hr-color-surface-hover);
+  --button-edge: var(--hr-color-text-secondary);
+}
+
+.button--small {
+  min-block-size: var(--hr-control-height-sm);
+  padding: 0 var(--hr-space-4);
+  font-size: var(--hr-text-sm);
+}
+
+.button__icon {
+  inline-size: 1rem;
+  block-size: 1rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Text roles */
+.display-1 {
+  font-size: var(--hr-text-display-1);
+  line-height: var(--hr-leading-tight);
+  letter-spacing: var(--hr-tracking-display);
+  font-weight: var(--hr-weight-display);
+}
+
+.display-2 {
+  font-size: var(--hr-text-display-2);
+  line-height: var(--hr-leading-snug);
+  letter-spacing: var(--hr-tracking-heading);
+  font-weight: var(--hr-weight-bold);
+}
+
+.lead {
+  font-size: var(--hr-text-lead);
+  line-height: 1.5;
+  color: var(--hr-color-text-secondary);
+  max-inline-size: var(--hr-measure);
+}
+
+.mono {
+  font-family: var(--hr-font-mono);
+  font-variant-ligatures: none;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Sections */
+.section {
+  padding-block-start: var(--hr-section-gap);
+}
+
+.section__lead {
+  margin-block-start: var(--hr-space-5);
+  max-inline-size: 32em;
+  font-size: var(--hr-text-lead);
+  line-height: 1.5;
+  color: var(--hr-color-text-secondary);
+}
+
+h2 + .section__lead {
+  margin-block-start: var(--hr-space-6);
+}
+
+.points {
+  display: grid;
+  gap: var(--hr-space-4);
+  margin-block: var(--hr-space-8);
+  padding: 0;
+  list-style: none;
+}
+
+.points li {
+  position: relative;
+  padding-inline-start: var(--hr-space-6);
+  max-inline-size: 34em;
+}
+
+.points li::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-start: 0.62em;
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  border-radius: 1px;
+  background: var(--hr-color-text-tertiary);
+}
+
+.points--quiet {
+  margin-block: 0;
+  font-size: var(--hr-text-sm);
+  color: var(--hr-color-text-secondary);
+}
+
+.more {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 2.75rem;
+  font-weight: var(--hr-weight-semibold);
+}
+
+.split {
+  display: grid;
+  gap: var(--hr-space-12) var(--hr-gutter);
+}
+
+.split__text h2 {
+  max-inline-size: 11em;
+}
+
+@container page (min-width: 64rem) {
+  .split {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+
+  .split__text {
+    grid-column: 1 / span 5;
+  }
+
+  .split > :last-child {
+    grid-column: 7 / -1;
+  }
+}
+
+/* Page heads of the content pages */
+.page-head {
+  padding-block: clamp(2.5rem, 1.5rem + 4vw, 5rem) var(--hr-space-6);
+}
+
+.page-head h1 {
+  max-inline-size: 14em;
+}
+
+.page-head .lead {
+  margin-block-start: var(--hr-space-6);
+}
+
+.prose {
+  max-inline-size: var(--hr-measure);
+}
+
+.prose > * + * {
+  margin-block-start: var(--hr-space-4);
+}
+
+.button--large {
+  min-block-size: 3rem;
+  padding-inline: var(--hr-space-6);
+}
+
+/* Single-column grids never grow wider than their container: a long token or an input's intrinsic
+   width cannot push a page sideways. The components' own rules set more columns on wide screens. */
+:where(.split, .hiw, .ea, .why__grid, .failures__grid, .dup__grid, .sign__grid, .band__grid, .beta__grid,
+  .closing__inner, .sec, .pg__lab, .hero__grid, .sec-page__section, .faq-group, .hiw__chapters, .faq-page, .sec-page, .claim-list, .points, .ledger, .scenarios,
+  .pg__scenarios, .terms, .vectors, .vector, .rules, .dup__facts, .sign__side, .beta, .faq) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+input {
+  min-inline-size: 0;
+}
+
+/* A very narrow page (below 24rem: a phone narrower than 384 px, or one with its text enlarged):
+   labels and buttons wrap instead of widening their containers. Where they already fit, nothing
+   changes. */
+@container page (max-width: 24rem) {
+  .button {
+    white-space: normal;
+    text-align: center;
+  }
+}
+
+/* The narrowest pages (below 15rem, which only enlarged text reaches: 320 px with 200 % text is
+   10rem): narrower gutters leave room for the longest words of panel labels, captions and lists,
+   so nothing clips (maintainer decision 174). At the default text size no window is this narrow. */
+@container page (max-width: 15rem) {
+  .wrap {
+    padding-inline: var(--hr-space-3);
+  }
+}
+
+/* The page-level "Pause animations" control (src/scripts/motion.ts) pauses every CSS animation too,
+   so nonessential emphasis added later follows it without code of its own. */
+html[data-motion-paused] *,
+html[data-motion-paused] *::before,
+html[data-motion-paused] *::after {
+  animation-play-state: paused !important;
+}

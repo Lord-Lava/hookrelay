@@ -1,0 +1,61 @@
+---
+// /manage: the manage link's page (MW.4; plan 6.2, 6.4; ADR-042 decision 6; SEC-10, PRIV-3). A utility
+// page. The manage token is in the fragment; unsubscribe and erasure each ask for a confirmation.
+import Base from '../layouts/Base.astro';
+import WaitlistStates from '../components/WaitlistStates.astro';
+import { routes } from '../config/site.ts';
+import { waitlistApi } from '../config/waitlist.ts';
+import { managePage as m, states } from '../content/waitlist.ts';
+import '../styles/waitlist.css';
+
+const actions = [
+  { action: 'unsubscribe', start: m.unsubscribe, ask: m.unsubscribeAsk, yes: m.unsubscribeYes },
+  { action: 'erase', start: m.erase, ask: m.eraseAsk, yes: m.eraseYes },
+];
+---
+
+<Base title={m.title.text} description={m.meta.text}>
+  <div class="wrap wl-page">
+    <header class="page-head">
+      <h1 class="display-1 wl-title">{m.heading.text}</h1>
+    </header>
+    <manage-page class="wl-stack wl-body" data-unsubscribe={waitlistApi.unsubscribe} data-erasure={waitlistApi.erasure}>
+      <noscript><p class="wl-state wl-state--problem">{states.noScript.text} <a href={routes.privacy}>{states.privacyLink.text}</a></p></noscript>
+      <div class="wl-stack" data-actions hidden>
+        <p>{m.intro.text}</p>
+        <div class="wl-actions">
+          {actions.map((item) => <button class={`button ${item.action === 'erase' ? 'button--secondary' : 'button--primary'}`} type="button" data-start={item.action}>{item.start.text}</button>)}
+        </div>
+        {actions.map((item) => (
+          <div class="wl-state wl-state--problem wl-stack" data-ask={item.action} role="group" aria-label={item.start.text} hidden>
+            <p>{item.ask.text}</p>
+            <div class="wl-actions">
+              <button class="button button--primary" type="button" data-yes>{item.yes.text}</button>
+              <button class="button button--secondary" type="button" data-no>{m.cancel.text}</button>
+            </div>
+          </div>
+        ))}
+      </div>
+      <p class="wl-state wl-state--problem" data-state="noToken" tabindex="-1" hidden>{m.noToken.text}</p>
+      <p class="wl-state" data-state="unsubscribed" tabindex="-1" hidden>{m.unsubscribed.text}</p>
+      <p class="wl-state" data-state="erased" tabindex="-1" hidden>{m.erased.text}</p>
+      <p class="wl-state wl-state--problem" data-state="invalid" tabindex="-1" hidden>{m.invalid.text}</p>
+      <WaitlistStates />
+    </manage-page>
+  </div>
+</Base>
+
+<script src="../scripts/manage-page.ts"></script>
+
+<style>
+  .wl-title {
+    font-size: clamp(2.25rem, 1.2rem + 3.6vw, 4.25rem);
+  }
+
+  /* The script shows the page's first state after load: reserving its space keeps the footer still. */
+  .wl-body {
+    max-inline-size: 40rem;
+    min-block-size: 18rem;
+    margin-block-end: var(--hr-space-16);
+  }
+</style>

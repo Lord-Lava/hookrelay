@@ -13,6 +13,7 @@
   "generated": [
     "docs-site/src/brand.ts",
     "frontend/src/lib/brand.ts",
+    "marketing-site/src/config/brand.ts",
     "backend/src/main/java/com/hookrelay/common/Brand.java",
     "config/keycloak/hookrelay-realm.local.json",
     "brand/generated/tokens.css",
@@ -34,6 +35,13 @@
     { "path": "docs-site/test-results/", "reason": "Playwright output" },
     { "path": "docs-site/playwright-report/", "reason": "Playwright output" },
     { "path": "docs-site/package-lock.json", "reason": "lock file: package names and integrity hashes" },
-    { "path": "frontend/src/server/backend/types.gen.ts", "reason": "generated from docs/openapi.yaml, a contract source that keeps the contract spelling (brand.contractSources) until it changes; the dashboard never renders its comments" }
+    { "path": "frontend/src/server/backend/types.gen.ts", "reason": "generated from docs/openapi.yaml, a contract source that keeps the contract spelling (brand.contractSources) until it changes; the dashboard never renders its comments" },
+    { "path": "marketing-site/contract/", "reason": "verbatim copies of the released contract's files, with their manifest (scripts/sync-contract.ts): they keep the contract spelling (brand.contractSources) until a newer release changes it" },
+    { "path": "marketing-site/contract-ref.json", "reason": "repository paths of the contract sources and of the backend's Java packages; no copy reads them" },
+    { "path": "marketing-site/dist/", "reason": "build output (the marketing-site rebrand test scans it under a sentinel brand)" },
+    { "path": "marketing-site/build/", "reason": "build output and reports" },
+    { "path": "marketing-site/.astro/", "reason": "generated types" },
+    { "path": "marketing-site/.wrangler/", "reason": "the waitlist Worker's local state (wrangler dev --local)" },
+    { "path": "marketing-site/worker/.wrangler/", "reason": "the waitlist Worker's local state (wrangler dev --local)" }
   ]
 }

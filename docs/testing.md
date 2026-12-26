@@ -668,8 +668,8 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   pin that has no `docs/stack-versions.md` row.
 
 - **Brand registry.** `python3 scripts/build-brand.py --check` fails when an output of the brand
-  registry ([`brand/README.md`](../brand/README.md)) differs from a fresh build (the docs-site and
-  dashboard brand modules, `Brand.java`, the local realm and the design-token outputs), after the
+  registry ([`brand/README.md`](../brand/README.md)) differs from a fresh build (the docs-site,
+  dashboard and marketing-site brand modules, `Brand.java`, the local realm and the design-token outputs), after the
   token gates (types, aliases, both themes, every contrast pair in both themes, no brand string in
   a token file). `python3 scripts/check-brand.py` is the repository-wide brand check: the product
   name or domain in any spelling in a customer-visible root (`brand/check-scope.json`) outside the
@@ -679,7 +679,7 @@ These conditions fail the build locally and in CI (`.github/workflows/verify.yml
   `senders.subdomain`.
   `python3 scripts/build-brand.py --rehearse` builds every output and the rendered beta realm from a
   sentinel brand and fails on any leftover of the current one. All three run in the `checks` job;
-  the docs site's own rebrand test builds the site with a sentinel brand in its gates.
+  the docs site's and the marketing site's own rebrand tests build each site with a sentinel brand in its gates.
 - **Keycloak realm policy.** `python3 scripts/check-keycloak-realm.py` checks both realm files
   (`deploy/keycloak/realm/hookrelay-realm.json` and the local
   `config/keycloak/hookrelay-realm.local.json`) against the realm rules of step A.1: PKCE S256 and
@@ -825,6 +825,15 @@ modules they name or import, `frontend/`, `deploy/`, `postman/`, `config/` and t
 root's other files for a path to `docs-site/` (a mention in a comment counts), and it checks that
 the images job's build step does not name the site. A change that makes one of those read the other directory fails those
 tests; widen the class's rule in the classifier or stop the read before they pass again.
+
+Two site classes keep a change documentation-only for those jobs and still run a site's gates: a path
+under `docs-site/src/content/` or `docs-site/samples/` sets `docs_site` (the `docs-site` job), and a
+path under `marketing-site/src/content/` sets `marketing_site` (the `marketing-site` job, which calls
+`marketing-site-gates.yml`, step MW.2 of the marketing website plan); both also run CodeQL. Every full
+run includes both sites' gates, and `build` requires them except under Release. The marketing gates
+also follow their shared inputs (`MARKETING_SITE_INPUTS` in `scripts/classify-changes.py`: the brand
+registry `brand/`, the docs-site manifest, lock files and script library, the npm audit
+gate, the site's SBOM and secret-scan scripts and its workflow).
 
 ### Caches
 

@@ -39,6 +39,7 @@ job, so an edited output, or a registry change without its outputs, fails the pu
 |---|---|
 | `docs-site/src/brand.ts` | The documentation site's only brand module (D-DD29). Same exports as before the registry: `brand`, `origins`, `repositoryLinks`, `contacts`, `wireContract`, `applyBrandTokens`, `applyBrand`. The `wireContract` values come from `frozen-identifiers.json`. |
 | `frontend/src/lib/brand.ts` | The dashboard's only brand module: titles, the sidebar and public-shell wordmark, copy, the audit log's system actor and the third-party notices heading. |
+| `marketing-site/src/config/brand.ts` | The marketing site's only brand module: `brand` (`productName`, `wordmark`, `provisional`, `domain`), `indexing` and `siteOrigin`. `src/config/site.ts` re-exports it to the pages, the scripts and the waitlist Worker. |
 | `backend/src/main/java/com/hookrelay/common/Brand.java` | `PRODUCT_NAME`: the webhook `User-Agent` (`<name>-Webhooks/1`), the email provider client's `User-Agent` and the default email product and sender name. The build refuses a `productName` that is not an RFC 9110 token (a name with a space), since it is the product token of both `User-Agent`s. |
 | `config/keycloak/hookrelay-realm.local.json` | The local realm: the beta template rendered by `render()` of `deploy/keycloak/bin/render-realm.py` with the registry's name, `http://localhost:3001` and `verifyEmail` false. |
 | `brand/generated/tokens.css`, `brand/generated/tokens.json`, `brand/generated/contrast.md` | The design tokens and their contrast record (below). |
@@ -60,9 +61,9 @@ Values that live outside the generated files are **asserted** equal to the regis
 |---|---|---|
 | `domain`, `hosts.*` | The product's public hosts (`docs`, `api`, `app`, `auth` under the domain) | `docs-site/src/brand.ts` (`origins`) |
 | `docs.siteTitle`, `docs.siteDescription` | The documentation site's title and default description | `docs-site/src/brand.ts` |
-| `marketing.origin` | The marketing site's origin for canonical links, Open Graph, JSON-LD and `security.txt`. Never the product's domain or a subdomain of it (plan SEC-15; `registry_problems()` in `scripts/brand_registry.py` refuses one); a reserved `.invalid` name until the site's own domain is decided (MW.6) | The marketing site's generated module, when it lands (below) |
-| `marketing.description` | The marketing site's default description where a page has none (meta, Open Graph, JSON-LD) | The same |
-| `indexing.docs`, `indexing.marketing` | Whether each site may be indexed. Both `false` until the naming decision; each is flipped once, in its own reviewed change (DD.6; MW-D22 at MW.9) | `indexing.docs` is asserted equal to `docs-site/src/launch.ts`, so the DD.6 change flips both (`launch.ts` itself is left untouched here: the docs deploy guard accepts a launch erratum only as that file's one-line change against the release tag); `indexing.marketing` is read by the marketing site's module when it lands |
+| `marketing.origin` | The marketing site's origin for canonical links, Open Graph, JSON-LD and `security.txt`. Never the product's domain or a subdomain of it (plan SEC-15; `registry_problems()` in `scripts/brand_registry.py` refuses one); a reserved `.invalid` name until the site's own domain is decided (MW.6) | `marketing-site/src/config/brand.ts` (`siteOrigin`) |
+| `marketing.description` | The marketing site's default description where a page has none (meta, Open Graph, JSON-LD) | Asserted equal to the home page's description (`marketing-site/test/brand.test.ts`); every other page has its own |
+| `indexing.docs`, `indexing.marketing` | Whether each site may be indexed. Both `false` until the naming decision; each is flipped once, in its own reviewed change (DD.6; MW-D22 at MW.9) | `indexing.docs` is asserted equal to `docs-site/src/launch.ts`, so the DD.6 change flips both (`launch.ts` itself is left untouched here: the docs deploy guard accepts a launch erratum only as that file's one-line change against the release tag); `indexing.marketing` is the `indexing` export of `marketing-site/src/config/brand.ts` |
 | `senders.fromName`, `senders.subdomain` | Every sender's display name; the first label of every sending domain (`notify.<domain>` in production, `notify.<environment>.<domain>` on the beta and staging hosts) | Asserted (above); Keycloak's SMTP sender name |
 | `contacts.supportMailbox`, `github.*` | The support address's local part on the domain; the public repository | `docs-site/src/brand.ts` |
 
@@ -127,9 +128,8 @@ such as `fooAcmewidget`, is not caught. Review catches these; the fixture record
 split by visible text (a word between two tags or comments) is not a spelling of the name and is
 not reported.
 
-Roots: `docs-site/`, `frontend/src/`, `frontend/public/`, `frontend/scripts/`, `marketing-site/`
-(reported and skipped while it does not exist), the email templates
-(`backend/src/main/java/com/hookrelay/notification/template/`), `deploy/keycloak/realm/` and
+Roots: `docs-site/`, `frontend/src/`, `frontend/public/`, `frontend/scripts/`, `marketing-site/`,
+the email templates (`backend/src/main/java/com/hookrelay/notification/template/`), `deploy/keycloak/realm/` and
 `config/keycloak/`. Not checked: the engineering documentation under `docs/`, backend internals,
 deployment scripts and tests, which name the product as an internal identifier or in prose that no
 customer sees; binary files (images and fonts carry no copy the check can read; a screenshot is
@@ -189,9 +189,9 @@ dashboard's contrast pairs that the marketing record did not hold (their `use` s
 `dashboard:`). It also raised the dark `color.surface.overlay` from `neutral-850` to `neutral-900`,
 the dashboard's reviewed value: dialogs and popovers hold hovered items, whose fill
 (`color.surface.hover`, `neutral-850`) must differ from the overlay. The marketing site defines that
-role but uses it nowhere; its interim token file still holds `neutral-850`, so its move to the
-registry takes `neutral-900` with it, and if it starts to use the overlay a dashboard-only role
-(such as `color.surface.popover`) is the alternative. The dashboard's backdrop and shadows stay in its
+role and uses it for its menu; its interim token file still holds `neutral-850`, so its move to the
+registry either takes `neutral-900` with it, or gives the dashboard a role of its own (such as
+`color.surface.popover`). The dashboard's backdrop and shadows stay in its
 own stylesheet, as the marketing site keeps its own (values a surface owns), but they mix the
 registry's colours through `var()`, so a palette change reaches them.
 
@@ -203,8 +203,8 @@ plate, so the dashboard's code, JSON, skeleton and hover fills now read `--hr-co
 
 Adoption (MW-Q24, 2026-12-16): the dashboard reads every colour and both font stacks from the
 registry (`frontend/src/styles/tokens.generated.css`, design section C of `docs/design/dashboard.md`);
-the documentation site reads its colours (below); the marketing site adopts the generated tokens when
-it lands (below).
+the documentation site reads its colours (below); the marketing site still has its own copy of
+the tokens (below).
 
 The documentation site keeps Starlight's theme mechanism (its default follows the system) and maps
 Starlight's colour scale to registry roles in `tokens/docs-starlight.json`: white, the grey steps and
@@ -237,25 +237,27 @@ The token gates of `scripts/build-brand.py` also check the typefaces: every file
 records must have that SHA-256, and no other file may sit beside them, so a changed or added font
 fails the build before any surface copies it.
 
-## The marketing site (when it lands)
+## The marketing site
 
-`marketing-site/` is not on `main` yet. Its brand values match this registry's shape: `productName`,
-`wordmark` (`wordmark.text` here), `provisional` and `domain`, and its interim `tokens.css` holds the
-same primitives and roles as `generated/tokens.css` (which adds `--hr-radius-dialog`, plan 5.4's
-dialog radius, for the dashboard's token step), which also keeps the block layout its contrast
-reader parses. Whichever of the two changes merges second does the following:
+`marketing-site/` landed after this registry, which took four steps; steps 1, 3 and 4 landed with it:
 
-1. `scripts/build-brand.py` gains an output for the marketing site's brand module with the site's
-   current export shape, generated from `brand.json` (its `siteOrigin` from `marketing.origin`), plus
-   `indexing.marketing` for its robots header and sitemap (MW-D22), and `check-scope.json` lists it
-   under `generated`.
-2. The site replaces its interim token file with `brand/generated/tokens.css` (copied by the build
-   step or imported), keeping in its own CSS only what a surface owns: layout widths, section gaps,
-   control heights, shadows, the backdrop and the motion pause control. Its contrast test reads the
-   generated file or `generated/tokens.json`.
-3. `check-scope.json` gains the site's reasoned skips (installed packages, build output, and the
-   verbatim copies of the contract sources, which keep the contract spelling).
-4. The marketing rebrand test joins the rehearsal.
+1. `scripts/build-brand.py` writes `marketing-site/src/config/brand.ts`, the site's only brand module,
+   with the export shape the site had (`siteOrigin` from `marketing.origin`) and `indexing.marketing`,
+   which ties its robots meta, its robots header and its `llms.txt` (MW-D22). The site generates that
+   index (`marketing-site/scripts/llms-txt.ts`) with the home page's description as the summary, which
+   must equal `marketing.description` (its `test/brand.test.ts`), and publishes it only while its flag is
+   `true`. `check-scope.json` lists the module under `generated`.
+2. **Open:** the site replaces its interim token file with `brand/generated/tokens.css` (copied by the
+   build step or imported), keeping in its own CSS only what a surface owns: layout widths, section
+   gaps, control heights, shadows, the backdrop and the motion pause control. Its contrast test then
+   reads the generated file or `generated/tokens.json`. It is a change of its own because it replaces
+   the site's token layer and changes one value: every role both files define resolves to the same
+   colour today, except the dark `color.surface.overlay` (Design tokens, above), which the site's menu
+   uses, so its visual baselines (`marketing-site/e2e/visual/`) need a review.
+3. `check-scope.json` holds the site's reasoned skips: build output, the verbatim copies of the
+   contract sources (`contract/`) and the list of their repository paths (`contract-ref.json`).
+4. The rehearsal builds the site's module under the sentinel brand, and the site's own rebrand test
+   (`marketing-site/scripts/rebrand-test.ts`) builds the whole site under it in its gates.
 
 The registry holds what an `llms.txt` index (MW-Q30, decided 2026-12-16: generated at build time and
 published on each site at its public launch, only while that site's indexing flag is true) needs: the

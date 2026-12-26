@@ -146,6 +146,15 @@ TEXT_SOURCES = (
     ('scripts/docs-site-sbom.sh', 'Trivy', r'aquasec/trivy:([0-9][0-9.]*)@'),
     # The secret scan of the uploaded documentation tree (step DD.5): the same pinned Trivy image.
     ('scripts/docs-site-secret-scan.sh', 'Trivy', r'aquasec/trivy:([0-9][0-9.]*)@'),
+    # The marketing site (step MW.2 of the marketing website plan): its Node.js pin, the Playwright
+    # image of its end-to-end, Lighthouse and render runs (equal to the dashboard's) and the Trivy
+    # references of its lock-file inventory and built-output secret scan.
+    ('marketing-site/.nvmrc', 'Node.js', r'\A([0-9]+\.[0-9]+\.[0-9]+)\n?\Z'),
+    ('marketing-site/deploy/.nvmrc', 'Node.js', r'\A([0-9]+\.[0-9]+\.[0-9]+)\n?\Z'),
+    ('marketing-site/scripts/e2e-in-container.sh', 'Playwright',
+     r"^image='mcr\.microsoft\.com/playwright:v([0-9][0-9.]*)-noble@sha256:[0-9a-f]{64}'$"),
+    ('scripts/marketing-site-sbom.sh', 'Trivy', r'aquasec/trivy:([0-9][0-9.]*)@'),
+    ('scripts/marketing-site-secret-scan.sh', 'Trivy', r'aquasec/trivy:([0-9][0-9.]*)@'),
     # Release workflow (remediation step R8.2): its JDK, Trivy cache key and the cosign release the
     # SHA-pinned installer installs must match the documented versions.
     ('.github/workflows/release.yml', 'Java', r"java-version:\s*'([^']+)'"),
@@ -228,6 +237,11 @@ DOCS_SITE_LOCK = 'docs-site/package-lock.json'
 # Wrangler only, for docs-deploy.yml's deploy jobs (step DD.5).
 DOCS_DEPLOY_PACKAGE = 'docs-site/deploy/package.json'
 DOCS_DEPLOY_LOCK = 'docs-site/deploy/package-lock.json'
+MARKETING_SITE_PACKAGE = 'marketing-site/package.json'
+MARKETING_SITE_LOCK = 'marketing-site/package-lock.json'
+# Wrangler only, for the waitlist Worker's local runtime and later its deploy jobs (step MW.4, MW-D32).
+MARKETING_DEPLOY_PACKAGE = 'marketing-site/deploy/package.json'
+MARKETING_DEPLOY_LOCK = 'marketing-site/deploy/package-lock.json'
 JSON_SOURCES = (
     ('postman/newman/package.json', 'Newman', ('dependencies', 'newman'), ''),
     ('postman/newman/package-lock.json', 'Newman', ('packages', 'node_modules/newman', 'version'), ''),
@@ -273,6 +287,29 @@ JSON_SOURCES = (
     (DOCS_DEPLOY_PACKAGE, 'npm', ('packageManager',), 'npm@'),
     (DOCS_DEPLOY_PACKAGE, 'Wrangler', ('dependencies', 'wrangler'), ''),
     (DOCS_DEPLOY_LOCK, 'Wrangler', ('packages', 'node_modules/wrangler', 'version'), ''),
+    # The waitlist Worker's Wrangler (step MW.4, marketing-site/deploy/): the same pins as DD.5's.
+    (MARKETING_DEPLOY_PACKAGE, 'Node.js', ('engines', 'node'), ''),
+    (MARKETING_DEPLOY_PACKAGE, 'npm', ('engines', 'npm'), ''),
+    (MARKETING_DEPLOY_PACKAGE, 'npm', ('packageManager',), 'npm@'),
+    (MARKETING_DEPLOY_PACKAGE, 'Wrangler', ('dependencies', 'wrangler'), ''),
+    (MARKETING_DEPLOY_LOCK, 'Wrangler', ('packages', 'node_modules/wrangler', 'version'), ''),
+    # The marketing site (step MW.2): every entry of its lock file equals one docs-site admitted
+    # (marketing-site/scripts/check-lock.ts), and its tools must equal the documented rows.
+    (MARKETING_SITE_PACKAGE, 'Node.js', ('engines', 'node'), ''),
+    (MARKETING_SITE_PACKAGE, 'npm', ('engines', 'npm'), ''),
+    (MARKETING_SITE_PACKAGE, 'npm', ('packageManager',), 'npm@'),
+) + tuple(
+    source
+    for label, section, name in (
+        ('Astro', 'dependencies', 'astro'),
+        ('TypeScript', 'devDependencies', 'typescript'),
+        ('Playwright', 'devDependencies', '@playwright/test'),
+        ('Playwright', 'devDependencies', 'playwright-core'),
+        ('ESLint (docs site)', 'devDependencies', 'eslint'),
+        ('Lighthouse', 'devDependencies', 'lighthouse'),
+    )
+    for source in ((MARKETING_SITE_PACKAGE, label, (section, name), ''),
+                   (MARKETING_SITE_LOCK, label, ('packages', f'node_modules/{name}', 'version'), ''))
 )
 EXACT_VERSION = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+')
 

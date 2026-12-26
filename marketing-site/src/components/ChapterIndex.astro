@@ -1,0 +1,66 @@
+---
+// The chapter marker of a homepage section: the number encodes the real sequence of the delivery
+// lifecycle (acceptance, retries, failures, duplicates, signatures).
+interface Props {
+  n: number;
+  name: string;
+  of: string;
+}
+
+const { n, name, of } = Astro.props;
+---
+
+<div class="chapter-index">
+  <span class="chapter-index__number">{n}</span>{' '}
+  <span class="chapter-index__name">{name}</span>{' '}
+  <span class="chapter-index__rule" aria-hidden="true"></span>
+  <span class="chapter-index__of">{of}</span>
+</div>
+
+<style>
+  .chapter-index {
+    display: flex;
+    align-items: center;
+    gap: var(--hr-space-3);
+    margin-block-end: var(--hr-space-8);
+    font-size: var(--hr-text-sm);
+    color: var(--hr-color-text-secondary);
+  }
+
+  /* The narrowest pages (enlarged text; base.css): "of 5" moves to its own line instead of pushing
+     past the page. */
+  @container page (max-width: 15rem) {
+    .chapter-index {
+      flex-wrap: wrap;
+    }
+  }
+
+  .chapter-index__number {
+    display: grid;
+    place-items: center;
+    inline-size: 1.75rem;
+    block-size: 1.75rem;
+    border-radius: var(--hr-radius-full);
+    box-shadow: inset 0 0 0 1px var(--hr-color-text-tertiary);
+    font-family: var(--hr-font-mono);
+    font-size: var(--hr-text-xs);
+    color: var(--hr-color-text-primary);
+  }
+
+  .chapter-index__name {
+    font-weight: var(--hr-weight-semibold);
+    color: var(--hr-color-text-primary);
+  }
+
+  .chapter-index__rule {
+    flex: 1;
+    block-size: 1px;
+    background: var(--hr-color-border-subtle);
+  }
+
+  .chapter-index__of {
+    font-family: var(--hr-font-mono);
+    font-size: var(--hr-text-xs);
+    color: var(--hr-color-text-tertiary);
+  }
+</style>

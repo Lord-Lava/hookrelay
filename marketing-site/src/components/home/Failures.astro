@@ -1,0 +1,57 @@
+---
+// Chapter 3, "Failures stay where you can see them.": the screenshot frame leads (reversed
+// composition), the text follows. Figure 4 is a labelled technical figure until the DD.3 dashboard
+// capture exists (ScreenshotPlate keeps the frame for MW.7); it is never a drawn product screen.
+import ChapterIndex from '../ChapterIndex.astro';
+import DeliveryRecord from '../DeliveryRecord.astro';
+import { routes } from '../../config/site.ts';
+import { failures as f } from '../../content/home.ts';
+---
+
+<section class="section" id="failures" aria-labelledby="failures-heading">
+  <div class="wrap">
+    <ChapterIndex n={3} name={f.chapter.text} of={f.of.text} />
+    <div class="failures__grid">
+      <div class="failures__shot">
+        <DeliveryRecord />
+      </div>
+      <div class="failures__text">
+        <h2 id="failures-heading" class="display-2">{f.heading.text}</h2>
+        <p class="section__lead">{f.lead.text}</p>
+        <ul class="points">
+          {f.points.map((point) => <li>{point.text}</li>)}
+        </ul>
+        <p><a class="more" href={`${routes.howItWorks}#replay`}>{f.more.text}</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+  .failures__grid {
+    display: grid;
+    gap: var(--hr-space-10) var(--hr-gutter);
+  }
+
+  .failures__text {
+    order: -1;
+  }
+
+  @container page (min-width: 64rem) {
+    .failures__grid {
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      align-items: start;
+    }
+
+    /* The record lines up with the lead, under the heading's first line. */
+    .failures__shot {
+      grid-column: 1 / span 7;
+      margin-block-start: var(--hr-space-4);
+    }
+
+    .failures__text {
+      order: 0;
+      grid-column: 9 / -1;
+    }
+  }
+</style>

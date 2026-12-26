@@ -1,0 +1,93 @@
+---
+// /confirm: the confirmation link's page (MW.4; plan 6.2, 6.4; MW-D06, MW-D07; SEC-10, PRIV-5). A
+// utility page: no product statement. The token is in the fragment; the button POSTs it. Expired or
+// used links lead to the form; the optional enumerated questions follow a confirmation.
+import Base from '../layouts/Base.astro';
+import ProgrammeText from '../components/ProgrammeText.astro';
+import WaitlistStates from '../components/WaitlistStates.astro';
+import { calls, routes } from '../config/site.ts';
+import { waitlistApi } from '../config/waitlist.ts';
+import { confirmPage as c, consent, states } from '../content/waitlist.ts';
+import '../styles/waitlist.css';
+
+const q = c.questions;
+const selects = [
+  { name: 'useCase', ...q.useCase },
+  { name: 'monthlyVolume', ...q.monthlyVolume },
+  { name: 'receiverRegion', ...q.receiverRegion },
+];
+---
+
+<Base title={c.title.text} description={c.meta.text}>
+  <div class="wrap wl-page">
+    <header class="page-head">
+      <h1 class="display-1 wl-title">{c.heading.text}</h1>
+    </header>
+    <confirm-page class="wl-stack wl-body" data-api={waitlistApi.confirm} data-follow-up={waitlistApi.followUp} data-form={consent.formVersion}>
+      <noscript><p class="wl-state wl-state--problem">{states.noScript.text} <a href={routes.privacy}>{states.privacyLink.text}</a></p></noscript>
+      <div class="wl-stack" data-start hidden>
+        <p>{c.intro.text}</p>
+        <div class="wl-actions">
+          <button class="button button--primary" type="button" data-confirm>{c.button.text}</button>
+        </div>
+      </div>
+      <p class="wl-state wl-state--problem" data-state="noToken" tabindex="-1" hidden>{c.noToken.text}</p>
+      <div class="wl-state" data-state="confirmed" tabindex="-1" hidden>
+        <p>{c.confirmed.text}</p>
+        <p><ProgrammeText id={c.noAccess.id!} /></p>
+      </div>
+      <div class="wl-state" data-state="already" tabindex="-1" hidden>
+        <p>{c.already.text}</p>
+        <p><ProgrammeText id={c.noAccess.id!} /></p>
+      </div>
+      <div class="wl-state wl-state--problem wl-stack" data-state="expired" tabindex="-1" hidden>
+        <p>{c.expired.text}</p>
+        <p><a class="button button--secondary" href={calls.primary}><ProgrammeText id={c.again.id!} /></a></p>
+      </div>
+      <div class="wl-state wl-state--problem wl-stack" data-state="invalid" tabindex="-1" hidden>
+        <p>{c.invalid.text}</p>
+        <p><a class="button button--secondary" href={calls.primary}><ProgrammeText id={c.again.id!} /></a></p>
+      </div>
+      <p class="wl-state" data-state="saved" tabindex="-1" hidden>{q.saved.text}</p>
+      <p class="wl-state wl-state--problem" data-state="questionsExpired" tabindex="-1" hidden>{q.expired.text}</p>
+      <WaitlistStates />
+      <section class="wl-stack" data-questions-section aria-labelledby="questions-title" hidden>
+        <h2 id="questions-title" class="wl-form__title">{q.title.text}</h2>
+        <p class="wl-hint">{q.intro.text}</p>
+        <form class="wl-form wl-stack" method="dialog" aria-labelledby="questions-title" novalidate data-questions>
+          {selects.map((select) => (
+            <div class="wl-field">
+              <label for={`q-${select.name}`}>{select.label.text}</label>
+              <select class="wl-select" id={`q-${select.name}`} name={select.name}>
+                <option value="">{q.none.text}</option>
+                {select.options.map((option) => <option value={option.value}>{option.label.text}</option>)}
+              </select>
+            </div>
+          ))}
+          <label class="wl-check">
+            <input type="checkbox" name="designPartnerContact" />
+            <span>{q.partner.text}</span>
+          </label>
+          <div class="wl-actions">
+            <button class="button button--primary" type="submit">{q.save.text}</button>
+          </div>
+        </form>
+      </section>
+    </confirm-page>
+  </div>
+</Base>
+
+<script src="../scripts/confirm-page.ts"></script>
+
+<style>
+  .wl-title {
+    font-size: clamp(2.25rem, 1.2rem + 3.6vw, 4.25rem);
+  }
+
+  /* The script shows the page's first state after load: reserving its space keeps the footer still. */
+  .wl-body {
+    max-inline-size: 40rem;
+    min-block-size: 18rem;
+    margin-block-end: var(--hr-space-16);
+  }
+</style>

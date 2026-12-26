@@ -15,7 +15,11 @@ name: Verify
 # the alert rules and the Prometheus and Alertmanager configuration, which need none of the run's
 # images; frontend installs, lints, type-checks, tests, builds, runs the built server, audits and
 # inventories the dashboard (frontend/, steps F.1 and F.2); static-analysis-typescript runs CodeQL on
-# the TypeScript and JavaScript; docs-site calls docs-site-gates.yml, the developer documentation
+# the TypeScript and JavaScript; marketing-site calls marketing-site-gates.yml, the marketing site's
+# gates (step MW.2 of the marketing website plan, Section 12.5), on the same terms as the docs-site
+# gates: skipped under Release and when the changes job's marketing_site output is false (a
+# documentation-only pull request that touches neither the site's copy nor its shared inputs);
+# docs-site calls docs-site-gates.yml, the developer documentation
 # site's gates (step DD.1 of docs/DEVELOPER_DOCS_PLAN.md), except when this workflow runs as
 # Release's called workflow (D-DD25: github.workflow is then the caller's name, "Release", for a tag
 # push and for a manual dry run on a branch alike), so a documentation failure never blocks a product
@@ -107,6 +111,7 @@ jobs:
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
       docs_site: ${{ steps.classify.outputs.docs_site }}
+      marketing_site: ${{ steps.classify.outputs.marketing_site }}
       docs_quickstart: ${{ steps.classify.outputs.docs_quickstart }}
       frontend_or_docs_site_only: ${{ steps.classify.outputs.frontend_or_docs_site_only }}
       docs_site_only: ${{ steps.classify.outputs.docs_site_only }}
@@ -126,6 +131,7 @@ jobs:
           every_job() {
             echo "$1: every job runs."
             printf 'docs_only=false\ndocs_site=true\ndocs_quickstart=true\n' >> "$GITHUB_OUTPUT"
+            printf 'marketing_site=true\n' >> "$GITHUB_OUTPUT"
             printf 'frontend_or_docs_site_only=false\ndocs_site_only=false\n' >> "$GITHUB_OUTPUT"
           }
           if [ "$EVENT_NAME" != pull_request ]; then
@@ -1122,9 +1128,10 @@ jobs:
     # (postman/), step F.1 H.4, with the same pinned actions as static-analysis. A job of its own:
     # CodeQL's build-mode input applies to one language per job (init/action.yml), and a matrix would
     # rename the required static-analysis check. Required through build. It also runs for a change to
-    # the documentation site's pages and samples only (docs_site), whose samples are JavaScript.
+    # the documentation site's pages and samples only (docs_site), whose samples are JavaScript, and
+    # for the marketing site's copy only (marketing_site), which is TypeScript.
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.outputs.docs_only != 'true' || needs.changes.outputs.docs_site == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.outputs.docs_only != 'true' || needs.changes.outputs.docs_site == 'true' || needs.changes.outputs.marketing_site == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -1153,10 +1160,20 @@ jobs:
     uses: ./.github/workflows/docs-site-gates.yml
     permissions:
       contents: read
+  marketing-site:
+    # The marketing site's gates (step MW.2 of the marketing website plan, Section 12.5): a reusable
+    # workflow with contents: read and no secrets. Skipped under Release (as docs-site, see the header)
+    # and for documentation-only pull requests that touch neither the site's copy nor its shared
+    # inputs. Required through build.
+    needs: changes
+    if: ${{ !cancelled() && github.workflow != 'Release' && needs.changes.outputs.marketing_site == 'true' }}
+    uses: ./.github/workflows/marketing-site-gates.yml
+    permissions:
+      contents: read
   build:
     # The required check: it passes only when changes, gradle-dependencies, checks, every test shard,
     # sbom, images, image-smoke, image-topology, image-scans, frontend, frontend-e2e,
-    # static-analysis-typescript, docs-site and, when docs_quickstart asks for it outside Release,
+    # static-analysis-typescript, docs-site, marketing-site and, when docs_quickstart asks for it outside Release,
     # docs-site-quickstart succeeded (images too then, for a documentation-only change; for a
     # documentation-only pull request: when changes and checks succeeded and the others were skipped
     # by their conditions; for the dashboard-only and documentation-site-only classes, when exactly
@@ -1168,7 +1185,7 @@ jobs:
     # fails. A failed images job skips the five jobs that load its images, and build fails on each.
     needs: [changes, gradle-dependencies, checks, test-shard-1, test-shard-2, test-shard-3, sbom, images,
             image-smoke, image-topology, image-scans, frontend, frontend-e2e, static-analysis-typescript,
-            docs-site, docs-site-quickstart]
+            docs-site, marketing-site, docs-site-quickstart]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1193,6 +1210,8 @@ jobs:
           STATIC_ANALYSIS_TYPESCRIPT: ${{ needs.static-analysis-typescript.result }}
           DOCS_SITE: ${{ needs.docs-site.result }}
           DOCS_SITE_NEEDED: ${{ needs.changes.outputs.docs_site }}
+          MARKETING_SITE: ${{ needs.marketing-site.result }}
+          MARKETING_SITE_NEEDED: ${{ needs.changes.outputs.marketing_site }}
           DOCS_SITE_QUICKSTART: ${{ needs.docs-site-quickstart.result }}
           DOCS_QUICKSTART_NEEDED: ${{ needs.changes.outputs.docs_quickstart }}
           FRONTEND_OR_DOCS_SITE_ONLY: ${{ needs.changes.outputs.frontend_or_docs_site_only }}
@@ -1207,9 +1226,11 @@ jobs:
           # included, requires them to have succeeded.
           if [ "$DOCS_ONLY" = true ] || [ "$FRONTEND_OR_DOCS_SITE_ONLY" = true ]; then shards=skipped; else shards=success; fi
           if [ "$DOCS_ONLY" = true ] || [ "$DOCS_SITE_ONLY" = true ]; then stack=skipped; else stack=success; fi
-          # CodeQL runs for site content too; the docs-site gates never run under Release (D-DD25).
-          if [ "$DOCS_ONLY" != true ] || [ "$DOCS_SITE_NEEDED" = true ]; then codeql=success; else codeql=skipped; fi
+          # CodeQL runs for site content too; the docs-site and marketing-site gates never run under
+          # Release (D-DD25).
+          if [ "$DOCS_ONLY" != true ] || [ "$DOCS_SITE_NEEDED" = true ] || [ "$MARKETING_SITE_NEEDED" = true ]; then codeql=success; else codeql=skipped; fi
           if [ "$CALLED_FROM" != Release ] && [ "$DOCS_SITE_NEEDED" = true ]; then docs_site=success; else docs_site=skipped; fi
+          if [ "$CALLED_FROM" != Release ] && [ "$MARKETING_SITE_NEEDED" = true ]; then marketing_site=success; else marketing_site=skipped; fi
           # The scripted quickstart needs the images, also for a documentation-only change.
           if [ "$DOCS_QUICKSTART_NEEDED" = true ]; then images=success; else images=$expected; fi
           if [ "$CALLED_FROM" != Release ] && [ "$DOCS_QUICKSTART_NEEDED" = true ]; then quickstart=success; else quickstart=skipped; fi
@@ -1222,6 +1243,7 @@ jobs:
             "image-scans $IMAGE_SCANS $expected" \
             "frontend $FRONTEND $stack" "frontend-e2e $FRONTEND_E2E $stack" \
             "static-analysis-typescript $STATIC_ANALYSIS_TYPESCRIPT $codeql" "docs-site $DOCS_SITE $docs_site" \
+            "marketing-site $MARKETING_SITE $marketing_site" \
             "docs-site-quickstart $DOCS_SITE_QUICKSTART $quickstart"; do
             read -r name result wanted <<< "$part"
             if [ "$result" = "$wanted" ]; then

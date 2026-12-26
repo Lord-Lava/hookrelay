@@ -173,6 +173,32 @@ class BuildBrandTest(unittest.TestCase):
         self.assertIn(f"repository: '{BRAND['github']['repository']}'", module)
         self.assertLess(module.index('contractSources:'), module.index('export const origins'))
 
+    def test_givenMarketingBrandModule_whenGenerated_thenExportShapeAndValuesFromRegistry(self):
+        # When
+        module = build_brand.outputs(BRAND, FROZEN, TOKENS)['marketing-site/src/config/brand.ts']
+
+        # Then: the exports src/config/site.ts re-exports, and the spellings the site's rebrand test rewrites
+        self.assertEqual(['brand', 'indexing', 'siteOrigin'],
+                         re.findall(r'^export (?:const|function) (\w+)', module, re.MULTILINE))
+        self.assertIn(f"  productName: '{BRAND['productName']}',", module)
+        self.assertIn(f"  wordmark: '{BRAND['wordmark']['text']}',", module)
+        self.assertIn(f"  domain: '{BRAND['domain']}',", module)
+        self.assertIn(f"export const siteOrigin = '{BRAND['marketing']['origin']}';", module)
+
+    def test_givenMarketingFlags_whenGenerated_thenTypeScriptBooleansFollowTheRegistry(self):
+        for flag in (True, False):
+            with self.subTest(flag):
+                # Given
+                brand = copy.deepcopy(BRAND)
+                brand['provisional'] = brand['indexing']['marketing'] = flag
+
+                # When
+                module = build_brand.marketing_brand_module(brand)
+
+                # Then
+                self.assertIn(f'  provisional: {str(flag).lower()},', module)
+                self.assertIn(f'  marketing: {str(flag).lower()},', module)
+
     def test_givenFrozenIdentifiers_whenDocsModuleGenerated_thenWireContractFromRegistry(self):
         # When
         module = build_brand.outputs(BRAND, FROZEN, TOKENS)['docs-site/src/brand.ts']
