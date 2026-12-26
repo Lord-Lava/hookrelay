@@ -10,8 +10,8 @@
 //   6. the restore procedure around a stand-in for Time Travel (criterion 6, PRIV-9);
 // and for MW.5: the maintainer's preview migration commands (configurations rendered by
 // scripts/wrangler-config.ts, --local in place of --remote) and the D1 verification tool on D1 itself.
-// It generates fresh random keys in a private temporary directory of its own, which it removes at the
-// end, never prints a key, a token or an address,
+// It generates fresh random keys in a private temporary directory of its own, which it removes when it
+// finishes (not when it is killed), never prints a key, a token or an address,
 // and exits non-zero on any failure.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -114,9 +114,10 @@ function directives(policy: string): Map<string, string> {
   return new Map(policy.split(';').map((directive) => directive.trim().split(/\s+/)).map(([name, ...sources]) => [name ?? '', sources.join(' ')]));
 }
 
-/** Every source of the policy that names a host with its scheme, once each. */
+/** Every source of the policy that is neither a quoted keyword nor data:, so every host, once each. */
 function externalSources(policy: string): string {
-  return [...new Set(policy.split(/[;\s]+/).filter((source) => source.includes('://')))].join(' ');
+  const sources = [...directives(policy).values()].flatMap((list) => list.split(' ')).filter((source) => source !== '' && source !== 'data:' && !/^'[^']*'$/.test(source));
+  return [...new Set(sources)].join(' ');
 }
 
 async function snapshot(response: Response): Promise<string> {

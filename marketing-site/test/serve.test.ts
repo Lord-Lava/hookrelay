@@ -53,8 +53,9 @@ test('givenFormRoute_whenServed_thenOnlyItAllowsTurnstileAndEveryRouteHasOnePoli
   assert.deepEqual(strip(form), strip(site));
   for (const pathname of ['/', '/confirm/', '/manage/', '/waitlist/check-email/', '/how-it-works/', '/early-access/index.html', '/early-access/x/']) {
     const policy = headersFor(rules, pathname).get('Content-Security-Policy') ?? '';
-    // No source with a scheme: no third-party host at all, Turnstile's included.
-    assert.deepEqual(policy.split(/[;\s]+/).filter((source) => source.includes('://')), [], pathname);
+    // Quoted keywords and data: only, so no host at all, with or without a scheme, Turnstile's included.
+    const sources = policy.split(';').flatMap((directive) => directive.trim().split(/\s+/).slice(1));
+    assert.deepEqual(sources.filter((source) => source !== 'data:' && !/^'[^']*'$/.test(source)), [], pathname);
     assert.match(policy, /frame-src 'none'/, pathname);
   }
 });

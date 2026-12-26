@@ -6,6 +6,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { brand } from '../src/config/site.ts';
+import { hero } from '../src/content/home.ts';
 
 const SITE = new URL('..', import.meta.url).pathname;
 const SCANNED = ['src', 'public', 'scripts', 'e2e', 'tools', 'legal'];
@@ -22,4 +23,10 @@ test('givenSiteSources_whenSearchedForTheBrand_thenOnlyTheGeneratedModuleNamesIt
     }
   }
   assert.deepEqual(found, ['src/config/brand.ts']);
+});
+
+test('givenRegistryDescription_whenComparedWithTheHomePage_thenTheSame', () => {
+  // The registry's marketing.description describes this site; its home page and llms.txt use the lede.
+  const registry = JSON.parse(readFileSync(new URL('../../brand/brand.json', import.meta.url), 'utf8')) as { marketing: { description: string } };
+  assert.equal(hero.lede.text, registry.marketing.description);
 });

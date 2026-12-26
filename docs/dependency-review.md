@@ -2185,7 +2185,7 @@ on this workstation the TLS-intercepting proxy is not trusted inside containers,
 filled a cache from the public registry and npm 11.21.3 in the pinned `node:26.15.0-alpine3.24`
 image installed from that cache with `--offline` (README of docs-site, "Development on a
 TLS-intercepting network"); `npm ls --all` exit 0 there. The Worker bundle contains **no npm
-module** (SEC-12): `worker/src` imports only its own files and `src/config/site.ts`
+module** (SEC-12): `worker/src` imports only its own files, `src/config/site.ts` and, through it, the generated `src/config/brand.ts`
 (`worker/test/bundle.test.ts`), and the integration suite checks the bundle Wrangler builds.
 `@cloudflare/vitest-pool-workers` is **not** admitted (MW-D11: its releases pin an alpha Miniflare);
 the Worker's unit tests run on `node --test` with a D1 adapter on `node:sqlite`.

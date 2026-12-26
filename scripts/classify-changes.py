@@ -55,8 +55,8 @@ image or docs job reads) keeps the change documentation-only for those jobs but 
 site's gates, so it sets marketing_site=true. marketing_site is true whenever docs_only is false
 (every full run includes the marketing gates), for site content, and for any of the shared inputs
 the site's gates read (MARKETING_SITE_INPUTS: the brand registry brand/, which also sets docs_site;
-the docs-site lock file the site's lock must stay a subset of; the docs-site internal-reference
-patterns its publication scanner imports; the npm audit gate; the site's SBOM and secret-scan
+the docs-site manifest and lock files that the site's overrides and locks must match; the docs-site
+script library its publication scanner, deploy scripts, tools and tests import; the npm audit gate; the site's SBOM and secret-scan
 scripts and their Trivy summary; its reusable workflow). Those are not Markdown, so they also keep
 the full run; the list makes the dependency explicit and tested.
 
@@ -112,7 +112,8 @@ QUICKSTART_INPUTS = (
     'scripts/verify-compose.py', 'scripts/smoke-receiver.py', 'scripts/ci-images.py', '.github/workflows/verify.yml')
 MARKETING_SITE_CONTENT_DIRECTORIES = ('marketing-site/src/content/',)
 MARKETING_SITE_INPUTS = (
-    'marketing-site/', 'brand/', 'docs-site/package-lock.json', 'docs-site/scripts/lib/internal-references.ts',
+    'marketing-site/', 'brand/', 'docs-site/package.json', 'docs-site/package-lock.json',
+    'docs-site/deploy/package-lock.json', 'docs-site/scripts/lib/',
     'frontend/scripts/audit-gate.mjs', 'scripts/marketing-site-sbom.sh', 'scripts/marketing-site-secret-scan.sh',
     'scripts/trivy-summary.py', '.github/workflows/marketing-site-gates.yml')
 PUBLIC_SOURCES = Path(__file__).resolve().parent.parent / 'docs-site' / 'public-sources.json'

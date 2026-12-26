@@ -78,7 +78,7 @@ Wrangler, workerd and Miniflare run locally" (with the Turnstile service record 
 exception A). In short:
 
 - **The Worker bundle has no npm dependency** (SEC-12). `worker/src/` imports only its own modules,
-  the site's brand source `src/config/site.ts` and the generated `worker/src/legal.generated.ts`
+  the site's configuration `src/config/site.ts` (with its generated `brand.ts`) and the generated `worker/src/legal.generated.ts`
   (`worker/test/bundle.test.ts`); the platform interfaces it uses are written out in
   `worker/src/platform.ts` instead of a types package. The integration suite measures the bundle
   Wrangler builds (`wrangler deploy --dry-run`): at most 50 KB, no `node_modules` input.

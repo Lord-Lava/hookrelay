@@ -1,5 +1,5 @@
 // SEC-12: the Worker bundle holds no npm module. Every import of worker/src resolves to a file of
-// worker/src or to the site's brand source; a bare specifier (a package), node:* or a file outside
+// worker/src or to the site's configuration and its generated brand module; a bare specifier (a package), node:* or a file outside
 // those fails. The integration suite also measures the bundle Wrangler builds (at most 50 KB, no
 // node_modules input): `givenWorkerBundle_whenBuilt_thenNoNpmModuleAndUnder50KB`.
 import assert from 'node:assert/strict';
@@ -8,7 +8,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 const SRC = path.resolve(import.meta.dirname, '..', 'src');
-const ALLOWED_OUTSIDE = [path.resolve(SRC, '..', '..', 'src', 'config', 'site.ts')];
+const ALLOWED_OUTSIDE = ['site.ts', 'brand.ts'].map((name) => path.resolve(SRC, '..', '..', 'src', 'config', name));
 
 function files(directory: string): string[] {
   return readdirSync(directory).flatMap((name) => {
@@ -32,7 +32,7 @@ export function importProblems(file: string, text: string): string[] {
 }
 
 test('givenWorkerSources_whenImportsResolved_thenNoNpmModuleOrOutsideFile', () => {
-  const all = files(SRC);
+  const all = [...files(SRC), ...ALLOWED_OUTSIDE];
   assert.ok(all.length > 10);
   assert.deepEqual(all.flatMap((file) => importProblems(file, readFileSync(file, 'utf8'))), []);
 });

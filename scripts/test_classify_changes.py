@@ -211,7 +211,8 @@ class ClassifyChangesTest(unittest.TestCase):
 
     def test_givenMarketingSiteCodeOrSharedInput_whenClassified_thenFullRunWithTheMarketingGates(self):
         for path in ('marketing-site/package.json', 'marketing-site/src/components/Listing.astro', 'marketing-site/README.md',
-                     'docs-site/package-lock.json', 'docs-site/scripts/lib/internal-references.ts', 'frontend/scripts/audit-gate.mjs',
+                     'docs-site/package.json', 'docs-site/package-lock.json', 'docs-site/deploy/package-lock.json',
+                     'docs-site/scripts/lib/internal-references.ts', 'docs-site/scripts/lib/tar.ts', 'frontend/scripts/audit-gate.mjs',
                      'scripts/marketing-site-sbom.sh', 'scripts/marketing-site-secret-scan.sh', 'scripts/trivy-summary.py',
                      '.github/workflows/marketing-site-gates.yml'):
             with self.subTest(path):

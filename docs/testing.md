@@ -832,7 +832,7 @@ path under `marketing-site/src/content/` sets `marketing_site` (the `marketing-s
 `marketing-site-gates.yml`, step MW.2 of the marketing website plan); both also run CodeQL. Every full
 run includes both sites' gates, and `build` requires them except under Release. The marketing gates
 also follow their shared inputs (`MARKETING_SITE_INPUTS` in `scripts/classify-changes.py`: the brand
-registry `brand/`, the docs-site lock file, the docs-site internal-reference patterns, the npm audit
+registry `brand/`, the docs-site manifest, lock files and script library, the npm audit
 gate, the site's SBOM and secret-scan scripts and its workflow).
 
 ### Caches

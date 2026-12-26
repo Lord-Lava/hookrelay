@@ -62,7 +62,7 @@ Values that live outside the generated files are **asserted** equal to the regis
 | `domain`, `hosts.*` | The product's public hosts (`docs`, `api`, `app`, `auth` under the domain) | `docs-site/src/brand.ts` (`origins`) |
 | `docs.siteTitle`, `docs.siteDescription` | The documentation site's title and default description | `docs-site/src/brand.ts` |
 | `marketing.origin` | The marketing site's origin for canonical links, Open Graph, JSON-LD and `security.txt`. Never the product's domain or a subdomain of it (plan SEC-15; `registry_problems()` in `scripts/brand_registry.py` refuses one); a reserved `.invalid` name until the site's own domain is decided (MW.6) | `marketing-site/src/config/brand.ts` (`siteOrigin`) |
-| `marketing.description` | The marketing site's default description where a page has none (meta, Open Graph, JSON-LD) | None yet: every page of the site has a description of its own |
+| `marketing.description` | The marketing site's default description where a page has none (meta, Open Graph, JSON-LD) | Asserted equal to the home page's description (`marketing-site/test/brand.test.ts`); every other page has its own |
 | `indexing.docs`, `indexing.marketing` | Whether each site may be indexed. Both `false` until the naming decision; each is flipped once, in its own reviewed change (DD.6; MW-D22 at MW.9) | `indexing.docs` is asserted equal to `docs-site/src/launch.ts`, so the DD.6 change flips both (`launch.ts` itself is left untouched here: the docs deploy guard accepts a launch erratum only as that file's one-line change against the release tag); `indexing.marketing` is the `indexing` export of `marketing-site/src/config/brand.ts` |
 | `senders.fromName`, `senders.subdomain` | Every sender's display name; the first label of every sending domain (`notify.<domain>` in production, `notify.<environment>.<domain>` on the beta and staging hosts) | Asserted (above); Keycloak's SMTP sender name |
 | `contacts.supportMailbox`, `github.*` | The support address's local part on the domain; the public repository | `docs-site/src/brand.ts` |
@@ -262,7 +262,7 @@ published on each site at its public launch, only while that site's indexing fla
 site's description (`docs.siteDescription`, `marketing.description`), the origins (the docs host
 and `marketing.origin`) and the indexing flags, so a file is published only while its site's flag is
 `true`. The marketing site generates its index (`marketing-site/scripts/llms-txt.ts`) with the home
-page's description as the summary, which equals `marketing.description` today, and publishes it only
+page's description as the summary, which must equal `marketing.description` (its `test/brand.test.ts`), and publishes it only
 while its flag is `true`. The documentation module exports the name, the description and the origins;
 the documentation site has no `llms.txt` yet.
 
