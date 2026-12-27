@@ -6,6 +6,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { countryNames, listedCountryRules, parseCountryRules } from '../config/waitlist-countries.ts';
+import { listedWaitlistEnd, parseWaitlistEnd, utcTime } from '../config/waitlist-end.ts';
 import { programme, site, ui } from './copy.ts';
 
 interface TextRegistry {
@@ -38,6 +39,18 @@ export const eligibility = {
   codes: countries,
   who: site(`This form is for people who are 18 or older and in one of these countries or regions: ${new Intl.ListFormat('en-GB').format(countryNames(countries))}.`),
   check: site('When you send the form, we look once at the country your connection comes from, and we do not keep it. You may be refused if you use a VPN or travel.'),
+};
+
+/** The end dates the Worker follows (src/config/waitlist-end.json); broken ones stop the build here. */
+const end = parseWaitlistEnd(listedWaitlistEnd);
+
+/** The end of the waitlist on the form's page; null while no dates are set, which production refuses. */
+export const closing = end === null ? null : {
+  at: end.signUpsEnd,
+  dates: site(`This form closes on ${end.lastSignUpDay} at ${utcTime(end.signUpsEnd)}. We delete every entry by ${end.lastStorageDay}; the history of our database ends 7 days later.`),
+  title: ui('Waitlist closed'),
+  closed: site(`This form closed on ${end.lastSignUpDay}, and we send no more emails. We delete every entry by ${end.lastStorageDay}; the history of our database ends 7 days later.`),
+  links: site('You can still unsubscribe or delete your data with the links in our emails.'),
 };
 
 /** Shared states of the form and the pages. */

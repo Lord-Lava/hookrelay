@@ -6,12 +6,16 @@
 // after the visitor focuses the form. Every message the script can show is rendered here, hidden.
 import ProgrammeText from './ProgrammeText.astro';
 import { routes } from '../config/site.ts';
+import { previewBuild } from '../config/deployment.ts';
 import { turnstile, waitlistApi } from '../config/waitlist.ts';
 import { chrome } from '../content/chrome.ts';
 import { earlyAccess as e } from '../content/pages.ts';
-import { consent, eligibility, form, states } from '../content/waitlist.ts';
+import { closing, consent, eligibility, form, states } from '../content/waitlist.ts';
 import '../styles/waitlist.css';
 
+// The visitor's clock hides the form after the end; the Worker's decides. A preview never closes by itself, so
+// that it can be tested on every day.
+const closes = closing === null || previewBuild ? undefined : closing.at;
 const messages = {
   emailMissing: states.emailMissing, emailInvalid: states.emailInvalid, statementMissing: states.statementMissing, challengeLoad: states.challengeLoad,
   challengePending: states.challengePending, challengeFailed: states.challengeFailed,
@@ -21,7 +25,14 @@ const messages = {
 ---
 
 <waitlist-form data-api={waitlistApi.submit} data-next={routes.checkEmail} data-notice={consent.noticeVersion} data-form={consent.formVersion}
-  data-sitekey={turnstile.sitekey} data-script={turnstile.script}>
+  data-sitekey={turnstile.sitekey} data-script={turnstile.script} data-closes={closes}>
+  {closing !== null && (
+    <div class="wl-form wl-stack" tabindex="-1" aria-labelledby="closed-title" role="group" hidden data-closed>
+      <h2 id="closed-title" class="wl-form__title">{closing.title.text}</h2>
+      <p>{closing.closed.text}</p>
+      <p>{closing.links.text}</p>
+    </div>
+  )}
   <div class="wl-summary" role="alert" tabindex="-1" aria-labelledby="waitlist-errors-title" hidden data-summary>
     <p class="wl-summary__title" id="waitlist-errors-title">{states.errorTitle.text}</p>
     <ul data-summary-list></ul>
@@ -31,6 +42,7 @@ const messages = {
     <div class="wl-who">
       <p data-countries={eligibility.codes.join(' ')}>{eligibility.who.text}</p>
       <p class="wl-small">{eligibility.check.text}</p>
+      {closing !== null && <p class="wl-small" data-end-dates>{closing.dates.text}</p>}
     </div>
     <noscript><p class="wl-hint">{form.noScript.text} <a href={routes.privacy}>{states.privacyLink.text}</a></p></noscript>
     <fieldset class="wl-fields" disabled data-fields>

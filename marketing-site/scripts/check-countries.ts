@@ -2,14 +2,16 @@
 // (src/config/waitlist-countries.json) is valid, and every built page with the form says, outside the
 // form's own script, exactly these countries and the age. Page and Worker read the same file, so this
 // fails only when somebody writes a country by hand or takes the sentence off the page.
+// It checks the end dates (src/config/waitlist-end.json) in the same way.
 // Usage (from marketing-site/, after the build): node scripts/check-countries.ts [--dist dist]
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { countryNames, ISO_3166_1, listedCountryRules, parseCountryRules } from '../src/config/waitlist-countries.ts';
+import { listedWaitlistEnd, parseWaitlistEnd, type WaitlistEnd } from '../src/config/waitlist-end.ts';
 import { distPages, report } from './lib/dist.ts';
 import { visibleBlocks } from './lib/text.ts';
 
-export function countryPageProblems(pages: Record<string, string>, countries: readonly string[]): string[] {
+export function countryPageProblems(pages: Record<string, string>, countries: readonly string[], end: WaitlistEnd | null = null): string[] {
   const problems: string[] = [];
   let forms = 0;
   for (const [page, html] of Object.entries(pages)) {
@@ -26,6 +28,8 @@ export function countryPageProblems(pages: Record<string, string>, countries: re
     for (const name of countryNames([...ISO_3166_1].filter((code) => !countries.includes(code)))) {
       if (new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(shown)) problems.push(`${page}: the form names ${name}, which is not on the list`);
     }
+    const dates = visibleBlocks(/<p\b[^>]*\sdata-end-dates[^>]*>[\s\S]*?<\/p>/.exec(html)?.[0] ?? '').map((block) => block.text).join(' ');
+    if (end !== null && !(dates.includes(end.lastSignUpDay) && dates.includes(end.lastStorageDay))) problems.push(`${page}: the form does not say when it closes and when everything is deleted`);
     if (!shown.includes('18 or older')) problems.push(`${page}: the form does not say that people must be 18 or older`);
   }
   if (forms === 0) problems.push('no built page has the waitlist form');
@@ -36,7 +40,7 @@ if (import.meta.main) {
   const { values } = parseArgs({ options: { dist: { type: 'string', default: 'dist' } } });
   let problems: string[];
   try {
-    problems = countryPageProblems(distPages(path.resolve(values.dist)), parseCountryRules(listedCountryRules).countries);
+    problems = countryPageProblems(distPages(path.resolve(values.dist)), parseCountryRules(listedCountryRules).countries, parseWaitlistEnd(listedWaitlistEnd));
   } catch (error) {
     problems = [(error as Error).message];
   }
