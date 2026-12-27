@@ -315,8 +315,8 @@ account, login or API call. MW.5 adds the preview and production configuration a
 - **Data.** Addresses are stored only as AES-256-GCM ciphertext bound to their row (AAD) and as keyed
   HMAC hashes; key rings are JSON objects of versioned keys (`dev-`, `prev-`, `prod-` prefixes) with a
   current `*_KEY_ID`. Retention periods are vars (`wrangler.local.json`); the daily cron deletes what
-  has ended. Mail goes through an outbox to a `MailTransport`; MW.4 ships only the capture transport,
-  which refuses the production origin.
+  has ended. Mail goes through an outbox to a `MailTransport`: the capture transport on the preview and
+  locally, Resend's HTTPS API on production ("Real mail (MW.6)" below).
 - **Copy.** Consent and notice texts are versioned in `legal/` and generated into
   `worker/src/legal.generated.ts` (`node scripts/gen-waitlist-legal.ts`, checked by `npm run gates`).
   The current texts are placeholders that MW.8 replaces.
@@ -341,6 +341,36 @@ node tools/waitlist-preview-roundtrip.ts --keys FILE --origin URL   # and the ca
 
 The tools refuse a keys file inside the work tree and never print a key, token or address.
 
+## Real mail (MW.6): built, not in use
+
+Production sends through Resend (`worker/src/resend.ts`; ADR-042, amendment of 2026-12-27). Nothing is set
+up: no account, no domain, no DNS record, no mail sent. The operator's list is in
+`docs/runbooks/marketing-waitlist-secrets.md`, "Set up real mail".
+
+| Setting | Kind | Value |
+|---|---|---|
+| `MAIL_TRANSPORT` | var | `capture` on the preview and locally, `resend` on production; anything else is refused |
+| `BUDGET_SEND_24_HOURS` | var | mails in 24 hours, rolling: 20, which is also the most with real mail |
+| `BUDGET_SEND_31_DAYS` | var | mails in 31 days, rolling: 500; at most 1,000 with real mail |
+| `BUDGET_PREFIX_MAIL_DAY` | var | confirmation mails for one network in a day: 5 on production (at most a quarter of the daily budget), 30 elsewhere |
+| `SEND_CONFIRM_RESERVED_PERCENT` | var | the share of both that only confirmation mail may use: 25 |
+| `RESEND_API_KEY`, `PROVIDER_EVENTS_KEY` | secret | the provider's API key and its webhook's signing secret; production only |
+| `MAIL_SENDER_NAME`, `MAIL_POSTAL_ADDRESS`, `MAIL_REPLY_TO` | secret | who sends the mail, that sender's postal address, and where answers go; production only, no default |
+| `RESEND_BASE_URL` | var | only for a local Worker with a fake provider on `http://127.0.0.1:<port>`; refused elsewhere |
+
+- **Failures.** A refused mail fails; an unknown outcome is tried again with the same idempotency key; a
+  refusal of every mail (rate, quota, credentials) stops the outbox until the provider's `Retry-After`.
+  A mail waits at most 36 hours (confirmation) or 14 days (update) for its first call. After it the outbox
+  tries for 23 hours at most, and never past that waiting time. In the day after an outage up to twice the daily budget can leave.
+  The cron's log line counts each (`sent`, `retry`, `failed`, `deferred`, `held_rate`, `held_quota`,
+  `held_credentials`).
+- **Bounces and complaints.** `POST /api/v1/provider-events` takes the provider's signed events and
+  suppresses the address; it answers 404 where no provider is configured.
+- **DNS.** `node tools/waitlist-mail-dns.ts --domain DOMAIN --records FILE` checks the records mail needs;
+  with `--resolve` it asks the public DNS instead.
+- **Tests.** `worker/test/resend.test.ts` and `provider-events.test.ts` on Node.js, and the workerd suite
+  with `scripts/lib/fake-mail-provider.ts` on loopback. No test can reach the real provider.
+
 ## Preview deployment (MW.5)
 
 `.github/workflows/marketing-deploy.yml` (dispatch on `main` only) deploys the site and the Worker to
@@ -348,7 +378,8 @@ the preview Worker `marketing-preview` on `workers.dev`, with its own D1 databas
 test data only (`example.com` addresses), the capture transport and Cloudflare's Turnstile test keys.
 A preview build (the deploy sets `MARKETING_SITE_ORIGIN`) shows the "Preview: working name, not for
 distribution" banner on every page (MW-D23).
-The production Worker comes with MW.6; until then the build refuses a production configuration.
+The production Worker does not exist yet: the build refuses a production configuration until the site has
+its own domain, its own Turnstile widget and the reviewed texts.
 Runbooks: `docs/runbooks/marketing-deploy-rollback.md`, `marketing-waitlist-secrets.md`,
 `marketing-waitlist-restore.md`.
 
