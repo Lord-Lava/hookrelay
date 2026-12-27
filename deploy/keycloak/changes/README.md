@@ -29,7 +29,8 @@ before the check can accept them.
 
 Changes made in the admin console are drift: repeat them as a script and a file edit, or revert
 them. `deploy/keycloak/bin/configure-realm.sh` is not a change script: it applies the settings that
-cannot be in the import file (client secrets, SMTP password, service-account roles) and the
+cannot be in the import file (client secrets, SMTP password, service-account roles, and the frontend
+URL of realm `master`, which no file of this repository imports) and the
 corrections Keycloak's import does not honour (`offline_access` in the default roles, direct-access
 grants on `admin-cli`); it runs after every first import and may run again at any time.
 

@@ -148,25 +148,45 @@ deploy/keycloak/bin/configure-realm.sh --admin-user tmp-admin
 
 It sets both client secrets from the secrets directory, grants the service account of
 `hookrelay-backend-admin` exactly `realm-management/manage-users` and `view-users`, disables direct
-access grants on realm `hookrelay`'s `admin-cli`, removes `offline_access` from the default roles
-and applies or clears the SMTP settings. It is idempotent and prints names, never values. Then
-delete the temporary administrator.
+access grants on realm `hookrelay`'s `admin-cli`, removes `offline_access` from the default roles,
+applies or clears the SMTP settings and gives realm `master` its frontend URL (next section). It is
+idempotent and prints names, never values. Then delete the temporary administrator.
 
 ### Admin console through an SSH tunnel
 
 The console is never published: Caddy answers 404 for `/admin/` and the master realm on the
-sign-in host. Check from the host that the private listener answers (Diagnosis, last command), then
-open the tunnel from the operator's machine, with the host's SSH address and the operator's account:
+sign-in host. On the host, check that the private listener answers and that realm `master` signs in
+through the tunnel:
+
+```shell
+curl -fsS http://172.30.0.30:8080/realms/master/.well-known/openid-configuration | python3 -c 'import json, sys; print(json.load(sys.stdin)["issuer"])'
+```
+
+Expected: `http://localhost:8081/realms/master`. If it prints the public sign-in host, realm `master`
+has no frontend URL yet (a host deployed before v0.4.3, or a new database): with the temporary
+administrator, run `deploy/keycloak/bin/configure-realm.sh --admin-user tmp-admin` once and check
+again. Without it the console's page loads but its sign-in form does not: Keycloak sends the console's
+sign-in to the frontend URL of its realm, which is the public host unless the realm has its own, and
+`KC_HOSTNAME_ADMIN` does not change that (game day 3, R9.2-GD3-GA2-ADMIN-URL). Never open the master
+realm in Caddy to work around it.
+
+Then open the tunnel from the operator's machine, with the host's SSH address and the operator's
+account:
 
 ```shell
 ssh -N -L 8081:172.30.0.30:8080 operator@203.0.113.10
 ```
 
 Open `http://localhost:8081/admin/master/console/` and sign in as the temporary administrator.
-The port 8081 matters: `KC_HOSTNAME_ADMIN` is `http://localhost:8081`, so the console's own links
-and redirects point at the tunnel. Close the tunnel and delete the administrator when done.
-Not yet exercised on a beta host (R8.3a); the local check is the live smoke of
-`scripts/verify-compose-prod.py`, which uses the Admin API inside the container.
+The port 8081 matters: `KC_HOSTNAME_ADMIN` and realm `master`'s frontend URL are both
+`http://localhost:8081`, so the console's files, API calls and sign-in all use the tunnel. Realm
+`hookrelay` has no frontend URL of its own: its pages and issuer stay on the public sign-in host.
+Close the tunnel and delete the administrator when done.
+
+Checked locally with Keycloak 26.8.4: `scripts/test_game_day_browser.py` signs in to the console in a
+browser through a forwarded port, and the live smoke of `scripts/verify-compose-prod.py` checks both
+realms' URLs. The sign-in through a real SSH tunnel to a host has not passed yet (it failed on staging
+with v0.4.1, before this setting).
 
 ### Realm change
 
@@ -517,7 +537,9 @@ production profile refuses to start that way (CFG-16).
 - `deploy/bin/deploy.sh` ends with `smoke passed: https://.../realms/hookrelay discovery 200 with
   S256; /admin/, /realms/master/ and /metrics 404 at the sign-in host`.
 - `configure-realm.sh` prints `hookrelay-dashboard`, `hookrelay-backend-admin`, `admin-cli`,
-  `default-roles-hookrelay` lines and exits 0; a second run gives the same output.
+  `default-roles-hookrelay` lines, then `realm master: frontend URL http://localhost:8081 (the admin
+  console through the SSH tunnel); realm hookrelay keeps its public URL`, and exits 0; a second run gives
+  the same output.
 - After a deletion, `kcadm.sh get users -r master -q username=tmp-admin` lists nothing.
 - After a password rotation, Keycloak is `healthy` and the discovery document answers.
 - After an upgrade, `images keycloak` shows the new digest and the import line says
@@ -534,6 +556,8 @@ production profile refuses to start that way (CFG-16).
 - Client-secret rotation: render the previous store version (`git` history of the operations
   repository), run `configure-realm.sh` and redeploy the clients.
 - Database password: render the previous store version and run `deploy.sh --recreate-keycloak`.
+- Frontend URL of realm `master`: a release older than v0.4.3 keeps the attribute in Keycloak's database.
+  That is harmless: it concerns the console through the tunnel only, and nothing needs to be undone.
 - SMTP: set `KEYCLOAK_SMTP_ENABLED=false`, deploy, run `configure-realm.sh` (it clears the realm's
   SMTP server and turns "Forgot password" off). Delete Keycloak's key in Resend if it is no longer
   needed; the DNS records can stay. Before checking out a release older than v0.4.0, also remove a

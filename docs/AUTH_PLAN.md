@@ -813,7 +813,8 @@ authoritative for the details.
   `KC_HOSTNAME_BACKCHANNEL_DYNAMIC` keeps `iss` on the public origin for backchannel requests to
   another host name (E2E test and live smoke). `KC_HOSTNAME_ADMIN` serves the Admin REST API to
   `kcadm.sh` inside the container; the console through the SSH tunnel is not yet exercised on a
-  beta host.
+  beta host. (2026-12-27: it failed on staging with v0.4.1; the console signs in at realm `master`'s
+  frontend URL, which `configure-realm.sh` now sets to the tunnel, ADR-028 implementation note 2.)
 - SMTP through Resend (2026-12-12, Q-A03, D-A19 to D-A26):
   - Keycloak 26.8.2's SMTP client (`DefaultEmailSenderProvider`, read from the bytecode of
     `keycloak-services-26.8.2.jar` in the pinned image) takes its TLS socket factory from

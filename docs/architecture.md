@@ -4518,6 +4518,12 @@ Keycloak's OAuth 2.1 confidential-client profile not applied). Procedures:
    by `render-secrets.sh` from `keycloak-db-password`. Hostname v2: `KC_HOSTNAME` is the public
    `https://` sign-in origin, `KC_HOSTNAME_ADMIN` `http://localhost:8081` (the SSH tunnel),
    backchannel dynamic, forwarded headers only from Caddy, which overwrites them.
+   **Amended 2026-12-27 (Keycloak 26.8.4, game day 3, R9.2-GD3-GA2-ADMIN-URL):** `KC_HOSTNAME_ADMIN`
+   moves only the admin console's files and API calls. The console signs in at the frontend URL of
+   realm `master`, so `configure-realm.sh` sets that realm's own frontend URL (realm attribute
+   `frontendUrl`) to `http://localhost:8081` as well, and its issuer becomes
+   `http://localhost:8081/realms/master`. No client outside the host uses that realm, and Caddy still
+   answers 404 for it. Realm `hookrelay` has no such attribute and keeps the public issuer.
 3. **Realm.** The import file carries the settings that the representation honours; three
    corrections the import does not keep are applied by `deploy/keycloak/bin/configure-realm.sh`
    (with the client secrets and the service-account roles): `offline_access` is removed from

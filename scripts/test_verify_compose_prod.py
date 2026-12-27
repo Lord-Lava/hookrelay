@@ -3800,6 +3800,19 @@ class LiveHelpersTest(unittest.TestCase):
                 # Then
                 self.assertIsNone(status)
 
+    def test_givenAdminConsolePage_whenRead_thenItsSignInUrlOrNone(self):
+        cases = (('<script id="environment" type="application/json">\n{"serverBaseUrl": "http://localhost:8081", '
+                  '"adminBaseUrl": "http://x"}\n</script>', 'http://localhost:8081'),
+                 ('<script id="environment">not json</script>', None), ('<html></html>', None), ('', None))
+        for page, expected in cases:
+            with self.subTest(page=page):
+                self.assertEqual(expected, verify.console_sign_in_url(page))
+
+    def test_givenDiscoveryDocument_whenRead_thenItsIssuerOrNone(self):
+        for body, expected in (('{"issuer": "https://auth.example/realms/r"}', 'https://auth.example/realms/r'), ('', None), ('{}', None)):
+            with self.subTest(body=body):
+                self.assertEqual(expected, verify.issuer_of(body))
+
     def test_givenGetentAhostsOutput_whenRead_thenDistinctAddressesSorted(self):
         # Given
         output = ('172.30.0.30     STREAM keycloak-edge\n172.30.0.30     DGRAM  \n'

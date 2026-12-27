@@ -163,6 +163,9 @@ with its volumes:
   live-ingest-through-edge    an event posted through Caddy is accepted (202) and fanned out through
                               RabbitMQ; a spoofed X-Forwarded-Prefix does not reach the application
   live-broker-policies        rabbitmqctl import_definitions applies the two queue policies
+  live-admin-console-tunnel   after configure-realm.sh, Keycloak's admin console on its own listener signs in
+                              at KC_HOSTNAME_ADMIN (the SSH tunnel), realm master's issuer is under it, realm
+                              hookrelay's is still the public one, and the edge answers 404 for realm master
   live-error-log-redaction    with Keycloak stopped, sign-in requests with synthetic credentials in the
                               query string and a Referer answer 502/503/504; Caddy's error entries of the
                               sign-in host (the global logger edge-errors, PR #53 review DEPLOY 1) carry none of them
@@ -3332,6 +3335,23 @@ def parse_http_response(text):
     return (int(status.group(1)) if status else None), headers, parts[1] if len(parts) > 1 else ''
 
 
+def console_sign_in_url(page):
+    """The base URL at which Keycloak's admin console signs in (serverBaseUrl of the page's environment), or None."""
+    environment = re.search(r'<script id="environment"[^>]*>(.*?)</script>', page, re.S)
+    try:
+        return json.loads(environment.group(1)).get('serverBaseUrl') if environment else None
+    except ValueError:
+        return None
+
+
+def issuer_of(discovery):
+    """The issuer of an OIDC discovery document, or None when it is not one."""
+    try:
+        return json.loads(discovery).get('issuer')
+    except ValueError:
+        return None
+
+
 def ipv4_addresses(getent_output):
     """The sorted distinct addresses of `getent ahostsv4 NAME` output."""
     return sorted({line.split()[0] for line in getent_output.splitlines() if line.strip()})
@@ -3527,7 +3547,7 @@ LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live
                    'live-prod-profile', 'live-secrets-as-files', 'live-least-privilege',
                    'live-ingest-through-edge', 'live-broker-policies', 'live-auth-discovery',
                    'live-auth-hides-admin', 'live-auth-forwarded-headers', 'live-auth-log-redaction',
-                   'live-keycloak-database', 'live-configure-realm', 'live-keycloak-smtp-off',
+                   'live-keycloak-database', 'live-configure-realm', 'live-admin-console-tunnel', 'live-keycloak-smtp-off',
                    'live-backend-keycloak-by-name',
                    'live-keycloak-trusted-proxy', 'live-api-without-keycloak', 'live-error-log-redaction',
                    'live-dashboard-edge', 'live-dashboard-stash-cap', 'live-dashboard-log-redaction',
@@ -3875,6 +3895,11 @@ class Live:
                   'keycloak:8080\\r\\nAuthorization: Bearer %s\\r\\n\\r\\n" "$0" "$token" >&3 && head -n1 <&3')
         return self.exec('keycloak', 'bash', '-c', script, path, input=token + '\n', timeout=60).stdout.strip()
 
+    def keycloak_page(self, path):
+        """GET path on Keycloak's own listener from inside its container; (status, headers, body)."""
+        return parse_http_response(self.exec('keycloak', 'bash', '-c', BACKEND_HTTP, '127.0.0.1', '8080', path, '',
+                                             input='\n', timeout=60).stdout)
+
     def backend_http(self, host, port, path, token='', headers=None):
         """GET http://host:port/path from inside the backend container (bash /dev/tcp resolves host with
         the container's resolver, as the JVM does), a bearer token read from standard input; returns
@@ -4106,6 +4131,20 @@ def keycloak_checks(live, helpers, report, env_file, values, api_key, admin_pass
                  f'Admin API users "{users}", clients "{clients}"; admin-cli password grant HTTP {password_grant[0]}'
                  + ''.join(f'; run {index}: {run.stderr.strip()[-200:]}' for index, run in enumerate(runs) if run.returncode)
                  + ('' if bootstrap.returncode == 0 else f'; bootstrap: {bootstrap.stderr.strip()[-200:]}'))
+
+    # The admin console signs in at its realm's frontend URL, not at KC_HOSTNAME_ADMIN: configure-realm.sh
+    # points realm master, and only it, at the SSH tunnel (game day 3, R9.2-GD3-GA2-ADMIN-URL). Read on
+    # Keycloak's own listener; realm master stays unreachable at the edge.
+    tunnel = KEYCLOAK_ENVIRONMENT['KC_HOSTNAME_ADMIN']
+    console_status, _, console_body = live.keycloak_page('/admin/master/console/')
+    issuers = {name: issuer_of(live.keycloak_page(f'/realms/{name}/.well-known/openid-configuration')[2])
+               for name in ('master', 'hookrelay')}
+    edge_status = live.https('GET', '/realms/master/.well-known/openid-configuration', host=AUTH_HOST)[0]
+    report.check('live-admin-console-tunnel',
+                 console_status == 200 and console_sign_in_url(console_body) == tunnel and edge_status == 404
+                 and issuers == {'master': f'{tunnel}/realms/master', 'hookrelay': issuer},
+                 f'admin console HTTP {console_status}, signs in at {console_sign_in_url(console_body)}; issuers {issuers}; '
+                 f'realm master at the edge HTTP {edge_status}')
 
     # SMTP off, the smoke's and every deployment's default (staging enables it for a verification window
     # only): configure-realm.sh cleared the realm's SMTP server and turned "Forgot password" off
