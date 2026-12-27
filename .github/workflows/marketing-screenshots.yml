@@ -1,0 +1,61 @@
+name: Marketing screenshots
+# Recaptures the marketing site's dashboard screens (marketing-site/README.md, "Dashboard screenshots")
+# from this ref's own images and synthetic data, and fails when a screen's content, the product name or
+# the design tokens changed since the committed capture (other style changes are for the reviewer's eye:
+# identifiers and times differ on every run, so pixels are not compared). Started by hand only: it is no required check and has no schedule, and it takes a runner for
+# about half an hour, most of it image builds. It commits nothing: a person reviews the uploaded images
+# and commits them in a pull request. contents: read, no secret, token or environment; the run generates
+# its own secrets and stops when a value of a real one's shape is on a page.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: marketing-screenshots-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      NPM_CONFIG_USERCONFIG: /dev/null
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The manifest names the release tag whose sources this ref still equals.
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: docs-site/.nvmrc
+          package-manager-cache: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25.0.5+8'
+      - name: Build the application image
+        run: docker build --progress=plain --build-arg VCS_REF="$GITHUB_SHA" -t hookrelay-review:local backend
+      - name: Build the PostgreSQL image
+        run: docker build --progress=plain -t hookrelay-postgres:local deploy/postgres
+      - name: Build the Keycloak image
+        run: docker build --progress=plain -t hookrelay-keycloak:local deploy/keycloak
+      - name: Build the dashboard image
+        run: docker build --progress=plain --build-arg VCS_REF="$GITHUB_SHA" -t hookrelay-frontend:local frontend
+      - name: Install the documentation site's locked tree (the Playwright test runner) without lifecycle scripts
+        working-directory: docs-site
+        run: npm ci --ignore-scripts
+      - name: Capture the marketing screens
+        # exec: a cancellation must signal python3 itself, which then removes the stack (see verify.yml).
+        run: exec python3 scripts/verify-docs-quickstart.py --image hookrelay-review:local --postgres-image hookrelay-postgres:local --keycloak-image hookrelay-keycloak:local --frontend-image hookrelay-frontend:local --screenshots-only --screenshot-set marketing
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: marketing-screenshots
+          path: marketing-site/build/screenshots/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Compare the screens with the committed capture
+        working-directory: marketing-site
+        run: node scripts/check-screenshots.ts --drift build/screenshots

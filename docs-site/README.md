@@ -109,7 +109,8 @@ differ between runs. The run fails when an image is over 200 KB or the eight tog
 120 KB: the tour page loads the first image with the page, within the 150 KB first-load budget, and
 the others when a reader opens them. Review the images, then commit them; regenerate them after a
 dashboard change they show, and after a rebrand, since the dashboard's pixels show the brand and no
-text check can read them.
+text check can read them. `--screenshot-set marketing` captures the marketing site's screens instead
+(`marketing-site/README.md`, "Dashboard screenshots").
 
 ## Rules
 

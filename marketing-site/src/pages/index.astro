@@ -15,6 +15,8 @@ import PlaygroundBand from '../components/home/PlaygroundBand.astro';
 import SecurityBand from '../components/home/SecurityBand.astro';
 import BetaAndFaq from '../components/home/BetaAndFaq.astro';
 import Closing from '../components/home/Closing.astro';
+// Nothing at all while the screenshots are switched off (astro.config.mjs, src/config/screenshots.ts).
+import ConsoleTour from '../components/screens/ConsoleTour.astro';
 import '../styles/figures.css';
 import { brand, calls } from '../config/site.ts';
 import { chrome } from '../content/chrome.ts';
@@ -54,7 +56,7 @@ import { hero } from '../content/home.ts';
   <Duplicates />
   <Signing />
   <PlaygroundBand />
-  <SecurityBand />
+  <SecurityBand /><ConsoleTour />
   <BetaAndFaq />
   <Closing />
 </Base>

@@ -230,11 +230,62 @@ waitlist utility pages `/waitlist/check-email/`, `/confirm/` and `/manage/`, `/4
     page.
   - On macOS, pass a Linux x86-64 tree in `MARKETING_VISUAL_NODE_MODULES` (installed as the
     Commands section describes, with `--cpu=x64`).
-  - Not covered yet: scroll storytelling (not built), Turnstile and the live form (MW.4), real
-    dashboard screenshots (MW.7).
+  - Not covered yet: scroll storytelling (not built), Turnstile and the live form (MW.4), and the
+    dashboard section, which is switched off (below) and has no baseline until its captures are published.
 - **Figures** illustrate documented behaviour, are labelled "Illustrative" and are never product
-  screens. The homepage shows a technical figure (Figure 4, a delivery record) where the dashboard
-  capture will go in MW.7; dashboard captures are dark-first (decision 105).
+  screens. The homepage's Figure 4 is a technical figure of a delivery record, not a capture.
+
+## Dashboard screenshots
+
+The homepage has a section with real captures of the dashboard ("A dashboard for the people who run
+it."), **switched off** by the one flag of `src/config/screenshots.ts`, because the captures show the
+product name and the name is not final. While it is off, the build leaves the section out completely
+(`astro.config.mjs` puts an empty component in its place), so the site is byte for byte the one without it.
+
+**Capture.** From the repository root, with Docker, a JDK's `keytool`, the four images and the
+documentation site's installed tree (`docs-site/README.md`, "Scripted quickstart", names the options):
+
+```sh
+python3 scripts/verify-docs-quickstart.py --screenshots-only --screenshot-set marketing
+```
+
+It is the documentation tour's command with a second set: the same stack, synthetic organization, frozen
+clock and image reduction. It adds deliveries that the product itself retries, dead-letters and replays
+on its default schedule, so a run takes about four minutes. SQL then moves the times to the frozen day,
+and inserts the API keys and the audit log's rows; do not place the audit log before the console itself
+makes its rows. `screenshots/captures.json` lists the
+screens. Each is captured in both themes, at 1440 x 900 and 390 x 844, at 2x and reduced to 1x (64
+colours, at most 200 KB; the largest is about 95 KB). Nothing is masked: the run stops when a page holds
+a value of a real one's shape (`docs-site/e2e-quickstart/synthetic.ts`). The images and `manifest.json`
+go to `build/screenshots/`, which is never committed.
+
+**Never fabricated.** The manifest records each image's screen, theme, viewport, size, SHA-256 and the
+measured places of the callouts' elements, the browser, the commit, the release and a hash of what the
+dashboard shows of the brand registry (its name module and design tokens). The build stops, and
+`scripts/check-screenshots.ts` fails, when an image is missing, edited, unknown or stale, when a desktop
+capture lacks a callout's element, when a page's title names another product, or when the name or the
+tokens changed since: capture again, or switch the
+section off. The gate also refuses a capture of an unreleased dashboard: the release is recorded only when
+the dashboard's and the backend's sources equal the newest release tag and both images carry this
+checkout's commit (build them with `--build-arg VCS_REF="$(git rev-parse HEAD)"`). Captions are generated from the manifest.
+
+**Tests.** `npm run screenshots:test` builds a copy with the switch on and striped fixture images, runs
+every gate on it and proves that an edited image and another brand do not build.
+`scripts/e2e-in-container.sh --config playwright.screenshots.config.ts` then checks that copy in the
+three browsers. To look at a real run, use `node scripts/screenshots-test.ts --captures build/screenshots`
+and `node scripts/serve.ts --dist build/screenshots-on/marketing-site/dist`.
+
+**Drift.** The workflow "Marketing screenshots" (started by hand; not a required check) captures again,
+uploads the images and fails when a screen's content, the name or the tokens changed. It compares the
+page outlines without identifiers and numbers, since those differ on every run; pixels are for a person.
+
+**Publishing** (after the name is final), in one reviewed pull request:
+
+1. On a checkout of the release, capture and look at every image.
+2. Copy `manifest.json` and the images of the screens in `src/content/console-tour.ts` to
+   `screenshots/`. The other captures may stay out: only placed images are checked and published.
+3. Compare each alt text and callout with its image, and set the flag to true.
+4. Update the first test of `test/screenshots.test.ts` and the homepage's visual baselines.
 
 ## CI
 
@@ -272,6 +323,7 @@ npm ci --ignore-scripts
 npm run build                 # dist/ (llms.txt only while indexing is on) and the CSP check of every page
 npm run typecheck             # astro check and tsc
 npm run gates                 # copy, forbidden, programme, code, glyphs, llms.txt, publication, metadata, ledger, links, CSP, lock, manifest
+npm run screenshots:test      # the build with the dashboard screenshots switched on (fixture images)
 npm run rebrand               # the rebrand rehearsal (a sentinel-brand build)
 npm run check:deployment      # the deploy gate: fails on a placeholder origin or contact, or an unapproved contact
 npm run preview               # serves dist/ with public/_headers and gzip on http://127.0.0.1:4322/
