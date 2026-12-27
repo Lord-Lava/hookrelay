@@ -3343,6 +3343,54 @@ each message), `OutboxPublisherTest`, `SsrfSafeWebhookTransportTest`, `LogContex
 `scripts/verify-compose.py` (the `X-Request-Id` of the 202, the readiness components on 9090 and
 plain-text lines under the local profile).
 
+### Amendment: readiness asks PostgreSQL, not the pool (staging game day 3, defect R9.2-GD3-GD1-POOL, 2026-12-27)
+
+*Status: proposed with the fix.* The group stays `readinessState,db` (D-11, X-17); what `db` checks
+changes.
+
+**Context.** Spring Boot's `db` indicator borrows a pooled connection. With all connections in use
+for longer than `connection-timeout` (2 s) it reports `DOWN` although PostgreSQL answers. Caddy
+routes only to a ready upstream and probes every 5 s (ADR-024), so one such probe makes the edge
+answer 503 to every request of every tenant until the next probe succeeds. In game day 3's GD-3,
+115 requests at 20 per second were answered 503 within 6 s while the pool counted 7 timeouts. Only
+the edge's own 503 accounts for so many answers in the code; which component sent each one is still
+to be confirmed from the run's exports.
+
+**Decision.** `config.DatabaseHealthIndicator` (bean `dbHealthIndicator`, which replaces Boot's)
+opens one session per probe with the pool's URL, credentials and driver properties, and closes it.
+A completed login is the check: the server has started a session and is ready for a query. The login
+takes at most 2 s in total, below Caddy's 3 s probe timeout (timeouts in the JDBC URL would override
+that, because pgjdbc lets the URL win). `db` is `DOWN` when PostgreSQL is stopped, starting,
+unreachable or silent, or refuses the login, and no longer when this instance is busy. Then the
+requests that find no connection get the backend's 503 and the others are served.
+
+One refusal is `UP`: SQLSTATE `53300`, no free connection slot (`max_connections`, or the limit of
+the role or the database). PostgreSQL answered, and the pool's connections keep working, so a probe
+that needs a new slot must not take the instance out of rotation. Its detail is fixed text, because
+the server's message can name the role. A password changed while the pool is still connected
+(`28P01`) is `DOWN`, although the pool works until it has to replace a connection: the configured
+credentials are wrong.
+
+**Consequences.** One short session per probe outside the pool (`application_name`
+`hookrelay-health`), counted against `max_connections` but not in the pool budget. A probe no longer
+adds to the pool's waiters or timeouts. A pool that stays exhausted, for example by a connection
+leak, no longer takes the instance out of rotation: `HookRelayDbPoolPending` and
+`HookRelayDbPoolTimeouts` report it. With several instances, a load balancer does not move traffic
+away from one whose pool is exhausted. A frozen database is reported after about 2 s instead of 14.
+
+**Rejected.** Treating a pool timeout as `UP`: a frozen database exhausts the pool too. Several
+failed probes before the edge gives up (`health_fails: 2`): two failures 5 s apart do not cover a
+shortage of 6 s like game day 3's, and Caddy would keep routing to a stopping backend for one more
+interval while its listener closes. Routing without the readiness check:
+rejected in ADR-024 already. A second pool for the probe: a permanent connection and a second
+configuration, to save one session every few seconds.
+
+**Verification.** `HealthGroupsIntegrationTest`: readiness 200 with every pooled connection borrowed
+(503 before), 503 with PostgreSQL frozen. `DatabaseHealthIndicatorIntegrationTest`: `UP` when the
+role's connection limit is reached (`DOWN` before the exception for `53300`), `DOWN` after a password
+change, each while the pool's own session works. `DatabaseHealthIndicatorTest`: `DOWN` for a refused
+connection and for a server that never answers, without starting the pool.
+
 ### Amendment: dashboards, alert rules, the Compose observability profile and runbooks (remediation step R6.3, 2026-12-02)
 
 Addresses the operational part of audit finding M-01 and the missing runbooks of audit section H

@@ -6,6 +6,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.hookrelay.testsupport.containers.SharedContainers;
 import com.hookrelay.testsupport.spring.AbstractHookRelayIntegrationTest;
 import com.hookrelay.testsupport.time.Poll;
+import com.zaxxer.hikari.HikariDataSource;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -14,14 +15,18 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.sql.Connection;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -57,8 +62,8 @@ class HealthGroupsIntegrationTest extends AbstractHookRelayIntegrationTest {
   private static final Duration DATABASE_DEADLINE = Duration.ofSeconds(30);
 
   /**
-   * Longer than HikariCP's 500 ms alive-bypass window, so every probe borrows a connection that the
-   * pool validates (with {@code validation-timeout}) instead of handing out one used moments ago.
+   * The rate at which liveness is sampled and readiness probed again. Every readiness probe opens a
+   * session of its own ({@code DatabaseHealthIndicator}), so the pool does not matter here.
    */
   private static final Duration PROBE_INTERVAL = Duration.ofSeconds(1);
 
@@ -67,6 +72,7 @@ class HealthGroupsIntegrationTest extends AbstractHookRelayIntegrationTest {
   @LocalManagementPort private int managementPort;
   @Autowired private ObjectMapper mapper;
   @Autowired private ApplicationContext context;
+  @Autowired private DataSource pool;
 
   private HttpClient client;
 
@@ -194,6 +200,30 @@ class HealthGroupsIntegrationTest extends AbstractHookRelayIntegrationTest {
         "R6.2 pause test: readiness 200 again %d ms after the unpause%n",
         Duration.ofNanos(System.nanoTime() - unpausedAt).toMillis());
     assertThat(probe("/actuator/health/liveness").statusCode()).isEqualTo(200);
+  }
+
+  @Test
+  void givenPoolExhausted_whenReadinessProbed_thenUpBecausePostgresAnswers() throws Exception {
+    // Given: every pooled connection is in use, as while commits are slow
+    List<Connection> borrowed = new ArrayList<>();
+    try {
+      int poolSize = pool.unwrap(HikariDataSource.class).getMaximumPoolSize();
+      for (int connection = 0; connection < poolSize; connection++) {
+        borrowed.add(pool.getConnection());
+      }
+
+      // When
+      HttpResponse<String> readiness = probe("/actuator/health/readiness");
+
+      // Then: the instance stays in rotation, so the edge does not refuse every request
+      assertThat(readiness.statusCode()).as(readiness.body()).isEqualTo(200);
+      assertThat(componentNames(mapper.readTree(readiness.body())))
+          .containsExactlyInAnyOrder("readinessState", "db");
+    } finally {
+      for (Connection connection : borrowed) {
+        connection.close();
+      }
+    }
   }
 
   // ==================== HELPERS ====================
