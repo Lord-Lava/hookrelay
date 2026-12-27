@@ -6,10 +6,10 @@ import { SITEVERIFY, stubVerifier, turnstileVerifier } from '../src/challenge.ts
 
 const INPUT = { token: 'token-from-the-widget', remoteIp: '203.0.113.9', idempotencyKey: '00000000-0000-8000-8000-000000000000' };
 
-function answering(body: unknown, status = 200): { fetcher: typeof fetch; calls: { url: string; form: URLSearchParams }[] } {
-  const calls: { url: string; form: URLSearchParams }[] = [];
+function answering(body: unknown, status = 200): { fetcher: typeof fetch; calls: { url: string; form: URLSearchParams; redirect: RequestRedirect | undefined }[] } {
+  const calls: { url: string; form: URLSearchParams; redirect: RequestRedirect | undefined }[] = [];
   const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
-    calls.push({ url: String(url), form: new URLSearchParams(String(init?.body)) });
+    calls.push({ url: String(url), form: new URLSearchParams(String(init?.body)), redirect: init?.redirect });
     return new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
   }) as typeof fetch;
   return { fetcher, calls };
@@ -21,6 +21,7 @@ describe('turnstile siteverify', () => {
     assert.equal(await turnstileVerifier('placeholder-not-a-secret', 'site.example', fetcher).verify(INPUT), 'ok');
     assert.equal(calls.length, 1);
     assert.equal(calls[0]!.url, SITEVERIFY);
+    assert.equal(calls[0]!.redirect, 'manual');
     assert.equal(calls[0]!.form.get('response'), INPUT.token);
     assert.equal(calls[0]!.form.get('remoteip'), INPUT.remoteIp);
     assert.equal(calls[0]!.form.get('idempotency_key'), INPUT.idempotencyKey);
@@ -31,6 +32,7 @@ describe('turnstile siteverify', () => {
     ['another hostname', { success: true, hostname: 'attacker.example' }, 200, 'failed'],
     ['no hostname on production', { success: true }, 200, 'failed'],
     ['an unsuccessful answer', { success: false, 'error-codes': ['timeout-or-duplicate'] }, 200, 'failed'],
+    ['a redirect', '', 302, 'unavailable'],
     ['a server error', { success: true, hostname: 'site.example' }, 500, 'unavailable'],
     ['a body that is not JSON', 'not json', 200, 'unavailable'],
   ];
