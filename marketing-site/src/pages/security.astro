@@ -65,7 +65,8 @@ import { securityPage as s } from '../content/pages.ts';
       grid-column: 1 / span 4;
     }
 
-    .sec-page__section > :last-child {
+    /* :global, because the claim lists are ClaimList's own elements, which a scoped rule does not reach. */
+    .sec-page__section > :global(:last-child) {
       grid-column: 5 / -1;
     }
   }
