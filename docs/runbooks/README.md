@@ -56,7 +56,7 @@ and rollback, its Worker's secrets, its database's migrations and restore). No o
 | [`docs-site-deploy-rollback.md`](docs-site-deploy-rollback.md) | the developer documentation on Cloudflare Pages: deploy, post-deploy check, rollback without a rebuild, deleting a leaked deployment, the first deployment, the custom domain and its Bulk Redirect, token rotation | no | written by DD.5 |
 | [`marketing-deploy-rollback.md`](marketing-deploy-rollback.md) | the marketing site and its waitlist Worker on Cloudflare Workers: deploy, post-deploy check, the first deployment, rollback by hand and automatically, schema compatibility, closing a broken Worker | no | written by MW.5 (rollback rehearsal pending, criterion 2) |
 | [`marketing-waitlist-secrets.md`](marketing-waitlist-secrets.md) | the waitlist Worker's secrets and key rings (generation, encrypted copy, rotation), the Turnstile secret, the deploy token and the account hardening (SEC-17) | no | written by MW.5 |
-| [`marketing-waitlist-restore.md`](marketing-waitlist-restore.md) | the waitlist database: migrations, the D1 verification, the Time Travel restore and its reconciliation, a failed reconciliation, the rehearsal | no | written by MW.5 (rehearsal pending, criterion 3) |
+| [`marketing-waitlist-restore.md`](marketing-waitlist-restore.md) | the waitlist database: migrations, the D1 verification, the Time Travel restore and its reconciliation, a failed reconciliation, the rehearsal | no | written by MW.5; rehearsed on the preview on 2026-12-27 ([record](../verification/marketing-preview.md)) |
 
 ## Section schema
 
