@@ -21,7 +21,7 @@ import { limiterKey } from './subjects.ts';
 import { submit } from './handlers/submit.ts';
 import { confirm } from './handlers/confirm.ts';
 import { followUp } from './handlers/follow-up.ts';
-import { erasure, oneClick, unsubscribe } from './handlers/manage.ts';
+import { designPartnerWithdrawal, erasure, oneClick, unsubscribe } from './handlers/manage.ts';
 import { health } from './handlers/health.ts';
 import { MAX_EVENT_BYTES, providerEvents } from './handlers/provider-events.ts';
 import { runScheduled } from './scheduled.ts';
@@ -78,6 +78,7 @@ export const ROUTES: readonly Route[] = [
   { name: 'waitlist.follow-up', pattern: /^\/api\/v1\/waitlist\/follow-up$/, method: 'POST', body: 'json', limiter: 'RL_FOLLOW_UP', handler: followUp },
   { name: 'waitlist.unsubscribe', pattern: /^\/api\/v1\/waitlist\/unsubscribe$/, method: 'POST', body: 'json', limiter: 'RL_MANAGE', handler: unsubscribe },
   { name: 'waitlist.one-click', pattern: /^\/api\/v1\/waitlist\/unsubscribe\/([A-Za-z0-9._-]{1,200})$/, method: 'POST', body: 'one-click', limiter: 'RL_ONE_CLICK', handler: oneClick },
+  { name: 'waitlist.design-partner-withdrawal', pattern: /^\/api\/v1\/waitlist\/design-partner-withdrawal$/, method: 'POST', body: 'json', limiter: 'RL_MANAGE', handler: designPartnerWithdrawal },
   { name: 'waitlist.erasure', pattern: /^\/api\/v1\/waitlist\/erasure$/, method: 'POST', body: 'json', limiter: 'RL_MANAGE', handler: erasure },
   { name: 'provider.events', pattern: /^\/api\/v1\/provider-events$/, method: 'POST', body: 'signed', limiter: 'RL_PROVIDER_EVENTS', handler: providerEvents },
   { name: 'health', pattern: /^\/api\/v1\/health$/, method: 'GET', body: 'none', limiter: null, handler: health },

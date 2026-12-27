@@ -583,6 +583,15 @@ async function main(): Promise<void> {
     const [mail] = await waitForMail(email, captureKey);
     await fetch(`${ORIGIN}/api/v1/waitlist/confirmations`, json({ token: mail!.confirm }));
   }
+  // Two people with the design-partner choice and answers: one will take them back after the point (MW.8).
+  const withdraws = `restore-c-${toHex(randomBytes(4))}@integration.test`;
+  const keeps = `restore-d-${toHex(randomBytes(4))}@integration.test`;
+  for (const email of [withdraws, keeps]) {
+    await submitPatiently({ ...submission(email), designPartnerContact: true });
+    const [mail] = await waitForMail(email, captureKey);
+    const { followUpToken } = await (await fetch(`${ORIGIN}/api/v1/waitlist/confirmations`, json({ token: mail!.confirm }))).json() as { followUpToken: string };
+    await fetch(`${ORIGIN}/api/v1/waitlist/follow-up`, json({ followUpToken, formVersion: CURRENT_FORM, useCase: 'exploring' }));
+  }
   // The maintainer's drill data (tools/waitlist-restore-drill.ts, MW.5 criterion 3) beside it.
   const drillState = path.join(WORK, 'out', 'drill-state.json');
   const seeded = tool('waitlist-restore-drill.ts', ['seed', '--origin', ORIGIN, '--state', drillState]);
@@ -596,6 +605,10 @@ async function main(): Promise<void> {
   const erasedMail = (await mailFor(erased, captureKey))[0]!;
   check('givenAfterRestorePoint_whenUnsubscribed_thenOk', (await oneClick(staysMail.oneClick)).status === 200);
   check('givenAfterRestorePoint_whenErased_thenOk', (await fetch(`${ORIGIN}/api/v1/waitlist/erasure`, json({ manageToken: erasedMail.manage }))).status === 200);
+  const withdrawsMail = (await mailFor(withdraws, captureKey))[0]!;
+  const withdrawal = () => fetch(`${ORIGIN}/api/v1/waitlist/design-partner-withdrawal`, json({ manageToken: withdrawsMail.manage }));
+  const taken = [await snapshot(await withdrawal()), await snapshot(await withdrawal())];
+  check('givenDesignPartnerChoice_whenWithdrawnTwiceOnWorkerd_thenSameAnswer', taken[0]!.startsWith('200\n') && taken[0] === taken[1]);
   const withdrawn = tool('waitlist-restore-drill.ts', ['withdraw', '--origin', ORIGIN, '--state', drillState]);
   check('givenRestoreDrill_whenWithdrawnAfterThePoint_thenUnsubscribedAndErased', withdrawn.status === 0 && /"withdrawn":2/.test(withdrawn.out.at(-1) ?? ''), withdrawn.out.at(-1) ?? '');
   await stopDev();
@@ -625,10 +638,13 @@ async function main(): Promise<void> {
   const row = (email: string) => hashOf(email).then((hash) => d1(`SELECT status FROM waitlist_entry WHERE hex(email_hash) = '${hash}'`));
   check('givenRestoreBeforeUnsubscribe_whenLedgerReappliedOnD1_thenEntryUnsubscribed', JSON.stringify(await row(stays)) === '[{"status":"unsubscribed"}]');
   check('givenRestoreBeforeErasure_whenLedgerReappliedOnD1_thenEntryGone', JSON.stringify(await row(erased)) === '[]');
+  const choice = (email: string) => hashOf(email).then((hash) => JSON.stringify(d1(`SELECT status, design_partner_contact AS partner, (SELECT count(*) FROM follow_up_answer a WHERE a.entry_id = e.id) AS answers FROM waitlist_entry e WHERE hex(email_hash) = '${hash}'`)));
+  check('givenRestoreBeforeAWithdrawnChoice_whenReconciledOnD1_thenChoiceAndAnswersStayGone', await choice(withdraws) === '[{"status":"confirmed","partner":0,"answers":0}]', await choice(withdraws));
+  check('givenRestoreWithAStandingChoice_whenReconciledOnD1_thenItStays', await choice(keeps) === '[{"status":"confirmed","partner":1,"answers":1}]', await choice(keeps));
   const reconciled = tool('waitlist-restore-drill.ts', ['verify', '--state', drillState, '--expect', 'reconciled']);
   check('givenRestoreApplied_whenDrillVerified_thenItsUnsubscribeAndErasureHold', reconciled.status === 0, reconciled.out.at(-1) ?? '');
   check('givenRestoredOutboxRows_whenRestoreCompletesOnD1_thenNoneSendable', JSON.stringify(d1("SELECT count(*) AS n FROM email_outbox WHERE status IN ('pending', 'sending')")) === '[{"n":0}]');
-  const state = () => JSON.stringify(d1('SELECT id, status, manage_epoch, purge_after FROM waitlist_entry ORDER BY id'));
+  const state = () => JSON.stringify(d1('SELECT id, status, manage_epoch, purge_after, design_partner_contact, (SELECT count(*) FROM consent_event c WHERE c.entry_id = e.id) AS events FROM waitlist_entry e ORDER BY id'));
   const afterFirst = state();
   const again = tool('waitlist-restore.ts', ['apply', '--origin', ORIGIN, '--export', exportFile, '--point', point]);
   check('givenRestoreAppliedTwice_whenSecondApplyCompletes_thenEntriesUnchanged', again.status === 0 && state() === afterFirst);

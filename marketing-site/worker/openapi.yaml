@@ -225,6 +225,44 @@ paths:
         '503':
           $ref: '#/components/responses/Problem'
           x-codes: [temporarily-unavailable]
+  /api/v1/waitlist/design-partner-withdrawal:
+    post:
+      operationId: withdrawDesignPartnerChoice
+      summary: Take back only the design-partner choice and the optional answers (a manage token only)
+      description: >-
+        The entry stays, with its status, its retention and its other mail. The answer is the same whether
+        there was a choice or not, and a repeated request changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ManageToken'
+      responses:
+        '200':
+          description: No choice and no answers are left.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DesignPartnerWithdrawn'
+        '400':
+          $ref: '#/components/responses/Problem'
+          x-codes: [invalid-request, invalid-link]
+        '403':
+          $ref: '#/components/responses/Problem'
+          x-codes: [origin-rejected]
+        '413':
+          $ref: '#/components/responses/Problem'
+          x-codes: [body-too-large]
+        '415':
+          $ref: '#/components/responses/Problem'
+          x-codes: [unsupported-media-type]
+        '429':
+          $ref: '#/components/responses/Problem'
+          x-codes: [rate-limited]
+        '503':
+          $ref: '#/components/responses/Problem'
+          x-codes: [temporarily-unavailable]
   /api/v1/waitlist/erasure:
     post:
       operationId: erase
@@ -433,7 +471,7 @@ components:
           type: boolean
           description: >-
             true records the design-partner interest. false is the same as leaving the field out: an
-            earlier choice stays as it is.
+            earlier choice stays as it is, and only design-partner-withdrawal takes it back.
     ManageToken:
       type: object
       additionalProperties: false
@@ -458,6 +496,14 @@ components:
         status:
           type: string
           const: unsubscribed
+    DesignPartnerWithdrawn:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          const: design-partner-withdrawn
     Erased:
       type: object
       additionalProperties: false

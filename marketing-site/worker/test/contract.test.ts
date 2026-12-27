@@ -128,6 +128,14 @@ const OPERATIONS: Operation[] = [
     },
   },
   {
+    path: '/api/v1/waitlist/design-partner-withdrawal', method: 'post',
+    valid: async () => ({ path: '/api/v1/waitlist/design-partner-withdrawal', body: JSON.stringify({ manageToken: 'm1.1.x' }) }),
+    fixtures: async (h) => {
+      await confirmed(h);
+      return [json(h, '/api/v1/waitlist/design-partner-withdrawal', { manageToken: await h.link('manage') }), json(h, '/api/v1/waitlist/design-partner-withdrawal', { manageToken: 'u1.1.x' })];
+    },
+  },
+  {
     path: '/api/v1/waitlist/erasure', method: 'post',
     valid: async () => ({ path: '/api/v1/waitlist/erasure', body: JSON.stringify({ manageToken: 'm1.1.x' }) }),
     fixtures: async (h) => {
