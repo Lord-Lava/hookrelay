@@ -7,6 +7,7 @@
 // 429 or 503. The 202 is byte-identical whatever the address's state (SEC-9); it differs only with
 // the global send budget of the complete hours before the current one (`mailDelayed`, src/time.ts),
 // which is the same for every address and which no submission of the current hour can change.
+import { CONFIRMATION_LINK_MS } from '../../../src/config/waitlist-end.ts';
 import type { RequestContext } from '../app.ts';
 import { DAY, HOUR, MAIL_LIFE, PREVIEW_DOMAIN, TEST_DOMAINS } from '../config.ts';
 import { encrypt, equalBytes, utf8 } from '../crypto.ts';
@@ -36,8 +37,8 @@ const SPEC = {
   company: { type: 'string', required: false },
 } as const;
 
-/** The token's lifetime. */
-const TOKEN_MS = 48 * HOUR;
+/** The token's lifetime; the waitlist's end counts on it (src/config/waitlist-end.ts). */
+const TOKEN_MS = CONFIRMATION_LINK_MS;
 
 function accepted(mailDelayed: boolean): Response {
   return json(202, { status: 'check-your-inbox', mailDelayed });

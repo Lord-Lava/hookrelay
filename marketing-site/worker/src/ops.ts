@@ -179,8 +179,14 @@ export async function revokeLinks(db: D1Database, _config: Config, entryId: stri
 /** The days one mailing may take: each update waits for its share of the send budget. */
 export const UPDATE_DAYS = MAIL_LIFE.beta_update / DAY;
 
+/** The days that a mailing of `now` really has: no mail leaves after the waitlist's end. */
+export function updateDays(config: Config, now: number): number {
+  if (config.end === null || config.testEndHeader) return UPDATE_DAYS;
+  return Math.max(0, Math.min(UPDATE_DAYS, Math.floor((config.end.signUpsEnd - now) / DAY)));
+}
+
 /**
- * The most updates that the send budget has room for in UPDATE_DAYS: without the updates that already wait
+ * The most updates that the send budget has room for in these days: without the updates that already wait
  * and without what the last 31 days used. Confirmation mail of new sign-ups in those days uses the same
  * budget first, so it is an upper bound: a mailing near it can end with updates given up.
  */
@@ -188,7 +194,7 @@ export async function updateCapacity(db: D1Database, config: Config, now: number
   const share = 1 - config.budgets.confirmReservedShare;
   const row = await q(db, `SELECT ${sentSql('global_send_day', ':sendb', ':g31')} AS used,
     (SELECT count(*) FROM email_outbox WHERE kind = 'beta_update' AND status IN ('pending', 'sending')) AS waiting`, await budgetParams(config, now)).first<{ used: number; waiting: number }>();
-  const days = Math.floor(config.budgets.send24h * share) * UPDATE_DAYS;
+  const days = Math.floor(config.budgets.send24h * share) * updateDays(config, now);
   const month = Math.floor(config.budgets.send31d * share) - Number(row?.used);
   return Math.max(0, Math.min(days, month) - Number(row?.waiting));
 }

@@ -2,14 +2,15 @@
 // table (anything else 404; a known path with another method 405 with Allow), then for every route
 // the guards in order: the configuration (503), maintenance mode (503 on every mutating route),
 // Content-Type (415), Origin and Sec-Fetch-Site on the JSON routes (403; exempt are only the one-click
-// route, exception B, and the provider's events, which their signature authenticates), the country of a new
-// sign-up (403, src/country.ts), the rate-limit binding (429), the body cap (413; 4 KiB, or 64 KiB for a provider's event) and the
+// route, exception B, and the provider's events, which their signature authenticates), the end of the waitlist and
+// the country of a new sign-up (410 and 403, src/end.ts and src/country.ts), the rate-limit binding (429), the body cap (413; 4 KiB, or 64 KiB for a provider's event) and the
 // schema-version gate (503), before the handler runs. Every response carries the common headers of src/http.ts and no cookie;
 // every request ends in one log line without personal data.
 import { ConfigError, loadConfig, type Config, type Env } from './config.ts';
 import type { ChallengeVerifier } from './challenge.ts';
 import { stubVerifier, turnstileVerifier } from './challenge.ts';
 import { requireListedCountry } from './country.ts';
+import { reached, requireOpen } from './end.ts';
 import { HttpError, mediaType, problem, readCapped } from './http.ts';
 import { logLine, type Logger } from './log.ts';
 import type { MailTransport } from './mail.ts';
@@ -20,6 +21,7 @@ import { randomBytes, toHex } from './crypto.ts';
 import { limiterKey } from './subjects.ts';
 import { submit } from './handlers/submit.ts';
 import { confirm } from './handlers/confirm.ts';
+import { acknowledgeEvent, linkExpired, withdrawalWithoutStorage } from './handlers/after-storage.ts';
 import { followUp } from './handlers/follow-up.ts';
 import { designPartnerWithdrawal, erasure, oneClick, unsubscribe } from './handlers/manage.ts';
 import { health } from './handlers/health.ts';
@@ -66,21 +68,26 @@ interface Route {
   /** JSON body with the Origin check, the one-click form body without it, or the provider's signed JSON without it. */
   body: 'json' | 'one-click' | 'signed' | 'none';
   limiter: 'RL_SUBMIT' | 'RL_CONFIRM' | 'RL_FOLLOW_UP' | 'RL_MANAGE' | 'RL_ONE_CLICK' | 'RL_PROVIDER_EVENTS' | null;
-  /** Refused outside the countries of src/config/waitlist-countries.json: the first submission only, so nobody is kept from withdrawing. */
-  listedCountriesOnly?: true;
+  /** Refused after the waitlist's end and outside its countries: the first submission only, so nobody is kept from withdrawing. */
+  newSignUp?: true;
   handler: Handler;
+  /**
+   * Answers before the handler once the waitlist's data should be deleted for good (src/end.ts storageEnds). It
+   * works without the database; null means that the link's entry is still there, so the handler goes on.
+   */
+  afterStorage?: (rc: RequestContext, body: Uint8Array) => Promise<Response | null>;
 }
 
 /** The exact route table. */
 export const ROUTES: readonly Route[] = [
-  { name: 'waitlist.submit', pattern: /^\/api\/v1\/waitlist$/, method: 'POST', body: 'json', limiter: 'RL_SUBMIT', listedCountriesOnly: true, handler: submit },
-  { name: 'waitlist.confirm', pattern: /^\/api\/v1\/waitlist\/confirmations$/, method: 'POST', body: 'json', limiter: 'RL_CONFIRM', handler: confirm },
-  { name: 'waitlist.follow-up', pattern: /^\/api\/v1\/waitlist\/follow-up$/, method: 'POST', body: 'json', limiter: 'RL_FOLLOW_UP', handler: followUp },
-  { name: 'waitlist.unsubscribe', pattern: /^\/api\/v1\/waitlist\/unsubscribe$/, method: 'POST', body: 'json', limiter: 'RL_MANAGE', handler: unsubscribe },
-  { name: 'waitlist.one-click', pattern: /^\/api\/v1\/waitlist\/unsubscribe\/([A-Za-z0-9._-]{1,200})$/, method: 'POST', body: 'one-click', limiter: 'RL_ONE_CLICK', handler: oneClick },
-  { name: 'waitlist.design-partner-withdrawal', pattern: /^\/api\/v1\/waitlist\/design-partner-withdrawal$/, method: 'POST', body: 'json', limiter: 'RL_MANAGE', handler: designPartnerWithdrawal },
-  { name: 'waitlist.erasure', pattern: /^\/api\/v1\/waitlist\/erasure$/, method: 'POST', body: 'json', limiter: 'RL_MANAGE', handler: erasure },
-  { name: 'provider.events', pattern: /^\/api\/v1\/provider-events$/, method: 'POST', body: 'signed', limiter: 'RL_PROVIDER_EVENTS', handler: providerEvents },
+  { name: 'waitlist.submit', pattern: /^\/api\/v1\/waitlist$/, method: 'POST', body: 'json', limiter: 'RL_SUBMIT', newSignUp: true, handler: submit },
+  { name: 'waitlist.confirm', pattern: /^\/api\/v1\/waitlist\/confirmations$/, method: 'POST', body: 'json', limiter: 'RL_CONFIRM', handler: confirm, afterStorage: linkExpired },
+  { name: 'waitlist.follow-up', pattern: /^\/api\/v1\/waitlist\/follow-up$/, method: 'POST', body: 'json', limiter: 'RL_FOLLOW_UP', handler: followUp, afterStorage: linkExpired },
+  { name: 'waitlist.unsubscribe', pattern: /^\/api\/v1\/waitlist\/unsubscribe$/, method: 'POST', body: 'json', limiter: 'RL_MANAGE', handler: unsubscribe, afterStorage: withdrawalWithoutStorage('already-deleted') },
+  { name: 'waitlist.one-click', pattern: /^\/api\/v1\/waitlist\/unsubscribe\/([A-Za-z0-9._-]{1,200})$/, method: 'POST', body: 'one-click', limiter: 'RL_ONE_CLICK', handler: oneClick, afterStorage: withdrawalWithoutStorage('already-deleted') },
+  { name: 'waitlist.design-partner-withdrawal', pattern: /^\/api\/v1\/waitlist\/design-partner-withdrawal$/, method: 'POST', body: 'json', limiter: 'RL_MANAGE', handler: designPartnerWithdrawal, afterStorage: withdrawalWithoutStorage('already-deleted') },
+  { name: 'waitlist.erasure', pattern: /^\/api\/v1\/waitlist\/erasure$/, method: 'POST', body: 'json', limiter: 'RL_MANAGE', handler: erasure, afterStorage: withdrawalWithoutStorage('erased') },
+  { name: 'provider.events', pattern: /^\/api\/v1\/provider-events$/, method: 'POST', body: 'signed', limiter: 'RL_PROVIDER_EVENTS', handler: providerEvents, afterStorage: acknowledgeEvent },
   { name: 'health', pattern: /^\/api\/v1\/health$/, method: 'GET', body: 'none', limiter: null, handler: health },
 ];
 
@@ -147,13 +154,20 @@ export function createWorker(deps: Deps) {
     }
     // Before the limiter and the body: a refusal reads no address, takes no hash of the client address and
     // answers the same whatever the request holds.
-    if (route.listedCountriesOnly === true) requireListedCountry(config, request);
+    if (route.newSignUp === true) {
+      requireOpen(config, rc.now, request);
+      requireListedCountry(config, request);
+    }
     if (route.limiter !== null) {
       const limiter = env[route.limiter] as RateLimit | undefined;
       const allowed = limiter === undefined ? false : (await limiter.limit({ key: `${route.name}|${await limiterKey(config, rc.ip)}` })).success;
       if (!allowed) throw new HttpError(429, 'rate-limited', { 'Retry-After': '60' });
     }
     const body = await readCapped(request, route.body === 'signed' ? MAX_EVENT_BYTES : undefined);
+    if (route.afterStorage !== undefined && reached(config, 'storageEnds', rc.now, request)) {
+      const response = await route.afterStorage(rc, body);
+      if (response !== null) return { response, route: route.name };
+    }
     // The schema gate and the restore lock (MW-D25, migration 0002): a schema this code cannot run
     // against, or a restore reconciliation in progress, refuses as maintenance mode does.
     if (!(await schemaOpen(env.DB))) throw new HttpError(503, 'temporarily-unavailable', { 'Retry-After': '300' });
@@ -203,13 +217,13 @@ export function createWorker(deps: Deps) {
       }
       let counts: Awaited<ReturnType<typeof runScheduled>>;
       try {
-        counts = await runScheduled(controller.cron, config, env, deps, transportFor(config, env, deps), ctx);
+        counts = await runScheduled(controller.cron, config, env, deps, transportFor(config, env, deps), ctx, controller.scheduledTime);
       } catch {
         // A failed pass (a database outage) still leaves one log line; the next trigger retries.
         logLine(deps.logger, { route: 'cron', outcome: 'error', code: 'cron:error', durationMs: deps.now() - started });
         return;
       }
-      const outcome = counts.kind === 'maintenance' || counts.kind === 'schema' ? 'skipped' : (counts.values.error ?? 0) > 0 || (counts.values.held_credentials ?? 0) > 0 ? 'error' : 'ok';
+      const outcome = counts.kind === 'maintenance' || counts.kind === 'schema' || counts.kind === 'ended' ? 'skipped' : (counts.values.error ?? 0) > 0 || (counts.values.held_credentials ?? 0) > 0 ? 'error' : 'ok';
       logLine(deps.logger, { route: `cron:${counts.kind}`, outcome, durationMs: deps.now() - started, counts: counts.values });
     },
   };

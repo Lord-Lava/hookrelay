@@ -134,7 +134,7 @@ describe('a new sign-up', () => {
 
 describe('confirming and withdrawing', () => {
   test('givenRouteTable_whenRead_thenOnlyTheFirstSubmissionChecksTheCountry', () => {
-    assert.deepEqual(ROUTES.filter((route) => route.listedCountriesOnly === true).map((route) => route.name), ['waitlist.submit']);
+    assert.deepEqual(ROUTES.filter((route) => route.newSignUp === true).map((route) => route.name), ['waitlist.submit']);
   });
 
   for (const country of [OFF_LIST, 'T1', null]) {

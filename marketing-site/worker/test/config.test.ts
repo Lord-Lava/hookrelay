@@ -8,6 +8,7 @@ import {
   buildConfig, checkVars, ConfigError, DAY, HOUR, loadConfig, placeholderLegalInUse, productionMailProblems, SEND_CEILING, type Env, type ReleaseFacts,
 } from '../src/config.ts';
 import { listedCountryRules, parseCountryRules } from '../../src/config/waitlist-countries.ts';
+import { listedWaitlistEnd, parseWaitlistEnd } from '../../src/config/waitlist-end.ts';
 import { RESEND_API } from '../src/resend-credentials.ts';
 import { randomBytes, toBase64Url } from '../src/crypto.ts';
 import { Harness } from './harness.ts';
@@ -137,6 +138,7 @@ function production(change: Record<string, unknown> = {}): Env {
   }
   delete env.CAPTURE_KEYS;
   delete env.CAPTURE_KEY_ID;
+  delete env.END_TEST_HEADER;
   Object.assign(env, change);
   for (const [name, value] of Object.entries(change)) if (value === undefined) delete env[name];
   return env as Env;
@@ -228,6 +230,37 @@ describe('real mail on production', () => {
     const problems = productionMailProblems({ RESEND_API_KEY: 'sentinel-value', PROVIDER_EVENTS_KEY: 'sentinel-value', MAIL_SENDER_NAME: '<sentinel>', MAIL_POSTAL_ADDRESS: '<sentinel>', MAIL_REPLY_TO: 'sentinel' });
     assert.equal(problems.length, 5);
     assert.ok(problems.every((problem) => /^[a-z_]+$/.test(problem) && !problem.includes('sentinel')));
+  });
+});
+
+// ==================== THE END OF THE WAITLIST (MW.8) ====================
+
+describe('the end dates', () => {
+  const dates = (signUpsEnd: unknown, deletedBy: unknown) => ({ signUpsEnd, deletedBy });
+
+  test('givenCommittedDates_whenProductionLoaded_thenTheyApplyByTheClock', async () => {
+    const config = await buildConfig(production(), FINAL);
+    assert.deepEqual(config.end, parseWaitlistEnd(listedWaitlistEnd));
+    assert.notEqual(config.end, null);
+    assert.equal(config.testEndHeader, false);
+  });
+
+  test('givenNoDates_whenLoaded_thenRefusedOnProductionOnly', async () => {
+    const waitlistEnd = dates(null, null);
+    assert.equal(await productionCode({}, { ...FINAL, waitlistEnd }), 'missing_waitlist_end');
+    assert.equal(checkVars(local.vars as unknown as Env, { ...FINAL, waitlistEnd }).end, null);
+  });
+
+  test('givenBrokenDates_whenLoaded_thenTheWorkerRefusesToServe', async () => {
+    for (const waitlistEnd of [null, {}, dates('2027-04-06', null), dates('2027-04-06T00:00:00', '2027-04-27T00:00:00')]) {
+      assert.equal(await productionCode({}, { ...FINAL, waitlistEnd }), 'invalid_waitlist_end', JSON.stringify(waitlistEnd));
+    }
+  });
+
+  test('givenTestTimeOnProduction_whenLoaded_thenRefusedWhateverItsValue', async () => {
+    for (const value of ['on', 'off', '']) assert.equal(await productionCode({ END_TEST_HEADER: value }), 'end_test_header_on_production', value);
+    assert.equal(code(() => checkVars({ ...local.vars, END_TEST_HEADER: 'yes' } as unknown as Env)), 'invalid_end_test_header');
+    assert.equal(checkVars(local.vars as unknown as Env).testEndHeader, true);
   });
 });
 

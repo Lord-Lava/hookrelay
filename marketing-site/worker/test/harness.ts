@@ -120,6 +120,8 @@ export class Harness {
       CAPTURE_KEYS: JSON.stringify({ 'dev-1': this.captureKey }),
       CAPTURE_KEY_ID: 'dev-1',
       RATE_BUCKET_KEY: key(),
+      // The waitlist's end comes only where a test asks for it (worker/test/end.test.ts), whatever the dates are.
+      END_TEST_HEADER: 'on',
       ...options.env,
     };
     this.deps = {
