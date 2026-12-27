@@ -785,7 +785,19 @@ async function inCopy<T>(
   inspect: (copy: Page) => Promise<T>,
   options: { readonly dialogOnly?: boolean; readonly media?: Parameters<Page['emulateMedia']>[0] } = {},
 ): Promise<T> {
-  const html = await snapshotDocument(page, { dialogOnly: options.dialogOnly === true });
+  // The head can lose its <title> for a moment again after the caller's wait (a Server Action's answer,
+  // seen in CI in Firefox after creating an endpoint), so the copy itself must hold one: it is taken again
+  // until it does. A page that never gets a title fails here. A boolean, so no page text is printed.
+  let html = '';
+  await expect
+    .poll(
+      async () => {
+        html = await snapshotDocument(page, { dialogOnly: options.dialogOnly === true });
+        return /<title[^>]*>[^<]*\S[^<]*<\/title>/.test(html);
+      },
+      { message: 'the copy of the page has a title' },
+    )
+    .toBe(true);
   const url = snapshotUrl(page);
   const media = options.media ?? (await mediaOf(page));
   const copy = await page.context().newPage();
