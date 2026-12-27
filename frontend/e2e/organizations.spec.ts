@@ -12,6 +12,7 @@ import {
   createOrganization,
   CROSS_SITE_ORIGIN,
   DASHBOARD,
+  expectContentRightBelowTopBar,
   expectNoPageScroll,
   expectNoSeriousAxeViolations,
   invite,
@@ -401,6 +402,10 @@ test('givenViewport320_whenShellAndPublicPagesOpened_thenNoPageLevelHorizontalSc
   await expect(page.getByRole('dialog', { name: 'Navigation' })).toBeVisible();
   await expectNoPageScroll(page, 'the navigation drawer at 320 px');
   await page.keyboard.press('Escape');
+  // and on a screen taller than the page, the content starts right below the top bar
+  await page.setViewportSize({ width: 390, height: 1600 });
+  await expectContentRightBelowTopBar(page, 'members at 390 x 1600 px');
+  await page.setViewportSize({ width: 320, height: 640 });
   await page.goto('/invitations/accept#token=hri_incomplete');
   await signOut(page);
   await expect(page.getByRole('heading', { level: 1, name: 'You are signed out' })).toBeVisible();

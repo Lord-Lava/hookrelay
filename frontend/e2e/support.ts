@@ -981,6 +981,36 @@ export async function expectNoPageScroll(page: Page, label: string): Promise<voi
   expect(widths.scroll, `the page scrolls sideways on ${label}`).toBeLessThanOrEqual(widths.viewport);
 }
 
+/**
+ * Below 48em the shell's content starts right under the top bar, also on a page shorter than the
+ * screen (AppShell.module.css): the bar once shared the free height and left an empty band.
+ */
+export async function expectContentRightBelowTopBar(page: Page, label: string): Promise<void> {
+  const banner = await page.getByRole('banner').boundingBox();
+  const bar = await page.getByRole('banner').getByRole('button', { name: 'Open navigation' }).locator('..').boundingBox();
+  const main = await page.getByRole('main').boundingBox();
+  if (banner === null || bar === null || main === null) {
+    throw new Error(`the top bar or the content is not shown on ${label}`);
+  }
+  expect(Math.abs(main.y - (bar.y + bar.height)), `the space between the top bar and the content on ${label}`).toBeLessThanOrEqual(1);
+  expect(Math.abs(main.y - (banner.y + banner.height)), `the space between the banner and the content on ${label}`).toBeLessThanOrEqual(1);
+}
+
+/** The words of `element`'s text that are broken across lines (each word's boxes on more than one line). */
+export function wordsBrokenAcrossLines(element: Element): string[] {
+  const broken: string[] = [];
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    for (const word of (node.textContent ?? '').matchAll(/\S+/g)) {
+      const range = document.createRange();
+      range.setStart(node, word.index);
+      range.setEnd(node, word.index + word[0].length);
+      if (new Set([...range.getClientRects()].map((box) => Math.round(box.top))).size > 1) broken.push(word[0]);
+    }
+  }
+  return broken;
+}
+
 /** Fails the test when the page shows Keycloak's error page. */
 export async function expectNoKeycloakError(page: Page): Promise<void> {
   await expect(page.getByText('We are sorry')).toHaveCount(0);
