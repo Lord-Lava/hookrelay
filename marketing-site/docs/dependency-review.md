@@ -14,10 +14,10 @@ the exact version, resolved URL and integrity of an entry already admitted in
 sha512-integrity, licence-allowlist and install-script rules (decision 134).
 
 Direct dependencies, all admitted for docs-site on 2026-12-11 and 2026-12-13 (records in the
-central `docs/dependency-review.md`, DD.1 and DD.2): `astro` 7.5.1; development: `@astrojs/check`
+central `docs/dependency-review.md`, DD.1, DD.2 and "Site dependencies of 2026-12-27"): `astro` 7.5.3; development: `@astrojs/check`
 0.9.12, `typescript` 5.9.3, `@types/node` 26.6.12, `@playwright/test` and `playwright-core` 1.65.2,
-`@axe-core/playwright` 4.14.1, `lighthouse` 13.8.0, `eslint` 10.17.0, `@eslint/js` 10.0.1,
-`typescript-eslint` 8.75.0, `eslint-plugin-astro` 3.2.3 and `globals` 17.15.0.
+`@axe-core/playwright` 4.14.1, `lighthouse` 13.9.1, `eslint` 10.17.0, `@eslint/js` 10.0.1,
+`typescript-eslint` 8.77.0, `eslint-plugin-astro` 3.2.3 and `globals` 17.15.1.
 `eslint-plugin-astro` runs only in the offline, read-only container (`scripts/run-in-container.sh`),
 under the same condition the maintainer set for docs-site (D-DD32).
 
@@ -86,7 +86,7 @@ exception A). In short:
   and Node.js's built-in `node:sqlite` (MW-D11); the YAML subset of `worker/openapi.yaml` is read by a
   small reader in the tests, not a package.
 - **`deploy/`** is a second project with Wrangler only. Its lock equals `docs-site/deploy`'s entry for
-  entry (`scripts/check-lock.ts`, `deployProblems`), so DD.5's review of the 136 entries applies;
+  entry (`scripts/check-lock.ts`, `deployProblems`), so DD.5's review and its update of 2026-12-27 (101 entries) apply;
   MW.4's delta is that workerd, Miniflare and esbuild now run (locally and in CI, never against
   Cloudflare). workerd's platform binary works without its install script: measured offline in the
   pinned Playwright image (linux/arm64), `workerd --version` and a `wrangler dev --local` D1 query.

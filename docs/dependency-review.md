@@ -1570,7 +1570,7 @@ musl) have verified registry signatures, 141 of them verified provenance attesta
 
 | Package | Version | Scope | Licence | Source and publisher | Published | Use and notes |
 |---|---|---|---|---|---|---|
-| `astro` | 7.5.1 | build | MIT | github.com/withastro/astro, the Astro core team (`fredkschott`, `matthewp`) | 2026-12-11 | Static site framework (D-DD01). Newest stable; 7.5.1 is a patch of 7.5.0 (development-server `--background` and `astro add` fixes, release notes of the `astro@7.5.1` tag read on 2026-12-11). `engines.node >=22.23.4`, `engines.npm >=9.6.5`: Node.js 26.15.0 and npm 11.21.3 qualify, and the build passed on them. OSV: no advisory for 7.5.1. Telemetry disabled in every run (`ASTRO_TELEMETRY_DISABLED=1`). Optional dependency `sharp` resolves into the lock file; the passthrough image service never loads it, and nothing of it ships (third-party notices). |
+| `astro` | 7.5.3 | build | MIT | github.com/withastro/astro, the Astro core team (`fredkschott`, `matthewp`) | 2026-12-21 | Static site framework (D-DD01). Newest stable; admitted at 7.5.1 on 2026-12-11, updated on 2026-12-27 ("Site dependencies of 2026-12-27"). `engines.node >=22.23.4`, `engines.npm >=9.6.5`: Node.js 26.15.0 and npm 11.21.3 qualify, and the build passed on them. GitHub advisories: none for 7.5.3. Telemetry disabled in every run (`ASTRO_TELEMETRY_DISABLED=1`). Optional dependency `sharp` resolves into the lock file; the passthrough image service never loads it, and nothing of it ships (third-party notices). |
 | `@astrojs/starlight` | 0.43.3 | build and shipped | MIT | github.com/withastro/starlight, the Astro core team | 2026-12-11 | Documentation theme (D-DD01); its components' scripts and styles ship. Pre-1.0: every minor update is reviewed on its own (Dependabot keeps it out of the routine group). Peers `astro ^7.2.10`, `@astrojs/markdown-remark ^7.3.0`. Security policy: the `withastro` organisation's `SECURITY.md` covers "all of the open source code repositories managed through this GitHub organization" (read through the GitHub API on 2026-12-11; Starlight has no file of its own), so the plan's VERIFY item is closed. OSV: none. |
 | `@astrojs/markdown-remark` | 7.4.0 | build | MIT | github.com/withastro/astro | 2026-12-10 | The peer that Astro and Starlight share; pinned directly so the tree has one exact version. OSV: none. |
 | `yaml` | 2.9.1 | build | ISC | github.com/eemeli/yaml, Eemeli Aro | 2026-09-11 | Parses `docs/openapi.yaml` for the public projection (Section 6.3); Starlight already depends on it (`^2.9.1`), so it adds no package. No dependencies. OSV: none. |
@@ -1854,10 +1854,10 @@ platform binaries, none with an install script.
 |---|---|---|---|---|---|---|
 | `eslint` | 10.17.0 | development | MIT | github.com/eslint/eslint, the ESLint team under the OpenJS Foundation (npm maintainers `openjsfoundation`, `eslintbot`) | 2026-12-11 | The linter of the lint step (`eslint --max-warnings=0 .` after the brand check and content lint). Newest release. `engines.node ^20.19.0 \|\| ^22.13.0 \|\| >=24`. The site uses the 10.x line; the dashboard stays on 9.39.5, whose `eslint-config-next` plugins are the constraint there, so `scripts/check-stack-versions.py` tracks the two lines under separate labels. OSV and GitHub advisories: none for 10.17.0. |
 | `@eslint/js` | 10.0.1 | development | MIT | same repository and publisher | 2026-02-06 | ESLint's recommended JavaScript rules; the newest 10.x release (later publishes are 9.39.x backports). Optional peer `eslint ^10.0.0`. No dependencies. OSV: none. |
-| `typescript-eslint` | 8.75.0 | development | MIT | github.com/typescript-eslint/typescript-eslint (npm maintainers `jameshenry`, `bradzacher`), provenance attestation | 2026-12-07 | Parser and recommended rules for the TypeScript of the checks, tests and components. Newest stable (8.75.1 exists only as alphas). Peers `eslint ^8.57.0 \|\| ^9.0.0 \|\| ^10.0.0` and `typescript >=4.8.4 <6.1.0`: ESLint 10.17.0 and TypeScript 5.9.3 qualify. Security policy: `.github/SECURITY.md` of the repository. OSV: none. |
-| `eslint-plugin-astro` | 3.2.3 | development | MIT | github.com/ota-meshi/eslint-plugin-astro, Yosuke Ota (`ota-meshi`), provenance attestation | 2026-11-28 | Astro support (D-DD15): lints the components and pages through `astro-eslint-parser` 3.2.0 (same maintainer). Newest release. Peer `eslint >=10.0.0`; the optional peers `typescript-eslint` and `@typescript-eslint/parser` (`>=8.61.0`) resolve to 8.75.0, the JSX accessibility peers are not installed. `engines.node ^22.22.3 \|\| ^24.16.0 \|\| >=26.3.0`. One maintainer, no security policy: admitted only under the exception below, approved by the maintainer on 2026-12-14 (D-DD32). OSV: none. |
-| `globals` | 17.15.0 | development | MIT | github.com/sindresorhus/globals (npm maintainers include `sindresorhus` and ESLint's `nzakas`) | 2026-12-01 | The Node.js and browser global names of `eslint.config.mjs`. Newest release; no dependencies; `.github/security.md` (private advisory reporting). OSV: none. |
-| `lighthouse` | 13.8.0 | development | Apache-2.0 | github.com/GoogleChrome/lighthouse, the Chrome team (npm maintainers `paulirish`, `hoten`, `lusayaa`), provenance attestation | 2026-12-09 | Lighthouse scores and byte budget per built page (`docs-site/scripts/lighthouse.ts`), through its Node API against the Chromium of the pinned Playwright image. Newest stable (later publishes are `-dev` builds). `engines.node >=22.19`; it runs on that image's Node.js 26.14.0. Advisories: the repository has published two, both fixed in this version: GHSA-wc53-g59r-qjv2 (high, polynomial regex in the `llms-txt` audit on a crafted `/llms.txt`, affected `<= 13.6.0`) and GHSA-4693-2hjg-4r9x (medium, `extraHeaders` credentials copied into reports and LHCI uploads, affected `<= 13.7.0`). The runner audits only the site's own build on a local server, passes no `extraHeaders`, and uploads nothing. No `SECURITY.md` in the repository; reports go through GitHub's private advisories, which the two published advisories show in use. |
+| `typescript-eslint` | 8.77.0 | development | MIT | github.com/typescript-eslint/typescript-eslint (npm maintainers `jameshenry`, `bradzacher`), provenance attestation | 2026-12-21 | Parser and recommended rules for the TypeScript of the checks, tests and components. Newest stable; admitted at 8.75.0 on 2026-12-13, updated on 2026-12-27 ("Site dependencies of 2026-12-27"). Peers `eslint ^8.57.0 \|\| ^9.0.0 \|\| ^10.0.0` and `typescript >=4.8.4 <6.1.0`: ESLint 10.17.0 and TypeScript 5.9.3 qualify. Security policy: `.github/SECURITY.md` of the repository. OSV: none. |
+| `eslint-plugin-astro` | 3.2.3 | development | MIT | github.com/ota-meshi/eslint-plugin-astro, Yosuke Ota (`ota-meshi`), provenance attestation | 2026-11-28 | Astro support (D-DD15): lints the components and pages through `astro-eslint-parser` 3.2.0 (same maintainer). Newest release. Peer `eslint >=10.0.0`; the optional peers `typescript-eslint` and `@typescript-eslint/parser` (`>=8.61.0`) resolve to 8.77.0, the JSX accessibility peers are not installed. `engines.node ^22.22.3 \|\| ^24.16.0 \|\| >=26.3.0`. One maintainer, no security policy: admitted only under the exception below, approved by the maintainer on 2026-12-14 (D-DD32). OSV: none. |
+| `globals` | 17.15.1 | development | MIT | github.com/sindresorhus/globals (npm maintainers include `sindresorhus` and ESLint's `nzakas`) | 2026-12-21 | The Node.js and browser global names of `eslint.config.mjs`. Newest release (17.15.0 until 2026-12-27); no dependencies; `.github/security.md` (private advisory reporting). OSV: none. |
+| `lighthouse` | 13.9.1 | development | Apache-2.0 | github.com/GoogleChrome/lighthouse, the Chrome team (npm maintainers `paulirish`, `hoten`, `lusayaa`), provenance attestation | 2026-12-19 | Lighthouse scores and byte budget per built page (`docs-site/scripts/lighthouse.ts`), through its Node API against the Chromium of the pinned Playwright image. Newest stable; admitted at 13.8.0 on 2026-12-13, updated on 2026-12-27 ("Site dependencies of 2026-12-27"). `engines.node >=22.19`; it runs on that image's Node.js 26.14.0. Advisories: the repository has published two, both fixed in this version: GHSA-wc53-g59r-qjv2 (high, polynomial regex in the `llms-txt` audit on a crafted `/llms.txt`, affected `<= 13.6.0`) and GHSA-4693-2hjg-4r9x (medium, `extraHeaders` credentials copied into reports and LHCI uploads, affected `<= 13.7.0`). The runner audits only the site's own build on a local server, passes no `extraHeaders`, and uploads nothing. No `SECURITY.md` in the repository; reports go through GitHub's private advisories, which the two published advisories show in use. |
 
 ### Exception for `eslint-plugin-astro` (D-DD32)
 
@@ -2146,7 +2146,7 @@ proposes updates for `/docs-site/deploy` on their own.
 
 | Package | Version | Scope | Licence | Source and publisher | Published | Use and notes |
 |---|---|---|---|---|---|---|
-| `wrangler` | 4.173.1 | deploy | MIT OR Apache-2.0 | github.com/cloudflare/workers-sdk (`packages/wrangler`), Cloudflare; published by GitHub Actions through npm trusted publishing (OIDC), provenance attestation | 2026-12-10 | `wrangler pages deploy` of the checked upload to the project of `vars.CLOUDFLARE_PAGES_PROJECT`, Direct Upload. Newest release on 2026-12-15. `engines.node >=22.19.0`; the deploy jobs use Node.js 26.15.0 (`docs-site/deploy/.nvmrc`). Measured offline in the pinned image after `npm ci --ignore-scripts`: `wrangler pages deploy --help` works, and a deploy without credentials stops at the missing `CLOUDFLARE_API_TOKEN`, so no install script is needed. Advisories (GitHub, npm ecosystem): five published, none affecting this version; the closest, GHSA-36p8-mvp6-cv38 (high, OS command injection in `wrangler pages deploy` through its arguments, affected `>= 2.0.15, < 3.114.17`), is fixed, and the deploy step passes only a validated 40-character SHA as `--commit-hash` and a literal branch name. `npm audit`: 0 vulnerabilities in the 136 entries. Security policy: the repository's `SECURITY.md` points to Cloudflare's `security.txt` for reports. |
+| `wrangler` | 4.177.0 | deploy | MIT OR Apache-2.0 | github.com/cloudflare/workers-sdk (`packages/wrangler`), Cloudflare; published by GitHub Actions through npm trusted publishing (OIDC), provenance attestation | 2026-12-22 | `wrangler pages deploy` of the checked upload to the project of `vars.CLOUDFLARE_PAGES_PROJECT`, Direct Upload. Newest release on 2026-12-27; admitted at 4.173.1 on 2026-12-15 ("Site dependencies of 2026-12-27"). `engines.node >=22.19.0`; the deploy jobs use Node.js 26.15.0 (`docs-site/deploy/.nvmrc`). Measured offline in the pinned image after `npm ci --ignore-scripts`: `wrangler pages deploy --help` works, and a deploy without credentials stops at the missing `CLOUDFLARE_API_TOKEN`, so no install script is needed. Advisories (GitHub, npm ecosystem): five published, none affecting this version; the closest, GHSA-36p8-mvp6-cv38 (high, OS command injection in `wrangler pages deploy` through its arguments, affected `>= 2.0.15, < 3.114.17`), is fixed, and the deploy step passes only a validated 40-character SHA as `--commit-hash` and a literal branch name. `npm audit`: 0 vulnerabilities in the 101 entries. Security policy: the repository's `SECURITY.md` points to Cloudflare's `security.txt` for reports. |
 
 ### Checklist (AGENTS.md section 4.1)
 
@@ -2156,8 +2156,8 @@ proposes updates for `/docs-site/deploy` on their own.
 | Maintainer health | Cloudflare's workers-sdk monorepo, eight Wrangler releases between 2026-11-29 and 2026-12-10; published only from its GitHub Actions workflow through npm trusted publishing (the registry's `_npmUser` is the OIDC publisher, maintainer `wrangler-publisher`); a security policy (`SECURITY.md`, pointing to Cloudflare's `security.txt`). |
 | Compatibility | Node.js 26.15.0 and npm 11.21.3 in the pinned image: `npm ci --ignore-scripts` and `npm ls --all` exit 0; `wrangler pages deploy --help` lists `--project-name`, `--branch` and `--commit-hash`, the flags the deploy step uses. A real upload is not run before DD.5's first deployment (acceptance criteria 1 to 3 need real deployments). |
 | Vulnerabilities | `npm audit` (2026-12-15): 0 at any severity. GitHub advisories for `wrangler`: none open for 4.173.1 (above). |
-| Licence | The 136 entries: MIT 90, Apache-2.0 21, LGPL-3.0-or-later 10, `MIT OR Apache-2.0` 5, `Apache-2.0 AND LGPL-3.0-or-later` 3, BSD-2-Clause 2, `Apache-2.0 AND LGPL-3.0-or-later AND MIT` 1, CC0-1.0 1 (`@speed-highlight/core`, Wrangler's error-output highlighter), BSD-3-Clause 1, ISC 1, 0BSD 1. Every LGPL entry is one of sharp's optional libvips binaries (Miniflare's image support), never loaded by `pages deploy`. Nothing of the tree is published or shipped: it runs only in the deploy jobs. This record does not decide legal compatibility (Q-A04). |
-| Transitive footprint | 136 lock entries, of which 80 are installed on Linux arm64 (`npm audit signatures` counts them; the other entries are other platforms' binaries). Wrangler brings Miniflare and `workerd` (the local runtime of `wrangler dev`, unused by `pages deploy`), esbuild (bundling of `_worker.js` and `functions/`, which the deploy never has), `undici`, the `cloudflare` API client and `unenv`. |
+| Licence | At admission (4.173.1; now see "Site dependencies of 2026-12-27"), the 136 entries: MIT 90, Apache-2.0 21, LGPL-3.0-or-later 10, `MIT OR Apache-2.0` 5, `Apache-2.0 AND LGPL-3.0-or-later` 3, BSD-2-Clause 2, `Apache-2.0 AND LGPL-3.0-or-later AND MIT` 1, CC0-1.0 1 (`@speed-highlight/core`, Wrangler's error-output highlighter), BSD-3-Clause 1, ISC 1, 0BSD 1. Every LGPL entry is one of sharp's optional libvips binaries (Miniflare's image support), never loaded by `pages deploy`. Nothing of the tree is published or shipped: it runs only in the deploy jobs. This record does not decide legal compatibility (Q-A04). |
+| Transitive footprint | At admission (4.173.1; since 4.177.0 there are 101 entries, without the `cloudflare` client): 136 lock entries, of which 80 are installed on Linux arm64 (`npm audit signatures` counts them; the other entries are other platforms' binaries). Wrangler brings Miniflare and `workerd` (the local runtime of `wrangler dev`, unused by `pages deploy`), esbuild (bundling of `_worker.js` and `functions/`, which the deploy never has), `undici`, the `cloudflare` API client and `unenv`. |
 | Alternatives | Calling the Pages Direct Upload API with `curl` from the deploy step: no dependency, but it re-implements Wrangler's upload protocol (content hashing, the upload-token exchange, the manifest) in shell inside the job that holds the token, which Cloudflare does not document as a stable interface for clients; not chosen. `cloudflare/wrangler-action`: a JavaScript action that installs Wrangler itself (an `npx` download at run time, outside the lock file); not chosen. |
 | Install scripts | `esbuild`, `workerd` and `fsevents` declare one; they are on the deploy project's allowlist in `scripts/check-docs-site.py` and never run (`ignore-scripts=true` in `docs-site/deploy/.npmrc`, `npm ci --ignore-scripts` in the deploy jobs). `esbuild`'s and `workerd`'s scripts only fetch or verify a platform binary that the matching optional package already supplies. |
 | Provenance | sha512 `integrity` for every entry; `npm audit signatures` (2026-12-15, the installed Linux arm64 tree): 80 packages with verified registry signatures, 24 with verified provenance attestations, `wrangler` among them. No `overrides`, `legacy-peer-deps` or `force`. |
@@ -2194,9 +2194,9 @@ the Worker's unit tests run on `node --test` with a D1 adapter on `node:sqlite`.
 
 | Package | Version | Scope | Licence | Source and publisher | Published | Use and notes |
 |---|---|---|---|---|---|---|
-| `wrangler` | 4.173.1 | local runtime, test bundling | MIT OR Apache-2.0 | github.com/cloudflare/workers-sdk, GitHub Actions trusted publishing, SLSA v1 provenance | 2026-12-10 | As DD.5. MW.4 runs `wrangler dev --local`, `wrangler d1 migrations apply --local`, `wrangler d1 execute --local` and `wrangler deploy --dry-run`; never a command that reaches Cloudflare (no account, no login, no token; the integration container has no network). |
-| `workerd` | 1.20261208.1 | local runtime | Apache-2.0 | github.com/cloudflare/workerd, GitHub Actions trusted publishing, SLSA v1 provenance; platform binaries `@cloudflare/workerd-linux-64` and `-linux-arm64` of the same version and provenance | 2026-12-09 | The Workers runtime behind `wrangler dev`. Its `postinstall` (`install.js`) only verifies or copies the matching platform binary, which the optional platform package already supplies. **Measured without install scripts** (2026-12-16, linux/arm64, the digest-pinned Playwright image, `--network none`, read-only root): `workerd --version` prints `workerd 2026-12-08`, and `wrangler dev --local` served a Worker whose D1 query ran, offline. workerd ships glibc binaries only, so it runs in the Playwright (Ubuntu noble) image, not on Alpine. Advisories: one published (GHSA-8vx6-69vg-c46f, medium, `< 1.20230419.0`), not affecting this version. About 280 releases in 2026, from Cloudflare's CI. |
-| `miniflare` | 5.20261208.1 | local runtime | MIT | github.com/cloudflare/workers-sdk, GitHub Actions, SLSA v1 provenance | 2026-12-09 | Local D1 (SQLite), rate-limit bindings and static assets. Advisories: GHSA-fwvg-2739-22v7 (high, SSRF, `>= 3.20230821.0, < 3.20231030.2`), not affecting this version. Depends on `sharp` 0.35.5 for its images binding, which the Worker does not use; `sharp`'s LGPL-3.0-or-later libvips binaries (DD.5's licence note) are installed but never loaded by MW.4. Pins two pre-releases exactly, `youch` 4.1.0-beta.10 (error pages of `wrangler dev`) and `unenv` 2.0.0-rc.24 (Node.js compatibility shims, unused: the Worker sets no `nodejs_compat`), recorded here because AGENTS.md section 2.1 forbids pre-release pins in production builds; neither is in the Worker bundle, and neither is overridden (decision row 323). A third pre-release comes through Wrangler's `cloudflare` API client: `formdata-node` 4.4.1 pins `web-streams-polyfill` 4.0.0-beta.3; the API client is not used by any local command of MW.4 and is not in the bundle either. |
+| `wrangler` | 4.177.0 | local runtime, test bundling | MIT OR Apache-2.0 | github.com/cloudflare/workers-sdk, GitHub Actions trusted publishing, SLSA v1 provenance | 2026-12-22 | As DD.5. MW.4 runs `wrangler dev --local`, `wrangler d1 migrations apply --local`, `wrangler d1 execute --local` and `wrangler deploy --dry-run`; never a command that reaches Cloudflare (no account, no login, no token; the integration container has no network). |
+| `workerd` | 1.20261217.1 | local runtime | Apache-2.0 | github.com/cloudflare/workerd, GitHub Actions trusted publishing, SLSA v1 provenance; platform binaries `@cloudflare/workerd-linux-64` and `-linux-arm64` of the same version and provenance | 2026-12-18 | The Workers runtime behind `wrangler dev`. Its `postinstall` (`install.js`) only verifies or copies the matching platform binary, which the optional platform package already supplies. **Measured without install scripts** (2026-12-16 and, at this version, 2026-12-27; linux/arm64, the digest-pinned Playwright image, `--network none`, read-only root): `workerd --version` prints `workerd 2026-12-17`, and `wrangler dev --local` served a Worker whose D1 query ran, offline. workerd ships glibc binaries only, so it runs in the Playwright (Ubuntu noble) image, not on Alpine. Advisories: one published (GHSA-8vx6-69vg-c46f, medium, `< 1.20230419.0`), not affecting this version. About 280 releases in 2026, from Cloudflare's CI. |
+| `miniflare` | 5.20261217.1 | local runtime | MIT | github.com/cloudflare/workers-sdk, GitHub Actions, SLSA v1 provenance | 2026-12-21 | Local D1 (SQLite), rate-limit bindings and static assets. Advisories: GHSA-fwvg-2739-22v7 (high, SSRF, `>= 3.20230821.0, < 3.20231030.2`), not affecting this version. Depends on `sharp` 0.35.5 for its images binding, which the Worker does not use; `sharp`'s LGPL-3.0-or-later libvips binaries (DD.5's licence note) are installed but never loaded by MW.4. Pins two pre-releases exactly, `youch` 4.1.0-beta.10 (error pages of `wrangler dev`) and `unenv` 2.0.0-rc.24 (Node.js compatibility shims, unused: the Worker sets no `nodejs_compat`), recorded here because AGENTS.md section 2.1 forbids pre-release pins in production builds; neither is in the Worker bundle, and neither is overridden (decision row 323). The third pre-release of the MW.4 record, `web-streams-polyfill` 4.0.0-beta.3, left the tree with Wrangler 4.177.0, which no longer depends on the `cloudflare` API client. |
 | `esbuild` | 0.28.2 | test bundling | MIT | github.com/evanw/esbuild, GitHub Actions, SLSA v1 provenance; platform binary `@esbuild/linux-*` | 2026-12 | Bundles the Worker for `wrangler dev` and `wrangler deploy --dry-run`. Its `postinstall` only verifies the platform binary the optional package supplies; it runs without it. Advisories: GHSA-g7r4-m6w7-qqqr (low, Windows dev server, `< 0.28.1`) and GHSA-67mh-4wv8-2f99 (medium, `<= 0.24.2`), neither affecting this version; GHSA-gv7w-rqvm-qjhr is withdrawn. |
 
 ### Checklist (AGENTS.md section 4.1)
@@ -2205,9 +2205,9 @@ the Worker's unit tests run on `node --test` with a D1 adapter on `node:sqlite`.
 |---|---|
 | Identity | Every entry from `https://registry.npmjs.org/` (lock `resolved` URLs), equal to DD.5's lock; names, repositories and publishers agree with Cloudflare's `wrangler dev` documentation. |
 | Maintainer health | Cloudflare's workers-sdk and workerd repositories, releases several times a week, published only from GitHub Actions with provenance; security policy as DD.5 (Cloudflare's `security.txt`). |
-| Compatibility | `engines.node >=22.19.0` (wrangler, miniflare); the local runtime runs on the Playwright image's Node.js 26.14.0 (the image the site's tests already use); installs with npm 11.21.3 on Node.js 26.15.0. Workers `compatibility_date` 2026-12-01, inside workerd 2026-12-08's range. |
+| Compatibility | `engines.node >=22.19.0` (wrangler, miniflare); the local runtime runs on the Playwright image's Node.js 26.14.0 (the image the site's tests already use); installs with npm 11.21.3 on Node.js 26.15.0. Workers `compatibility_date` 2026-12-01, inside workerd 2026-12-17's range. |
 | Vulnerabilities | `npm audit` (2026-12-16, the installed Linux arm64 tree): 0 at any severity. GitHub advisories for `wrangler`, `workerd`, `miniflare` and `esbuild`: none open for these versions (above). |
-| Licence | As DD.5 (136 entries; the LGPL entries are `sharp`'s optional libvips binaries). Nothing of the tree is shipped: it runs on workstations and in CI only; the Worker bundle holds none of it. This record does not decide legal compatibility (Q-A04). |
+| Licence | As DD.5 (136 entries at admission, 101 since 2026-12-27; the LGPL entries are `sharp`'s optional libvips binaries). Nothing of the tree is shipped: it runs on workstations and in CI only; the Worker bundle holds none of it. This record does not decide legal compatibility (Q-A04). |
 | Transitive footprint | As DD.5; executed by MW.4: wrangler, miniflare, workerd and its platform binary, esbuild and its platform binary, undici, ws, zod, youch, `@cloudflare/kv-asset-handler`, `@cloudflare/workers-shared` assets code, `path-to-regexp`. |
 | Alternatives | Testing against D1 only through the `node:sqlite` adapter: chosen for the unit tests (MW-D11), but it cannot show D1's own SQL authoriser, batch semantics, migrations runner, `_headers` handling or rate-limit bindings, which the integration suite checks under workerd. `@cloudflare/vitest-pool-workers`: not chosen (MW-D11). |
 | Install scripts | `esbuild`, `workerd` and `fsevents` declare one; none runs (`ignore-scripts=true`, `npm ci --ignore-scripts`), and the deploy lock policy allows exactly these three. workerd and esbuild were measured working without them (above). |
@@ -3001,3 +3001,118 @@ approval and dates; several expire on 2027-01-04 and need a review before then.
 
 The images were scanned by the digest of each platform's member, as on 2026-12-16. The process list of a
 running RabbitMQ was not repeated: the pinned digest has not changed since it was read.
+
+## Site dependencies of 2026-12-27 (Astro, Lighthouse, ESLint tools, Wrangler)
+
+One update of the npm dependencies of the documentation site and the marketing site, both together because
+the marketing lock may hold only entries that docs-site has (decision 134). It replaces the Dependabot pull
+requests #202, #205, #213, #214, #215, #216 and #217. Playwright (#200, #203, #218) is not part of it: the
+dashboard and the operations scripts use the same version. Every new version was the newest stable release on
+2026-12-27 and had been public for more than three days.
+
+| Package | Where | Previous | New | Published |
+|---|---|---|---|---|
+| `astro` | both sites | 7.5.1 | 7.5.3 | 2026-12-21 |
+| `lighthouse` | both sites | 13.8.0 | 13.9.1 | 2026-12-19 |
+| `typescript-eslint` | both sites | 8.75.0 | 8.77.0 | 2026-12-21 |
+| `globals` | both sites | 17.15.0 | 17.15.1 | 2026-12-21 |
+| `wrangler` (with `workerd` and `miniflare`) | both deploy projects | 4.173.1 | 4.177.0 | 2026-12-22 |
+
+No update fixes an advisory. They are supported maintenance releases, taken so that the next security release
+is a small step.
+
+### Astro 7.5.3
+
+- **Release notes:** [7.5.2](https://github.com/withastro/astro/releases/tag/astro%407.5.2) and
+  [7.5.3](https://github.com/withastro/astro/releases/tag/astro%407.5.3), patch releases with almost only bug
+  fixes. Most concern features that the sites do not use (islands, `<ClientRouter />`, Astro's own CSP, image
+  optimization, incremental builds). One changes a script that docs-site ships: prefetching no longer fails in
+  browsers whose `navigator.connection` is `null`.
+- **Transitive changes:** `@astrojs/internal-helpers` 0.14.1, `@astrojs/runtime` 0.1.5,
+  `@astrojs/markdown-satteri` 0.5.1 and `@astrojs/vite-plugin-astro` 0.1.8, all of Astro's repository. `astro`
+  itself and the Vite plugin now ask for `rolldown ~1.5.0`, while `vite` 8.4.2, which builds the sites'
+  bundles, keeps `rolldown` 1.4.0. The tree therefore has two nested copies of `rolldown` 1.5.1 with
+  `@oxc-project/types` 0.163.0 and 16 optional platform binaries each. Also `@napi-rs/wasm-runtime` 1.3.1 with
+  a nested `@tybys/wasm-util` 0.11.3, for the WebAssembly fallback that no build installs. docs-site: 747 lock
+  entries (710 before); marketing site: 545 (508 before). All new entries are MIT and have provenance; none
+  has an install script.
+- **Lock metadata.** With npm's result as it stood, `npm ls --all` failed on Linux (`invalid:
+  @rolldown/binding-linux-*-musl@1.4.0`), and #216 fails in CI at that step. The older lock entries of the
+  Linux binaries of `rolldown` and `satteri` had no `libc` field, so npm installed the musl binary on glibc,
+  where the nested copies then resolved to the wrong version. Those entries (22 in docs-site, 10 in the
+  marketing site) now carry the registry's `libc` value, as was done on 2026-12-13 for others; their versions,
+  URLs and integrity did not change. `npm ls --all` passes for arm64 and x64 with glibc and musl.
+- **npm override:** unchanged. `svgo` 4.1.0 is still the newest release and still asks for `css-select
+  ^6.0.0`, so the removal condition of "npm override: `svgo` 4.1.0 with `css-select` 7.0.0" is not met.
+
+### Lighthouse 13.9.1
+
+- **Release notes:** [13.9.0](https://github.com/GoogleChrome/lighthouse/releases/tag/v13.9.0) and
+  [13.9.1](https://github.com/GoogleChrome/lighthouse/releases/tag/v13.9.1). Audits that could change a result
+  here: `link-text` (it counts towards the SEO score) flags a full URL used as link text, `unsized-images`
+  rejects percentage sizes, and `bootup-time` leaves out entries that are not scripts. The budgets and minimum
+  scores are unchanged.
+- **Transitive changes:** `@paulirish/trace_engine` 0.0.72, `puppeteer-core` 26.3.0, `@puppeteer/browsers`
+  3.3.3, two `devtools-protocol` versions, `speedline-core` 1.5.0 (now published from GitHub Actions with
+  provenance instead of from a personal account), `tldts-core` and `tldts-icann` 7.6.10, and `ws` 8.23.4. No
+  package was added or removed, no licence changed and none has an install script.
+
+### typescript-eslint 8.77.0 and globals 17.15.1
+
+- **Release notes:** [8.76.0](https://github.com/typescript-eslint/typescript-eslint/releases/tag/v8.76.0),
+  [8.77.0](https://github.com/typescript-eslint/typescript-eslint/releases/tag/v8.77.0) and
+  [17.15.1](https://github.com/sindresorhus/globals/releases/tag/v17.15.1). The recommended set that the sites
+  use has the same rules and severities, and lint reports nothing new. `globals` 17.15.1 only completes the
+  type declarations of 17.15.0; its data is the same.
+- **Transitive changes:** the `@typescript-eslint/*` packages move together to 8.77.0, and `ignore` to 7.0.18
+  (now published from GitHub Actions with provenance). No package was added or removed, no licence changed and
+  none has an install script.
+
+### Wrangler 4.177.0, workerd 1.20261217.1 and Miniflare 5.20261217.1
+
+- **Release notes:** [Wrangler](https://github.com/cloudflare/workers-sdk/releases/tag/wrangler%404.177.0)
+  4.174.0 to 4.177.0 and
+  [Miniflare](https://github.com/cloudflare/workers-sdk/releases/tag/miniflare%405.20261217.1) 5.20261217.1.
+  `workerd` 1.20261223.1 is newer, but Wrangler and Miniflare pin their version exactly.
+- **Smaller tree:** Wrangler no longer depends on the `cloudflare` API client. The lock has 101 entries (136
+  before): 35 packages left, none came, among them the pre-release `web-streams-polyfill` 4.0.0-beta.3 and the
+  deprecated `node-domexception`. Licences: MIT 57, Apache-2.0 20, LGPL-3.0-or-later 10, `MIT OR Apache-2.0`
+  5, `Apache-2.0 AND LGPL-3.0-or-later` 3, and one each of `Apache-2.0 AND LGPL-3.0-or-later AND MIT`,
+  CC0-1.0, BSD-3-Clause, BSD-2-Clause, ISC and 0BSD. The install scripts are the same three, and none runs.
+  `@types/node` moved from 18.19.130 to 26.6.12, because only the removed client needed the old line.
+- **Commands that the deploy jobs use:** `pages deploy` keeps its flags and its API paths, and without a token
+  it still stops before any request. `pages deployment` still has no rollback command, as the rollback runbook
+  says for 4.173.1. For Workers, 4.176.0 and 4.176.2 replaced most `/workers/services/` API paths with
+  `/workers/scripts/` and `/workers/workers/`; `wrangler deploy` still reads `/workers/services/<name>` before
+  it uploads. **Not verified:** a real deploy with the scope of the current token. Check it on the preview
+  first.
+- **Pin:** the version is only in the two deploy projects; both workflows install from these locks.
+
+### Verification (2026-12-27, macOS arm64)
+
+The locks were resolved and the trees installed with npm 11.21.3 against `https://registry.npmjs.org/`. An offline
+`npm ci --ignore-scripts` also passes in the pinned Node.js 26.15.0 image. Builds, tests and the Worker suite ran
+without network in the repository's pinned images, on linux/arm64 except where noted.
+
+| Check | Result |
+|---|---|
+| `npm ls --all`, all four projects | exit 0 |
+| `npm audit signatures` (linux/arm64, glibc) | every installed package verified: docs-site 593 (204 with attestations), marketing site 430 (178), each deploy project 45 (25) |
+| `frontend/scripts/audit-gate.mjs` | exit 0 in all four: no HIGH or CRITICAL. 5 moderate entries in docs-site and 3 in the marketing site, all from `css-what` 7.0.0 through `svgo` and the same as before; 0 in the deploy projects |
+| GitHub advisory API, every changed or added package version | no advisory |
+| docs-site: lint, 373 unit tests, type check, build, gates, rebrand test, internal links | pass |
+| Marketing site: lint, 717 unit tests, type check, build, gates, rebrand rehearsal | pass |
+| End-to-end tests | docs-site: 216 passed in Chromium and 216 in Firefox. Marketing site, with WebKit: 827 passed, 44 skipped, as before this change |
+| Visual regression (linux/amd64, emulated) | 87 passed; no baseline changed |
+| Lighthouse | every page of both sites passes the unchanged limits |
+| Waitlist Worker integration suite | 54 checks and the 10 steps of the round trip pass |
+| `wrangler deploy --dry-run` with each deploy tree | exit 0; the bundle is byte-identical to the one of 4.173.1 |
+| Lock-file inventories and secret scans of both builds (Trivy) | pass; no secret found |
+| Script tests, `scripts/test_*.py` (2,052) | the same 45 failures and errors in the test container before and after, all in `test_deploy_isolation` and `test_docs_deploy_steps`, which use `jq`, and the container has none; both modules (54 tests) pass on macOS |
+
+**Built output, before and after.** The marketing site is byte-identical. In docs-site, one script changed (the
+prefetch fix above, 6 bytes more, so its file name too), and with it the script's name and the Astro version in the
+`generator` tag of every page and in the third-party notices. The headers and the CSP hashes are the same.
+
+Not verified here: a real deploy to Cloudflare, and linux/x64 other than the dependency-tree check and the visual
+suite. CI covers linux/x64.
