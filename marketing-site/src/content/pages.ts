@@ -183,7 +183,7 @@ export const legal = {
     title: ui('Privacy'),
     heading: ui('Privacy notice'),
     status: site('The privacy notice is not published yet.'),
-    preview: site('This site sets no cookie, runs no analytics script and loads nothing from another server. It keeps your theme choice in your browser’s local storage.'),
+    preview: site('This site itself sets no cookie and runs no analytics script. Its pages load nothing from another server, except the page with the form for your email address: it loads Cloudflare’s spam check. This site keeps your theme choice in your browser’s local storage.'),
   },
   terms: {
     meta: site('The terms of use are not published yet.'),

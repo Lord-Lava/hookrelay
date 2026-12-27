@@ -2,8 +2,9 @@
 
 The marketing website (MW.2 of the marketing website plan): Astro static output, TypeScript strict,
 plain CSS from one token file (`src/styles/tokens.css`, to be replaced by the registry's `brand/generated/tokens.css`),
-vanilla custom elements, no third-party request, and the CSP `script-src 'self'; style-src 'self';
-font-src 'self'` without hashes or `unsafe-*`. Every page is `noindex`. Nothing deploys it (MW.5).
+vanilla custom elements, no third-party request except Cloudflare Turnstile on `/early-access/` (once the
+visitor focuses the form), and the CSP `script-src 'self'; style-src 'self'; font-src 'self'` without hashes
+or `unsafe-*`; only `/early-access/` also allows Turnstile's origin. Every page is `noindex`. Nothing deploys it (MW.5).
 
 ## Routes
 
@@ -41,6 +42,9 @@ waitlist utility pages `/waitlist/check-email/`, `/confirm/` and `/manage/`, `/4
   shows contiguous lines of it, or is an allowlisted, labelled illustration (`data-illustrative`)
   with its exact lines; the copy button's text (`data-copy`) is checked on its own against the same
   file and the shown lines.
+- **What the pages load.** While a policy of `public/_headers` allows another host, `scripts/check-csp.ts`
+  fails on the usual wordings of "nothing loads from another server", unless the same sentence names that
+  host's owner as the exception (the privacy page does).
 - **Glyphs.** `scripts/check-glyphs.ts` fails when a page shows a character the self-hosted font
   subsets do not map (`tools/fonts/coverage.txt`).
 - **Publication scan.** `scripts/check-publication.ts` covers every COPY-4 category (internal paths,
