@@ -5,6 +5,8 @@
   border-radius: var(--hr-radius-instrument);
   background: var(--hr-color-surface-instrument);
   box-shadow: var(--hr-shadow-instrument);
+  /* The spam check's host name is one long word: at 320 px with text at 200 % it has to break. */
+  overflow-wrap: anywhere;
 }
 
 .wl-form__title {
@@ -96,6 +98,7 @@
 }
 
 .wl-summary {
+  overflow-wrap: anywhere;
   margin-block-end: var(--hr-space-5);
   padding: var(--hr-space-4) var(--hr-space-5);
   border-radius: var(--hr-radius-panel);
