@@ -37,6 +37,10 @@ real infrastructure, never against mocks of the component under test.
 per test JVM, lazily, on first use. The image tags are defined there and nowhere else. The
 containers are not managed by the Testcontainers JUnit extension: do not declare container fields
 in test classes. The Testcontainers Ryuk sidecar removes the containers when the JVM exits.
+Two classes start a PostgreSQL server of their own and stop it after the class:
+`BackupRestoreDrillIntegrationTest` (a fresh server to restore into) and
+`AdmissionCommitStallIntegrationTest` (it stalls every synchronous commit of the server, which would
+hang any other session of the shared one).
 
 Isolation replaces the old "one container per class" model:
 

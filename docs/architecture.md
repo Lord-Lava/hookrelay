@@ -419,6 +419,56 @@ still registers it as the only controller advice. `Problems` stays in `common` a
 (`docs/testing.md`, "Import hygiene"). The `api` package may depend on feature exception types and
 on `common`; no feature package depends on it.
 
+**Amendment (staging game day 3, defect R9.2-GD3-GD1-POOL, 2026-12-27).** *Status: proposed with the
+fix.* Admission's two writes, the project's charge in `project_request_limits` and the sampled
+`api_keys.last_used_at`, commit asynchronously. This replaces the R5.3 amendment's "the project
+rate-limit UPSERT is unchanged".
+
+*Context.* Every request of a project writes the project's one limiter row, and once per sampling
+window its key's row. PostgreSQL keeps a row locked until the writer's commit has ended, and a
+synchronous commit ends only when its WAL is on disk. So requests of one project passed the row one
+flush at a time, and every waiting request held a pooled connection. While commits took 1.5 to 2.2 s
+on staging, the PostgreSQL log showed sessions waiting for the limiter row and the pool of 24
+connections ran out: requests of both tenants were answered 503.
+
+*Decision.* Each statement sets `synchronous_commit` to `off` for its own transaction, with
+`set_config('synchronous_commit', 'off', true)` in a materialized CTE. That is still one statement
+and one round trip, so the row is never locked across a round trip, as it would be with `SET LOCAL`
+in an explicit transaction. The setting ends with the transaction; the pooled connection and every
+other commit, the event's above all, stay synchronous. `ProjectRateLimiter.acquire` refuses to run
+inside a caller's transaction, whose commit it would make asynchronous; the `last_used_at` write is
+left out there.
+
+*The limit stays exact while the server runs.* The row lock, the visibility of the new count and the
+refusal do not depend on the flush, and a database failure is still a 503, never an admission. A
+server crash can lose the charges of about the last three `wal_writer_delay` (600 ms by default)
+plus the time a flush is stalled at that moment, so the project may send that many requests more in
+the window. No accepted event is among them: the event's commit is synchronous and later in the WAL,
+and the WAL is flushed in order, so an event that is durable has its charge on disk too. What can be
+lost is the charge of requests that stored nothing (reads, requests refused after admission,
+requests that the crash itself ended). A lost `last_used_at` is written again by the key's next
+request (https://www.postgresql.org/docs/18/wal-async-commit.html).
+
+*What it does not do.* The event's own transaction must wait for its flush, and holds a connection
+while it does. A sustained slowdown can therefore still empty the pool and give 503s to every
+tenant: at 20 requests per second, commits of 1.5 to 2.2 s need about 30 to 44 connections for the
+events alone, and the pool has 24. So this amendment does not show that game day criterion 1 passes;
+that needs a new run. Why commits were slow on staging is not established (disk, checkpoint load and
+VM limits are candidates), and this amendment does not change it.
+
+*Rejected.* A `lock_timeout` on the charge: it turns a wait into a 503 and removes no wait. A longer
+connection timeout or a larger pool alone: the row would still pass one request per flush. An
+in-memory counter: not shared by instances. `synchronous_commit = off` for the role or the pool: it
+would lose accepted events. *Not changed:* the replay quota and the console's request window have
+the same shape (`ReplayAdmissionLimiter`, `ConsoleRateLimiter`), at far lower rates; and
+`ConsoleActionLimiter` charges most actions inside the operation's transaction, which must stay
+synchronous.
+
+*Verification.* `AdmissionCommitStallIntegrationTest` stalls every synchronous commit of a real
+PostgreSQL server: three times as many concurrent requests of one project (and of one key) as the
+pool has connections are all answered, another tenant is served, exactly the limit is admitted, and
+both writes commit with `synchronous_commit = off` on a connection that keeps `on` (all red before).
+
 ## ADR-012: Delivery persistence foundation (Phase 3 Step 1)
 
 V8–V11 extend the existing delivery/attempt tables with explicit project ownership,
