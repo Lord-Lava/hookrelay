@@ -11,8 +11,8 @@ info:
   description: >-
     Same-origin API of the private-beta waitlist. Mutating routes need a JSON body of at most 4096
     bytes (enforced while reading), an Origin equal to the site's origin and, when the browser sends
-    it, Sec-Fetch-Site same-origin; the one-click unsubscribe route alone is exempt from the Origin
-    check (RFC 8058). Under maintenance mode or a schema below the code's minimum every mutating route
+    it, Sec-Fetch-Site same-origin. Exempt from the Origin check are only the one-click unsubscribe
+    route (RFC 8058) and the mail provider's events, which are signed and may be up to 65536 bytes. Under maintenance mode or a schema below the code's minimum every mutating route
     answers 503 temporarily-unavailable and nothing is stored. 429 and 503 carry Retry-After in seconds.
     Any other path under /api/ answers 404 not-found, and another method on a known path 405
     method-not-allowed with Allow. An invalid Worker configuration answers every route 503
@@ -257,6 +257,71 @@ paths:
         '503':
           $ref: '#/components/responses/Problem'
           x-codes: [temporarily-unavailable]
+  /api/v1/provider-events:
+    post:
+      operationId: receiveProviderEvent
+      summary: The mail provider's signed notices of hard bounces, complaints and suppressed sends
+      description: >-
+        For the mail provider only. The signature is an HMAC-SHA256 over the message id, the timestamp and
+        the raw body; a timestamp more than five minutes from now is refused. A permanent bounce, a
+        complaint or a suppressed send of this sender's mail suppresses the address and cancels its queued
+        mail; every other signed event is accepted and changes nothing, and so does a repeated one. A
+        deployment without a mail provider (the preview) answers 404.
+      parameters:
+        - name: svix-id
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{1,128}$'
+        - name: svix-timestamp
+          in: header
+          required: true
+          description: Seconds since the Unix epoch.
+          schema:
+            type: string
+            pattern: '^[1-9][0-9]{0,11}$'
+        - name: svix-signature
+          in: header
+          required: true
+          description: One or more signatures, separated by spaces, each v1 and the base64 value after a comma.
+          schema:
+            type: string
+            maxLength: 2048
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderEvent'
+      responses:
+        '200':
+          description: Received.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventReceived'
+        '400':
+          $ref: '#/components/responses/Problem'
+          x-codes: [invalid-request]
+        '401':
+          $ref: '#/components/responses/Problem'
+          x-codes: [invalid-signature]
+        '404':
+          $ref: '#/components/responses/Problem'
+          x-codes: [not-found]
+        '413':
+          $ref: '#/components/responses/Problem'
+          x-codes: [body-too-large]
+        '415':
+          $ref: '#/components/responses/Problem'
+          x-codes: [unsupported-media-type]
+        '429':
+          $ref: '#/components/responses/Problem'
+          x-codes: [rate-limited]
+        '503':
+          $ref: '#/components/responses/Problem'
+          x-codes: [temporarily-unavailable]
   /api/v1/health:
     get:
       operationId: health
@@ -392,6 +457,37 @@ components:
         status:
           type: string
           const: erased
+    ProviderEvent:
+      type: object
+      description: >-
+        The provider's own format; fields not named here are ignored. Only type, data.from, data.to and
+        data.bounce.type are read.
+      required: [type, data]
+      properties:
+        type:
+          type: string
+        data:
+          type: object
+          properties:
+            from:
+              type: string
+            to:
+              type: array
+              items:
+                type: string
+            bounce:
+              type: object
+              properties:
+                type:
+                  type: string
+    EventReceived:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          const: received
     Health:
       type: object
       additionalProperties: false

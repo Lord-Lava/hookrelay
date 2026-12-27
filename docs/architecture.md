@@ -6691,7 +6691,8 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
 - **D1 location (MW-Q19).** The production database uses the `apac` location hint, disclosed in the
   privacy notice without any residency claim. The location cannot change without migrating the
   data.
-- **Mail provider (MW-Q22).** Cloudflare Email Service on the Workers Paid plan, its monthly send
+- **Mail provider (MW-Q22).** *Superseded on 2026-12-27: the provider is Resend; see the amendment at
+  the end of this ADR.* Cloudflare Email Service on the Workers Paid plan, its monthly send
   budget capped at the plan's included 3,000 mails, if MW.6's checks pass (consent mail permitted at
   the service's release status, a data-processing agreement, `beta_update` mail permitted, bounce
   and complaint notifications); otherwise Amazon SES in `ap-south-1`. Never Resend, and never a
@@ -6944,6 +6945,77 @@ suite on `wrangler dev --local`. The two exceptions stay open until their remova
 met and are reviewed on their dates. Facts about Cloudflare, D1, Turnstile and the mail providers
 that this design depends on are verified by the step that relies on them (MW.4 to MW.6), not
 assumed from this ADR.
+
+**Amendment (step MW.6, 2026-12-27): Resend is the waitlist's mail provider.** The maintainer decided
+the provider, and that Cloudflare stays on the Workers Free plan. This replaces MW-Q22 above, the words
+"and Resend" in decision 2, and the plan-dependent words of decision 9. The other choices of this
+amendment are proposed and are confirmed with the pull request that adds it. The code is built and tested
+locally only: no account exists for it, no mail was sent, and production stays closed (item 6).
+
+1. *One adapter.* `worker/src/resend.ts` implements the `MailTransport` port over
+   `POST https://api.resend.com/emails`; there is no mail binding. The address is fixed in the code. A
+   request carries the outbox's idempotency key, which Resend keeps for 24 hours. A confirmation
+   mail may wait 36 hours for its first call (its link lives 48) and an update 14 days. After that call the
+   outbox tries for 23 hours at most, and never past the waiting time. This replaces the 23 hours from queueing in decision 9. One request is one attempt: a 10-second limit (Cloudflare gives work after a
+   response 30 seconds), no redirect, at most 16 KiB of the answer read, and nothing of it logged,
+   because an error text can quote the recipient.
+2. *Outcomes.* *Accepted* (2xx, and 409 for a key whose first mail Resend already took with another
+   body). *Permanent* (400, 413, 422): the mail fails. *Unknown* (no answer, a timeout, 5xx, a redirect, 409 for a request still running): the outbox tries
+   again with its backoff or the provider's `Retry-After`, whichever is later. *Held* (429 for the rate
+   or a quota; 401, 403 and a malformed key): Resend would refuse every mail, so the refused row waits
+   for `Retry-After`, no other row is sent while it waits, and the cron's line in the log names the
+   reason. A refusal costs one call, not one per queued mail; if the waiting row is withdrawn or ends
+   first, the next row makes one more call.
+3. *Bounces and complaints* come as a signed push, `POST /api/v1/provider-events` (SEC-20), not a poll:
+   a push needs no key that can read mail and costs a request only when something happened, and Resend
+   repeats an event for about 27 hours. The Worker checks the HMAC-SHA256 over the message id, the
+   timestamp and the raw body in constant time before it reads the body, refuses a timestamp more than
+   five minutes away and a body over 64 KiB, and ignores mail of another sender. A permanent bounce, a
+   complaint or a send that Resend suppressed writes the address's `suppressed` ledger row, marks its
+   entry and cancels its queued mail. A repeated event changes nothing but the end of that ledger row (12
+   months from the latest notice), so no event id is stored. The
+   route is exempt from the `Origin` check (exception B already names it) and does not exist without a
+   provider.
+4. *Send budget.* 20 mails in 24 hours and 500 in 31 days, rolling; a quarter of each stays reserved for
+   confirmation mail. The free plan gives a whole Resend account 100 mails a UTC day and 3,000 a month,
+   received mail included. The product's mail may share it: its backends may use 60 and 1,500 (ADR-041),
+   and Keycloak and the alerts need the rest. The Worker refuses more than 20 and 1,000. One network (an
+   IPv4 /24 or an IPv6 /48) gets at most a quarter of the daily budget on production, 5 mails, so one
+   visitor cannot use up everybody's. The budget now counts mails that may have left, not calls: a refused
+   attempt gives its count back, and a retry with the same key is not counted again. Otherwise an outage of
+   the provider would use up a day's budget without one mail. The price is a known bound: a mail that leaves
+   on a late retry is counted at its first attempt, so in the day after an outage up to 40 mails can leave,
+   which still fits the plan beside the backends' 60. On a day with more than 20 sign-ups the later
+   confirmations arrive the next day. The send tool refuses a mailing that has no room in 14 days of the
+   budget; new sign-ups use the same budget first, so a mailing near that size can lose some of its mails.
+5. *Sender identity.* Every current template names the responsible sender and a postal address in both
+   parts, and each mail has a reply address that somebody reads. The three values are Worker secrets, so
+   nothing personal is in this public repository, in the deploy artefact or in a log.
+6. *Closed until complete.* None of these has a default, and production refuses to serve while one is
+   missing or a known test value: the site's own domain (`brand/brand.json` still holds a reserved name),
+   the reviewed consent text and templates (MW.8), `RESEND_API_KEY`, `PROVIDER_EVENTS_KEY`,
+   `MAIL_SENDER_NAME`, `MAIL_POSTAL_ADDRESS` and `MAIL_REPLY_TO`. The preview refuses the provider and
+   each of these names, so it still cannot send a mail. A local Worker may use the transport only with a
+   fake provider on loopback and a test key.
+7. *Tracking.* Resend has no per-mail switch: open and click tracking are settings of the sending domain,
+   off by default. `tools/waitlist-mail-dns.ts` checks them, the DKIM and return-path records, a DMARC
+   policy of `reject` with reports, and that no other name sends or takes mail.
+
+*Limits of Cloudflare's free plan that this relies on* (documentation read 2026-12-27): 10 ms of CPU per
+request and per cron run, 50 requests to other services and 1,000 D1 queries per run, 5 cron triggers per
+account (the preview and production use 4), 64 variables and secrets per Worker, and 7 days of Time
+Travel, for which the ledger's 8 days are right. A cron pass therefore sends at most 5 mails. The CPU time
+on Cloudflare itself is not measured yet.
+
+*Consequences.* Resend sees each recipient's address and the mail with its links, keeps them for 30 days,
+and stores account data in the United States whatever sending region is chosen; the privacy notice must
+say so (MW.8, PRIV-8). An erasure here does not reach Resend's copies or its suppression list. Gmail sends
+Resend no complaints, so a complaint there stays unseen. Resend's policy asks for less than 4 % bounces
+and 0.08 % complaints: at 500 mails a month one complaint is already 0.2 %, and Resend may then stop the
+account, together with any other mail that shares it. Open with the maintainer: a separate Resend team for
+this mail or a place in the product's (whose three domains are in use), and what Resend's policy on
+several accounts allows. The remaining checks of real mail (DKIM over both unsubscribe headers, one-click
+at Gmail, the bounce path with Resend's own test addresses) need the real domain and stay criteria of MW.6.
 
 ## ADR-043: Brand registry and brand-bearing wire identifiers
 

@@ -124,7 +124,7 @@ describe('periods and boundaries', () => {
     await h.confirmLatest();
     const purge = h.entry()!.purge_after;
     h.clock.advance(30 * DAY);
-    await queueBetaUpdate(h.db, 'beta-update-t0-placeholder', h.clock.now);
+    await queueBetaUpdate(h.db, 'beta-update-t1-placeholder', h.clock.now);
     await h.cron();
     assert.equal((await h.captured()).filter((mail) => mail.kind === 'beta_update').length, 1);
     assert.equal(h.entry()!.purge_after, purge, 'sending a mail never extends retention');
@@ -149,7 +149,7 @@ describe('periods and boundaries', () => {
     await h.cron();
     await h.confirmLatest();
     await h.post('/api/v1/waitlist/unsubscribe', { manageToken: await h.link('manage') });
-    assert.equal(await queueBetaUpdate(h.db, 'beta-update-t0-placeholder', h.clock.now), 0, 'the send tool queues nothing for the address');
+    assert.equal(await queueBetaUpdate(h.db, 'beta-update-t1-placeholder', h.clock.now), 0, 'the send tool queues nothing for the address');
     await h.cron();
     assert.equal((await h.captured()).filter((mail) => mail.kind === 'beta_update').length, 0);
   });

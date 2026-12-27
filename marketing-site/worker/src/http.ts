@@ -56,7 +56,7 @@ export function mediaType(request: Request): string {
 }
 
 /**
- * Reads at most MAX_BODY_BYTES of the body and stops reading (cancelling the stream) as soon as more
+ * Reads at most `limit` bytes of the body and stops reading (cancelling the stream) as soon as more
  * arrive, so an oversized body costs no more than the limit (SEC-7). A declared Content-Length over
  * the limit is refused before anything is read.
  */

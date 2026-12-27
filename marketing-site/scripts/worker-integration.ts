@@ -8,6 +8,8 @@
 //   4. the capture round trip, submit to erase (criterion 4), with tools/waitlist-preview-roundtrip.ts;
 //   5. the maintainer's tools (status, send, export) and the cron;
 //   6. the restore procedure around a stand-in for Time Travel (criterion 6, PRIV-9);
+//   7. real mail against a fake provider on loopback (MW.6): every class of answer, the hold, the
+//      idempotency key, and the provider's signed events, on workerd's own fetch, streams and WebCrypto;
 // and for MW.5: the maintainer's preview migration commands (configurations rendered by
 // scripts/wrangler-config.ts, --local in place of --remote) and the D1 verification tool on D1 itself.
 // It generates fresh random keys in a private temporary directory of its own, which it removes when it
@@ -20,6 +22,9 @@ import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { dumpRows, dumpSchema } from '../worker/test/schema.ts';
 import { randomBytes, toBase64Url, toHex } from '../worker/src/crypto.ts';
+import { SENDER_ADDRESS, sender } from '../worker/src/mail.ts';
+import { signedEvent } from '../worker/test/provider.ts';
+import { FakeMailProvider } from './lib/fake-mail-provider.ts';
 
 const SITE = path.resolve(import.meta.dirname, '..');
 const WRANGLER = path.join(SITE, 'deploy', 'node_modules', '.bin', 'wrangler');
@@ -46,8 +51,8 @@ function wrangler(args: string[]): string {
   });
 }
 
-function d1(sql: string): Record<string, unknown>[] {
-  const output = wrangler(['d1', 'execute', DATABASE, '--local', '--persist-to', STATE, '--config', CONFIG, '--json', '--command', sql]);
+function d1(sql: string, state = STATE, config = CONFIG): Record<string, unknown>[] {
+  const output = wrangler(['d1', 'execute', DATABASE, '--local', '--persist-to', state, '--config', config, '--json', '--command', sql]);
   return (JSON.parse(output.slice(output.indexOf('['))) as { results: Record<string, unknown>[] }[])[0]!.results;
 }
 
@@ -58,9 +63,9 @@ function writeSecrets(maintenance: boolean, secrets: Record<string, string>): vo
 
 let dev: ChildProcess | null = null;
 
-async function startDev(): Promise<void> {
-  const log = openSync(path.join(WORK, 'dev.log'), 'a');
-  dev = spawn(WRANGLER, ['dev', '--local', '--ip', '127.0.0.1', '--port', String(PORT), '--persist-to', STATE, '--config', CONFIG, '--test-scheduled', '--show-interactive-dev-session=false'], {
+async function startDev(state = STATE, config = CONFIG, logName = 'dev.log'): Promise<void> {
+  const log = openSync(path.join(WORK, logName), 'a');
+  dev = spawn(WRANGLER, ['dev', '--local', '--ip', '127.0.0.1', '--port', String(PORT), '--persist-to', state, '--config', config, '--test-scheduled', '--show-interactive-dev-session=false'], {
     cwd: WORK, stdio: ['ignore', log, log],
     env: { ...process.env, CI: '1', WRANGLER_SEND_METRICS: 'false', HOME: WORK, XDG_CONFIG_HOME: path.join(WORK, '.config') },
   });
@@ -153,6 +158,142 @@ async function waitForMail(address: string, captureKey: string, count = 1): Prom
 }
 
 const oneClick = (pathname: string) => fetch(`${ORIGIN}${pathname}`, { method: 'POST', body: 'List-Unsubscribe=One-Click', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+
+/** 7. A Worker with the provider's transport, its own database and keys, and the fake provider beside it. */
+async function realMail(local: Record<string, unknown>): Promise<void> {
+  const home = path.join(WORK, 'mail');
+  const state = path.join(home, 'state');
+  const configFile = path.join(home, 'wrangler.json');
+  mkdirSync(home);
+  const providerPort = 8790;
+  const apiKey = `re_test_${toHex(randomBytes(16))}`;
+  const eventsKey = `whsec_${Buffer.from(randomBytes(24)).toString('base64')}`;
+  const vars = Object.fromEntries(Object.entries(local.vars as Record<string, string>).filter(([name]) => name !== 'CAPTURE_KEY_ID'));
+  const base = local as { ratelimits: { name: string; simple: { period: number } }[]; assets: object; d1_databases: object[] };
+  writeFileSync(configFile, JSON.stringify({
+    ...local, main: path.join(SITE, 'worker', 'src', 'index.ts'),
+    assets: { ...base.assets, directory: path.join(SITE, 'dist'), run_worker_first: ['/api/*', '/__scheduled'] },
+    d1_databases: [{ ...base.d1_databases[0], migrations_dir: path.join(SITE, 'worker', 'migrations') }],
+    // More submissions than a person makes in a minute.
+    ratelimits: base.ratelimits.map((limit) => (limit.name === 'RL_SUBMIT' ? { ...limit, simple: { ...limit.simple, limit: 100 } } : limit)),
+    vars: { ...vars, MAIL_TRANSPORT: 'resend', RESEND_BASE_URL: `http://127.0.0.1:${providerPort}` },
+  }));
+  const ring = () => JSON.stringify({ 'dev-1': toBase64Url(randomBytes(32)) });
+  const secrets = { EMAIL_HASH_KEYS: ring(), EMAIL_ENC_KEYS: ring(), MANAGE_LINK_KEYS: ring(), RATE_BUCKET_KEY: toBase64Url(randomBytes(32)), RESEND_API_KEY: apiKey, PROVIDER_EVENTS_KEY: eventsKey };
+  writeFileSync(path.join(home, '.dev.vars'), `${Object.entries(secrets).map(([name, value]) => `${name}='${value}'`).join('\n')}\n`, { mode: 0o600 });
+  wrangler(['d1', 'migrations', 'apply', DATABASE, '--local', '--persist-to', state, '--config', configFile]);
+  const query = (sql: string) => d1(sql, state, configFile);
+
+  const provider = new FakeMailProvider();
+  await provider.listen(providerPort);
+  try {
+    await startDev(state, configFile, 'mail.log');
+    const address = (name: string) => `${name}-${toHex(randomBytes(4))}@integration.test`;
+    /** The outbox row of the newest submission. */
+    const newest = () => query('SELECT status, attempts, last_error_code, provider_message_id, params_ciphertext IS NULL AS wiped FROM email_outbox ORDER BY created_at DESC, rowid DESC LIMIT 1')[0]!;
+    const settled = async (accept: (row: Record<string, unknown>) => boolean): Promise<Record<string, unknown>> => {
+      let row = newest();
+      for (let attempt = 0; attempt < 40 && !accept(row); attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        row = newest();
+      }
+      // The query blocks this process, the fake provider included: let it see the connections that closed meanwhile.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return row;
+    };
+    const cron = async () => (await fetch(`${ORIGIN}/__scheduled?cron=${encodeURIComponent('* * * * *')}`)).arrayBuffer();
+    /** Lets the waiting rows' time come, as the clock would. */
+    const due = () => query("UPDATE email_outbox SET next_attempt_at = 1 WHERE status = 'pending'");
+    const tried = (row: Record<string, unknown>) => row.status !== 'sending' && (Number(row.attempts) > 0 || row.last_error_code !== null);
+    const detail = (row: Record<string, unknown>) => `status=${String(row.status)} code=${String(row.last_error_code)} attempts=${String(row.attempts)}`;
+
+    const good = address('good');
+    check('givenProviderTransport_whenSubmittingOnWorkerd_thenAccepted', (await submit(good)).status === 202);
+    let row = await settled((entry) => entry.status === 'sent');
+    const [call] = provider.to(good);
+    check('givenProviderAccepts_whenDispatchedOnWorkerd_thenSentWithItsId', row.status === 'sent' && row.provider_message_id === [...provider.accepted.values()][0]?.id && row.wiped === 1, detail(row));
+    check('givenRequestToTheProvider_whenReceived_thenKeyIdempotencyKeyAndUserAgent', call !== undefined && call.path === '/emails' && call.headers.authorization === `Bearer ${apiKey}`
+      && /^[0-9a-f-]{36}\.1$/.test(String(call.headers['idempotency-key'])) && Boolean(call.headers['user-agent']) && call.headers['content-type'] === 'application/json');
+    const unsubscribe = /<http:\/\/127\.0\.0\.1:8787(\/api\/v1\/waitlist\/unsubscribe\/u1\.[A-Za-z0-9._-]+)>/.exec(call?.mail.headers['List-Unsubscribe'] ?? '')?.[1];
+    check('givenSentConfirmation_whenHeadersInspected_thenListUnsubscribeAndPostPresent', unsubscribe !== undefined && call!.mail.headers['List-Unsubscribe-Post'] === 'List-Unsubscribe=One-Click' && call!.mail.from === sender());
+    check('givenMail_whenRead_thenBothPartsNameTheSenderAndThePostalAddress', [call!.mail.text, call!.mail.html].every((part) => part.includes('This email is sent by a test Worker, no postal address (test mail).')));
+    check('givenOneClickLinkOfThatMail_whenPosted_thenUnsubscribed', (await oneClick(unsubscribe!)).status === 200);
+
+    const invalid = address('invalid');
+    await submit(invalid);
+    row = await settled((entry) => entry.status === 'failed');
+    check('givenProvider422_whenDispatchedOnWorkerd_thenFailedForGood', row.status === 'failed' && row.last_error_code === 'rejected_permanent' && row.wiped === 1, detail(row));
+
+    // The unknown outcomes: a 5xx, an answer that never arrives, a redirect and a provider that stays silent.
+    for (const [name, code] of [['error', 'provider_unavailable'], ['lost', 'provider_unavailable'], ['moved', 'provider_unavailable'], ['silent', 'timeout']] as const) {
+      const to = address(name);
+      await submit(to);
+      row = await settled((entry) => entry.last_error_code !== null);
+      check(`givenUnknownOutcome_whenDispatchedOnWorkerd_thenWaitsForARetry (${name})`, row.status === 'pending' && row.last_error_code === code && provider.to(to).length === 1, detail(row));
+      if (name === 'silent') check('givenSilentProvider_whenTheTimeoutPasses_thenTheRequestIsAborted', provider.to(to)[0]!.aborted);
+      due();
+      await cron();
+      row = await settled((entry) => entry.status === 'sent');
+      const calls = provider.to(to);
+      check(`givenUnknownOutcome_whenRetried_thenSameKeySameBodyAndOneMail (${name})`, row.status === 'sent' && calls.length === 2 && calls[0]!.raw === calls[1]!.raw
+        && calls[0]!.headers['idempotency-key'] === calls[1]!.headers['idempotency-key'] && [...provider.accepted.values()].filter((mail) => mail.raw === calls[0]!.raw).length === 1, `${detail(row)} calls=${calls.length}`);
+    }
+    check('givenRedirectOfTheProvider_whenAnswered_thenNeverFollowed', provider.calls.every((entry) => entry.path === '/emails'));
+
+    const huge = address('huge');
+    await submit(huge);
+    row = await settled((entry) => entry.status === 'sent');
+    check('givenHugeAnswer_whenRead_thenReadingStopsAndTheMailCountsAsSent', row.status === 'sent' && row.provider_message_id === null && provider.to(huge)[0]!.aborted, detail(row));
+
+    const limited = address('limited');
+    await submit(limited);
+    row = await settled(tried);
+    check('givenProvider429_whenDispatchedOnWorkerd_thenHeldForRetryAfter', row.status === 'pending' && row.last_error_code === 'rate_limited' && row.attempts === 0
+      && Number(query("SELECT next_attempt_at - (CAST(strftime('%s', 'now') AS INTEGER) * 1000) AS wait FROM email_outbox WHERE last_error_code = 'rate_limited'")[0]!.wait) > 580_000, detail(row));
+    const waiting = address('waiting');
+    await submit(waiting);
+    await cron();
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    check('givenHold_whenAnotherMailIsDue_thenTheProviderIsNotCalled', provider.to(waiting).length === 0 && provider.to(limited).length === 1);
+    const counted = query("SELECT sum(count) AS n FROM rate_counter WHERE scope = 'global_send_day'")[0]!.n;
+    check('givenRefusalsAndRetries_whenCounted_thenTheBudgetHoldsOneCountPerAcceptedMail', counted === provider.accepted.size, `counted=${String(counted)} accepted=${provider.accepted.size}`);
+
+    // The provider's events, for the mail that still waits.
+    const event = (to: string, bounce = 'Permanent', subject = 'x') => ({ type: 'email.bounced', data: { from: sender(), to: [to], subject, bounce: { type: bounce } } });
+    const post = (body: unknown, change: Record<string, string> = {}, id?: string) => {
+      const signed = signedEvent(eventsKey, body, Date.now(), id);
+      return fetch(`${ORIGIN}/api/v1/provider-events`, { method: 'POST', body: signed.body, headers: { ...signed.headers, ...change } });
+    };
+    const suppressed = () => JSON.stringify(query("SELECT (SELECT count(*) FROM waitlist_entry WHERE suppressed = 1) AS entries, (SELECT count(*) FROM withdrawal_ledger WHERE kind = 'suppressed') AS ledger, (SELECT max(recorded_at) FROM withdrawal_ledger WHERE kind = 'suppressed') AS at"));
+    const none = suppressed();
+    const forged = await post(event(waiting), { 'svix-signature': `v1,${Buffer.alloc(32).toString('base64')}` });
+    check('givenUnsignedProviderEvent_whenPostedOnWorkerd_thenUnauthorizedAndNothingChanged', forged.status === 401 && (await forged.json() as { code: string }).code === 'invalid-signature' && suppressed() === none);
+    check('givenSoftBounce_whenPostedOnWorkerd_thenAcceptedAndNothingChanged', (await post(event(waiting, 'Transient'))).status === 200 && suppressed() === none);
+    check('givenLargeSignedEvent_whenPostedOnWorkerd_thenAccepted', (await post(event(waiting, 'Transient', 'x'.repeat(30_000)))).status === 200);
+    check('givenEventOverTheLimit_whenPostedOnWorkerd_thenPayloadTooLarge', (await post(event(waiting, 'Transient', 'x'.repeat(70_000)))).status === 413);
+    check('givenHardBounce_whenPostedOnWorkerd_thenReceived', (await post(event(waiting), {}, 'msg_integration')).status === 200);
+    row = newest();
+    const once = suppressed();
+    check('givenHardBounceNotice_whenProcessedOnWorkerd_thenEntrySuppressedAndQueuedMailCancelled', row.status === 'cancelled' && row.last_error_code === 'suppressed' && row.wiped === 1 && /"entries":1,"ledger":1,/.test(once), detail(row));
+    check('givenDuplicateEvent_whenPostedOnWorkerd_thenNothingMoreChanges', (await post(event(waiting), {}, 'msg_integration')).status === 200 && suppressed() === once);
+
+    due();
+    await cron();
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    check('givenRetryAfterPassed_whenCronRuns_thenTheHeldMailIsSentAndNoneToTheSuppressedAddress', provider.to(limited).length === 2 && provider.to(waiting).length === 0
+      && query("SELECT count(*) AS n FROM email_outbox WHERE status = 'sent'")[0]!.n === provider.accepted.size);
+    await stopDev();
+
+    const log = readFileSync(path.join(WORK, 'mail.log'), 'utf8');
+    const own = log.split('\n').filter((line) => line.includes('{"route":'));
+    check('givenMailLogLines_whenScanned_thenNoAddressTokenKeyOrProviderText', own.length > 10 && own.every((line) => !/@|[um]1\.|re_test_|whsec_|svix|msg_|refused for|\/api\//.test(line)), `lines=${own.length}`);
+    // Wrangler's own lines too: no key of the provider, no address and no confirmation or manage token.
+    check('givenWholeServerLog_whenScanned_thenNoProviderKeyOrAddress', ![apiKey, eventsKey, '@integration.test', SENDER_ADDRESS, '#token=', 'refused for'].some((value) => log.includes(value)));
+  } finally {
+    await stopDev();
+    await provider.close();
+  }
+}
 
 async function main(): Promise<void> {
   if (!existsSync(path.join(SITE, 'dist', '_headers'))) throw new Error('build the site first (npm run build)');
@@ -285,7 +426,7 @@ async function main(): Promise<void> {
   await fetch(`${ORIGIN}/api/v1/waitlist/confirmations`, json({ token: partnerMail!.confirm }));
   const status = tool('waitlist-status.ts', []);
   check('givenStatusTool_whenRun_thenCountsOnly', status.status === 0 && /"entry_confirmed":1\b/.test(status.out[0] ?? '') && !(status.out[0] ?? '').includes('@'), status.out[0] ?? '');
-  const queued = tool('waitlist-send.ts', ['--template', 'beta-update-t0-placeholder']);
+  const queued = tool('waitlist-send.ts', ['--template', 'beta-update-t1-placeholder']);
   check('givenSendTool_whenRun_thenOneUpdateQueuedPerConfirmedEntry', queued.status === 0 && queued.out[0] === '{"queued":1}', queued.out[0] ?? '');
   const cron = await fetch(`${ORIGIN}/__scheduled?cron=${encodeURIComponent('* * * * *')}`);
   await cron.arrayBuffer();
@@ -375,6 +516,8 @@ async function main(): Promise<void> {
   // SEC-5 on workerd: the Worker's own log lines hold no address, token or path.
   const own = readFileSync(path.join(WORK, 'dev.log'), 'utf8').split('\n').filter((line) => line.includes('{"route":'));
   check('givenWorkerLogLines_whenScanned_thenNoAddressTokenOrPath', own.length > 10 && own.every((line) => !line.includes('@') && !line.includes('u1.') && !line.includes('m1.') && !line.includes('/api/')), `lines=${own.length}`);
+
+  await realMail(local);
 }
 
 try {
@@ -382,7 +525,7 @@ try {
 } catch (error) {
   check('integration suite completed', false, error instanceof Error ? error.message.split('\n')[0]! : 'error');
   // Wrangler's own lines of the dev server, without request paths (they carry link tokens).
-  const log = existsSync(path.join(WORK, 'dev.log')) ? readFileSync(path.join(WORK, 'dev.log'), 'utf8').split('\n') : [];
+  const log = ['dev.log', 'mail.log'].flatMap((name) => (existsSync(path.join(WORK, name)) ? readFileSync(path.join(WORK, name), 'utf8').split('\n') : []));
   for (const line of log.filter((entry) => !/\/api\/|@|u1\.|m1\.|token/.test(entry)).slice(-25)) console.log(`dev.log: ${line}`);
 } finally {
   await stopDev();

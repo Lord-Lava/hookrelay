@@ -31,7 +31,7 @@ describe('the preview configuration', () => {
     assert.equal(config.workers_dev, true);
     assert.equal(config.preview_urls, false);
     assert.deepEqual(config.d1_databases, [{ binding: 'DB', database_name: 'waitlist-preview', database_id: PREVIEW_ID, migrations_dir: 'migrations' }]);
-    assert.deepEqual(config.ratelimits.map((limit) => limit.name), ['RL_SUBMIT', 'RL_CONFIRM', 'RL_FOLLOW_UP', 'RL_MANAGE', 'RL_ONE_CLICK']);
+    assert.deepEqual(config.ratelimits.map((limit) => limit.name), ['RL_SUBMIT', 'RL_CONFIRM', 'RL_FOLLOW_UP', 'RL_MANAGE', 'RL_ONE_CLICK', 'RL_PROVIDER_EVENTS']);
     assert.deepEqual(config.triggers.crons, ['* * * * *', DAILY_CRON]);
     assert.equal(config.vars.ENVIRONMENT, 'preview');
     assert.equal(config.vars.CHALLENGE_VERIFIER, 'turnstile');
@@ -92,7 +92,8 @@ describe('the key allowlist (SEC-19, plan 15 MW.5)', () => {
   });
 
   test('givenSecretOrKeyMaterialInVars_whenChecked_thenRefused', () => {
-    for (const name of ['EMAIL_HASH_KEYS', 'EMAIL_ENC_KEYS', 'MANAGE_LINK_KEYS', 'CAPTURE_KEYS', 'RATE_BUCKET_KEY', 'TURNSTILE_SECRET', 'MAINTENANCE_MODE']) {
+    for (const name of ['EMAIL_HASH_KEYS', 'EMAIL_ENC_KEYS', 'MANAGE_LINK_KEYS', 'CAPTURE_KEYS', 'RATE_BUCKET_KEY', 'TURNSTILE_SECRET', 'MAINTENANCE_MODE',
+      'RESEND_API_KEY', 'PROVIDER_EVENTS_KEY', 'MAIL_SENDER_NAME', 'MAIL_POSTAL_ADDRESS', 'MAIL_REPLY_TO']) {
       const config = clone(preview());
       config.vars[name] = 'placeholder-not-a-secret';
       has(configProblems(config, 'preview'), new RegExp(name));
@@ -109,6 +110,9 @@ describe('the key allowlist (SEC-19, plan 15 MW.5)', () => {
     const transport = clone(preview());
     transport.vars.MAIL_TRANSPORT = 'cloudflare';
     has(configProblems(transport, 'preview'), /unknown_mail_transport/);
+    const provider = clone(preview());
+    provider.vars.MAIL_TRANSPORT = 'resend';
+    has(configProblems(provider, 'preview'), /mail_provider_outside_production/);
   });
 });
 
@@ -135,10 +139,12 @@ describe('preview and production are separate (MW-D24)', () => {
       on[key] = true;
       has(configProblems(on, 'production'), new RegExp(key));
     }
-    // And today (MW.5) the Worker's own check refuses any production configuration: production's
-    // transport, origin and keys come with MW.6.
+    // And today every production configuration is refused: the site has no domain, no Turnstile widget
+    // of its own and no reviewed texts yet.
     const today = renderConfig(template, { environment: 'production', databaseId: PRODUCTION_ID });
-    has(today.problems, /capture_transport_on_production|production_origin|SITE_ORIGIN/);
+    has(today.problems, /placeholder_origin_on_production/);
+    has(today.problems, /needs the reviewed texts/);
+    has(today.problems, /needs its own widget's sitekey/);
   });
 
   test('givenProductionConfigWithTestCredentialOrPreviewKey_whenChecked_thenRefused', () => {
@@ -155,7 +161,19 @@ describe('preview and production are separate (MW-D24)', () => {
     assert.equal(configProblems(config, 'preview', { siteSitekey: '1x00000000000000000000AA' }).some((problem) => /sitekey/.test(problem)), false);
   });
 
-  test('givenMaintainerPurposeForProduction_whenRendered_thenRefusedUntilMw6', () => {
+  test('givenProductionTemplate_whenRendered_thenTheProviderTransportTheSendBudgetsAndNoMailBinding', () => {
+    const { config } = renderConfig(loadTemplate(), { environment: 'production', siteOrigin: 'https://final-domain.dev', databaseId: PRODUCTION_ID });
+    assert.equal(config.vars.MAIL_TRANSPORT, 'resend');
+    assert.deepEqual([config.vars.BUDGET_SEND_24_HOURS, config.vars.BUDGET_SEND_31_DAYS], ['20', '500']);
+    const binding = clone(config);
+    (binding as unknown as Record<string, unknown>).send_email = [{ name: 'MAIL' }];
+    has(configProblems(binding, 'production'), /send_email/);
+    const secret = clone(config);
+    secret.vars.MAIL_POSTAL_ADDRESS = 'somewhere';
+    has(configProblems(secret, 'production'), /MAIL_POSTAL_ADDRESS: a secret is set with wrangler secret put/);
+  });
+
+  test('givenMaintainerPurposeForProduction_whenRendered_thenRefused', () => {
     // Remote D1 work from the maintainer's machine is for the preview database only (MW.5 requirement 6).
     for (const purpose of ['tools', 'migrations', 'migrations-preview'] as const) {
       const { problems } = renderConfig(loadTemplate(), { environment: 'production', siteOrigin: 'https://final-domain.dev', databaseId: PRODUCTION_ID, purpose });

@@ -1,8 +1,9 @@
 // The waitlist Worker's request pipeline (plan 11.4 and 11.5, ADR-042 decision 8). An exact route
 // table (anything else 404; a known path with another method 405 with Allow), then for every route
 // the guards in order: the configuration (503), maintenance mode (503 on every mutating route),
-// Content-Type (415), Origin and Sec-Fetch-Site on the JSON routes (403; the one-click route is the
-// only exemption, exception B), the rate-limit binding (429), the 4 KiB body cap (413) and the
+// Content-Type (415), Origin and Sec-Fetch-Site on the JSON routes (403; exempt are only the one-click
+// route, exception B, and the provider's events, which their signature authenticates), the rate-limit
+// binding (429), the body cap (413; 4 KiB, or 64 KiB for a provider's event) and the
 // schema-version gate (503), before the handler runs. Every response carries the common headers of src/http.ts and no cookie;
 // every request ends in one log line without personal data.
 import { ConfigError, loadConfig, type Config, type Env } from './config.ts';
@@ -12,6 +13,7 @@ import { HttpError, mediaType, problem, readCapped } from './http.ts';
 import { logLine, type Logger } from './log.ts';
 import type { MailTransport } from './mail.ts';
 import { captureTransport } from './mail.ts';
+import { resendTransport } from './resend.ts';
 import type { ExecutionContext, RateLimit, ScheduledController } from './platform.ts';
 import { randomBytes, toHex } from './crypto.ts';
 import { limiterKey } from './subjects.ts';
@@ -20,6 +22,7 @@ import { confirm } from './handlers/confirm.ts';
 import { followUp } from './handlers/follow-up.ts';
 import { erasure, oneClick, unsubscribe } from './handlers/manage.ts';
 import { health } from './handlers/health.ts';
+import { MAX_EVENT_BYTES, providerEvents } from './handlers/provider-events.ts';
 import { runScheduled } from './scheduled.ts';
 import { schemaOpen } from './schema-gate.ts';
 
@@ -59,13 +62,13 @@ interface Route {
   name: string;
   pattern: RegExp;
   method: 'GET' | 'POST';
-  /** JSON body with the Origin check, or the one-click form body without it. */
-  body: 'json' | 'one-click' | 'none';
-  limiter: 'RL_SUBMIT' | 'RL_CONFIRM' | 'RL_FOLLOW_UP' | 'RL_MANAGE' | 'RL_ONE_CLICK' | null;
+  /** JSON body with the Origin check, the one-click form body without it, or the provider's signed JSON without it. */
+  body: 'json' | 'one-click' | 'signed' | 'none';
+  limiter: 'RL_SUBMIT' | 'RL_CONFIRM' | 'RL_FOLLOW_UP' | 'RL_MANAGE' | 'RL_ONE_CLICK' | 'RL_PROVIDER_EVENTS' | null;
   handler: Handler;
 }
 
-/** The exact route table; MW.6 adds the provider-events route when its provider needs a push. */
+/** The exact route table. */
 export const ROUTES: readonly Route[] = [
   { name: 'waitlist.submit', pattern: /^\/api\/v1\/waitlist$/, method: 'POST', body: 'json', limiter: 'RL_SUBMIT', handler: submit },
   { name: 'waitlist.confirm', pattern: /^\/api\/v1\/waitlist\/confirmations$/, method: 'POST', body: 'json', limiter: 'RL_CONFIRM', handler: confirm },
@@ -73,6 +76,7 @@ export const ROUTES: readonly Route[] = [
   { name: 'waitlist.unsubscribe', pattern: /^\/api\/v1\/waitlist\/unsubscribe$/, method: 'POST', body: 'json', limiter: 'RL_MANAGE', handler: unsubscribe },
   { name: 'waitlist.one-click', pattern: /^\/api\/v1\/waitlist\/unsubscribe\/([A-Za-z0-9._-]{1,200})$/, method: 'POST', body: 'one-click', limiter: 'RL_ONE_CLICK', handler: oneClick },
   { name: 'waitlist.erasure', pattern: /^\/api\/v1\/waitlist\/erasure$/, method: 'POST', body: 'json', limiter: 'RL_MANAGE', handler: erasure },
+  { name: 'provider.events', pattern: /^\/api\/v1\/provider-events$/, method: 'POST', body: 'signed', limiter: 'RL_PROVIDER_EVENTS', handler: providerEvents },
   { name: 'health', pattern: /^\/api\/v1\/health$/, method: 'GET', body: 'none', limiter: null, handler: health },
 ];
 
@@ -101,7 +105,8 @@ function verifierFor(config: Config, deps: Deps): ChallengeVerifier {
 }
 
 function transportFor(config: Config, env: Env, deps: Deps): MailTransport {
-  return deps.transport ?? captureTransport(env.DB, config, deps.now);
+  if (deps.transport !== undefined) return deps.transport;
+  return config.resend === null ? captureTransport(env.DB, config, deps.now) : resendTransport(config.resend, deps.fetcher ?? fetch, deps.now);
 }
 
 export function createWorker(deps: Deps) {
@@ -133,7 +138,7 @@ export function createWorker(deps: Deps) {
       if (request.headers.get('Origin') !== config.siteOrigin) throw new HttpError(403, 'origin-rejected');
       const site = request.headers.get('Sec-Fetch-Site');
       if (site !== null && site !== 'same-origin') throw new HttpError(403, 'origin-rejected');
-    } else if (!ONE_CLICK_TYPES.has(type)) {
+    } else if (route.body === 'signed' ? type !== 'application/json' : !ONE_CLICK_TYPES.has(type)) {
       throw new HttpError(415, 'unsupported-media-type');
     }
     if (route.limiter !== null) {
@@ -141,7 +146,7 @@ export function createWorker(deps: Deps) {
       const allowed = limiter === undefined ? false : (await limiter.limit({ key: `${route.name}|${await limiterKey(config, rc.ip)}` })).success;
       if (!allowed) throw new HttpError(429, 'rate-limited', { 'Retry-After': '60' });
     }
-    const body = await readCapped(request);
+    const body = await readCapped(request, route.body === 'signed' ? MAX_EVENT_BYTES : undefined);
     // The schema gate and the restore lock (MW-D25, migration 0002): a schema this code cannot run
     // against, or a restore reconciliation in progress, refuses as maintenance mode does.
     if (!(await schemaOpen(env.DB))) throw new HttpError(503, 'temporarily-unavailable', { 'Retry-After': '300' });
@@ -197,7 +202,7 @@ export function createWorker(deps: Deps) {
         logLine(deps.logger, { route: 'cron', outcome: 'error', code: 'cron:error', durationMs: deps.now() - started });
         return;
       }
-      const outcome = counts.kind === 'maintenance' || counts.kind === 'schema' ? 'skipped' : (counts.values.error ?? 0) > 0 ? 'error' : 'ok';
+      const outcome = counts.kind === 'maintenance' || counts.kind === 'schema' ? 'skipped' : (counts.values.error ?? 0) > 0 || (counts.values.held_credentials ?? 0) > 0 ? 'error' : 'ok';
       logLine(deps.logger, { route: `cron:${counts.kind}`, outcome, durationMs: deps.now() - started, counts: counts.values });
     },
   };

@@ -11,6 +11,8 @@
 //   - the configuration: ENVIRONMENT, SITE_ORIGIN, the key-version prefix (prev- or prod-), the capture
 //     ring's id on the preview and its absence on production; on production no Turnstile test sitekey
 //     in the served form (requirement 3);
+//   - an unsigned provider event is refused: 401 on production, where a mail provider sends events, and
+//     404 on the preview, which has none (SEC-20);
 //   - on the preview: a submission of an example.com address with Turnstile's dummy token answers 202,
 //     and any other domain 400 invalid-email (the Worker runs as the preview, decision row 370);
 //   - with --browser, in headless Chromium: zero CSP violations on every page, no request to another
@@ -169,6 +171,11 @@ export async function checkDeployment(options: CheckOptions): Promise<Result[]> 
   const unknown = await fetcher(new URL('/api/v1/deploy-check', origin), { method: 'POST', redirect: 'manual', body: '{}', headers: { 'Content-Type': 'application/json', Origin: origin, 'User-Agent': CHECK_USER_AGENT } });
   await unknown.arrayBuffer();
   check('an unknown API path: 404 with the API headers, no cookie', unknown.status === 404 && headerProblems(unknown.headers, API_HEADERS).length === 0, `status ${unknown.status}`);
+
+  const event = await fetcher(new URL('/api/v1/provider-events', origin), { method: 'POST', redirect: 'manual', body: '{}', headers: { 'Content-Type': 'application/json', 'User-Agent': CHECK_USER_AGENT } });
+  await event.arrayBuffer();
+  check(environment === 'preview' ? 'an unsigned provider event: 404, the preview has no mail provider' : 'an unsigned provider event: 401 (SEC-20)',
+    event.status === (environment === 'preview' ? 404 : 401) && headerProblems(event.headers, API_HEADERS).length === 0, `status ${event.status}`);
 
   if (environment === 'preview') {
     const submit = (email: string) => fetcher(new URL('/api/v1/waitlist', origin), {

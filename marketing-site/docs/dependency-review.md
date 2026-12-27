@@ -94,3 +94,20 @@ exception A). In short:
   `npm ci --ignore-scripts --os=linux --cpu=<arch> --libc=glibc --cache DIR` in a copy of `deploy/`,
   then `npm ci --offline --cache DIR --ignore-scripts` in the pinned `node:26.15.0-alpine3.24` image,
   `NPM_CONFIG_USERCONFIG=/dev/null` and `--registry=https://registry.npmjs.org` throughout.
+
+## Resend (a run-time service, MW.6, 2026-12-27)
+
+| Item | Record |
+|---|---|
+| Identity | Resend, `https://api.resend.com/emails`, called by the production Worker only (`worker/src/resend.ts`). No package: Resend's and Svix's libraries are not used, and the signature check is about 20 lines on WebCrypto |
+| Use | The one mail provider of the waitlist, by the maintainer's decision of 2026-12-27 (ADR-042, amendment). The product uses it too (ADR-041) |
+| Terms | The acceptable use policy (last updated 2026-12-09) asks for recipients who opted in, a valid address and company name in bulk mail, an unsubscribe honoured within 7 days, under 4 % bounces and under 0.08 % complaints, and forbids several accounts that avoid a limit. Its pricing page allows a newsletter through the send endpoint when both unsubscribe headers are there |
+| Data role | It gets each recipient's address and the whole mail with its links, keeps them 30 days, and stores account data in the United States in every sending region. The privacy notice must say so (MW.8) |
+| Limits of the free plan | 100 mails a UTC day and 3,000 a month for the whole account, received mail included; 3 domains; 1 webhook endpoint; 10 requests a second |
+| Credentials | An API key with sending access for one domain, and the webhook's signing secret; both Worker secrets on production only |
+| Not verified | Everything that needs an account: the real answers, DKIM over the unsubscribe headers, the events' real shape, and the terms for a second team |
+
+Read on 2026-12-27: `resend.com/docs` (send-email, errors, rate-limit, idempotency-keys, webhooks and their
+events, verify-webhooks-requests, retries-and-replays, account-quotas-and-limits, domains, dmarc, tracking,
+regions, email-suppressions), `resend.com/legal/acceptable-use`, `resend.com/pricing`,
+`docs.svix.com/receiving/verifying-payloads/how-manual`, and Cloudflare's limits of Workers and D1.

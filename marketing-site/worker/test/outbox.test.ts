@@ -9,6 +9,8 @@ import { backoff, dispatchDue, dispatchRow } from '../src/outbox.ts';
 import { queueBetaUpdate, revokeLinks } from '../src/ops.ts';
 import { Harness, bodyOf } from './harness.ts';
 
+const IDENTITY = { name: 'Sender & Co', postalAddress: '1 Test Street, 560001 Testville', replyTo: null };
+
 /** A transport that records every call and answers from a script (default: accepted). */
 function scripted(...answers: (SendResult | 'hang')[]): MailTransport & { calls: OutgoingMail[] } {
   const calls: OutgoingMail[] = [];
@@ -43,7 +45,7 @@ describe('dispatch and rendering', () => {
     assert.match(String(mail.oneClickToken), /^u1\.1\.[0-9a-f-]{36}\.1\./);
     assert.equal(h.db.rows('email_outbox')[0]!.status, 'sent');
     assert.equal(h.db.rows('email_outbox')[0]!.params_ciphertext, null, 'parameters wiped at the terminal state');
-    assert.equal(h.db.count('consent_event', "kind = 'confirmation_sent' AND template_version = 'confirm-t0-placeholder' AND provider_message_id IS NOT NULL"), 1);
+    assert.equal(h.db.count('consent_event', "kind = 'confirmation_sent' AND template_version = 'confirm-t1-placeholder' AND provider_message_id IS NOT NULL"), 1);
   });
 
   test('givenSentConfirmation_whenHeadersInspected_thenListUnsubscribeAndPostPresent', async () => {
@@ -58,7 +60,7 @@ describe('dispatch and rendering', () => {
 
   test('givenTemplate_whenRendered_thenNoRemoteResourceOrTrackingLink', () => {
     for (const version of Object.keys(TEMPLATES)) {
-      const mail = render(version, { confirmUrl: 'https://site.example/confirm/#token=x', manageUrl: 'https://site.example/manage/#token=y', oneClickUrl: 'https://site.example/u' });
+      const mail = render(version, { confirmUrl: 'https://site.example/confirm/#token=x', manageUrl: 'https://site.example/manage/#token=y', oneClickUrl: 'https://site.example/u' }, IDENTITY);
       assert.doesNotMatch(mail.html, /<(?:img|script|link|iframe|style)\b|\ssrc=|url\(/i, version);
       const links = [...mail.html.matchAll(/href="([^"]+)"/g)].map((match) => match[1]);
       assert.ok(links.every((link) => link === 'https://site.example/confirm/#token=x' || link === 'https://site.example/manage/#token=y'), version);
@@ -67,7 +69,7 @@ describe('dispatch and rendering', () => {
   });
 
   test('givenHtmlSpecialCharactersInLinks_whenRendered_thenEscapedInHtmlPart', () => {
-    const mail = render('confirm-t0-placeholder', { confirmUrl: 'https://s.example/c/#token="><b>', manageUrl: 'https://s.example/m', oneClickUrl: 'https://s.example/u' });
+    const mail = render('confirm-t1-placeholder', { confirmUrl: 'https://s.example/c/#token="><b>', manageUrl: 'https://s.example/m', oneClickUrl: 'https://s.example/u' }, IDENTITY);
     assert.ok(!mail.html.includes('"><b>'));
     assert.ok(mail.html.includes('&quot;&gt;&lt;b&gt;'));
   });
@@ -209,7 +211,7 @@ describe('pre-send re-check', () => {
     await h.submit('unsub@mail.example');
     await h.cron();
     await h.confirmLatest();
-    await queueBetaUpdate(h.db, 'beta-update-t0-placeholder', h.clock.now);
+    await queueBetaUpdate(h.db, 'beta-update-t1-placeholder', h.clock.now);
     const manageToken = await h.link('manage');
     const id = String(h.db.rows('email_outbox').find((row) => row.kind === 'beta_update')!.id);
     h.db.beforeFirst = { pattern: RECHECK, run: async () => {
@@ -268,7 +270,7 @@ describe('pre-send re-check', () => {
     await h.submit('beta@mail.example');
     await h.cron();
     await h.confirmLatest();
-    await queueBetaUpdate(h.db, 'beta-update-t0-placeholder', h.clock.now);
+    await queueBetaUpdate(h.db, 'beta-update-t1-placeholder', h.clock.now);
     // A ledger row written after the entry was created applies to it (decision 10).
     h.db.sqlite.prepare("INSERT INTO withdrawal_ledger SELECT email_hash, email_hash_version, 'unsubscribed', ?, ? FROM waitlist_entry").run(h.clock.now + 1, h.clock.now + DAY);
     const transport = scripted();
@@ -282,7 +284,7 @@ describe('pre-send re-check', () => {
     await h.submit('update@mail.example');
     await h.cron();
     await h.confirmLatest();
-    assert.equal(await queueBetaUpdate(h.db, 'beta-update-t0-placeholder', h.clock.now), 1);
+    assert.equal(await queueBetaUpdate(h.db, 'beta-update-t1-placeholder', h.clock.now), 1);
     await h.cron();
     const mail = (await h.captured()).at(-1)!;
     assert.equal(mail.kind, 'beta_update');
@@ -368,7 +370,7 @@ describe('PRIV-4 at least once', () => {
     assert.deepEqual(events(h), ['submitted', 'confirmed', 'confirmation_sent']);
     const sent = h.db.rows('consent_event').find((row) => row.kind === 'confirmation_sent')!;
     assert.equal(sent.provider_message_id, null);
-    assert.equal(sent.template_version, 'confirm-t0-placeholder');
+    assert.equal(sent.template_version, 'confirm-t1-placeholder');
   });
 
   test('givenTwoSubmissions_whenSecondMailTimedOutAndUsed_thenOneSentEventPerSubmission', async () => {
@@ -461,7 +463,7 @@ describe('a row that cannot be sent (security review: no poison row)', () => {
 
 describe('send budget', () => {
   test('givenGlobalSendBudgetReached_whenSubmitting_thenStoredAndMailDeferred', async () => {
-    const h = new Harness({ env: { PROVIDER_DAILY_LIMIT: '2', BUDGET_IP_SUBMIT_HOUR: '50' } });
+    const h = new Harness({ env: { BUDGET_SEND_24_HOURS: '1', BUDGET_IP_SUBMIT_HOUR: '50' } });
     const first = await h.submit('b1@mail.example');
     assert.deepEqual(await bodyOf(first), { status: 'check-your-inbox', mailDelayed: false });
     const response = await h.submit('b2@mail.example');
@@ -473,7 +475,7 @@ describe('send budget', () => {
     // The flag reads the complete hours only: in the next hour the 202 says mail is delayed.
     h.clock.advance(HOUR);
     const later = await h.submit('b3@mail.example');
-    assert.deepEqual(await bodyOf(later), { status: 'check-your-inbox', mailDelayed: true }, 'the breaker is open (80 % of 2 is 1)');
+    assert.deepEqual(await bodyOf(later), { status: 'check-your-inbox', mailDelayed: true }, 'the breaker is open');
   });
 
   test('givenBudgetOneMailShort_whenVictimAddressProbed_thenNextAnswerTellsNothingAboutIt', async () => {
@@ -482,7 +484,7 @@ describe('send budget', () => {
     // unsubscribed) or not (confirmed, suppressed, in its cooldown).
     const answers: Record<string, unknown>[] = [];
     for (const victim of ['new', 'confirmed'] as const) {
-      const h = new Harness({ env: { PROVIDER_DAILY_LIMIT: '2', BUDGET_IP_SUBMIT_HOUR: '50' } });
+      const h = new Harness({ env: { BUDGET_SEND_24_HOURS: '1', BUDGET_IP_SUBMIT_HOUR: '50' } });
       if (victim === 'confirmed') {
         await h.submit('victim@mail.example');
         await h.confirmLatest();
@@ -496,18 +498,18 @@ describe('send budget', () => {
   });
 
   test('givenSendBudgetExhausted_whenDispatching_thenDeferredUntilWindowFreesAndConfirmFirst', async () => {
-    const h = new Harness({ hold: true, env: { PROVIDER_DAILY_LIMIT: '5', BUDGET_IP_SUBMIT_HOUR: '50' } });
+    const h = new Harness({ hold: true, env: { BUDGET_SEND_24_HOURS: '4', BUDGET_IP_SUBMIT_HOUR: '50' } });
     await h.submit('c0@mail.example');
     await h.cron();
     await h.confirmLatest();
-    await queueBetaUpdate(h.db, 'beta-update-t0-placeholder', h.clock.now);
+    await queueBetaUpdate(h.db, 'beta-update-t1-placeholder', h.clock.now);
     for (let index = 1; index <= 4; index += 1) await h.submit(`c${index}@mail.example`);
     const transport = scripted();
     await dispatch(h, transport);
-    // 80 % of 5 is 4: 1 already sent, then 3 confirmations; the update (75 % share: 3) waits.
+    // The budget is 4: 1 already sent, then 3 confirmations; the update (75 % share: 3) waits.
     assert.deepEqual(transport.calls.map((call) => call.kind), ['confirm', 'confirm', 'confirm']);
     assert.equal(h.db.count('email_outbox', "status = 'pending' AND last_error_code = 'budget_exhausted'"), 2);
-    // The deferred rows wait for the next hour, inside the 23-hour give-up; when the rolling window
+    // The deferred rows wait for the next hour; when the rolling window
     // frees a share, the confirmation goes first.
     const waiting = h.db.rows('email_outbox').filter((row) => row.status === 'pending');
     assert.ok(waiting.every((row) => Number(row.next_attempt_at) >= h.clock.now - (h.clock.now % HOUR) + HOUR));
@@ -516,14 +518,14 @@ describe('send budget', () => {
     await dispatch(h, transport);
     assert.deepEqual(transport.calls.map((call) => call.kind), ['confirm', 'confirm', 'confirm', 'confirm']);
     assert.equal(h.db.count('email_outbox', "kind = 'beta_update' AND status = 'pending'"), 1);
-    // A row deferred past its 23-hour give-up fails; the person joins again (plan 11.8).
-    h.clock.advance(23 * HOUR);
+    // An update that has waited for its 14 days without a call fails.
+    h.clock.advance(14 * DAY);
     await dispatch(h, transport);
     assert.equal(h.db.count('email_outbox', "kind = 'beta_update' AND status = 'failed'"), 1);
   });
 
   test('givenMonthlyCapReached_whenDispatching_thenNoSendBeyondCap', async () => {
-    const h = new Harness({ hold: true, env: { PROVIDER_DAILY_LIMIT: '1000', BUDGET_SEND_31_DAYS: '3', BUDGET_IP_SUBMIT_HOUR: '50' } });
+    const h = new Harness({ hold: true, env: { BUDGET_SEND_24_HOURS: '1000', BUDGET_SEND_31_DAYS: '3', BUDGET_IP_SUBMIT_HOUR: '50' } });
     const transport = scripted();
     for (let day = 0; day < 5; day += 1) {
       await h.submit(`m${day}@mail.example`, { ip: `203.0.113.${day + 1}` });

@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import {
-  consentPageProblems, consentSentence, legalProblems, parseTemplate, renderModule, sha256Hex, templateProblems, type Registry,
+  consentPageProblems, consentSentence, identityProblems, legalProblems, parseTemplate, renderModule, sha256Hex, templateProblems, type Registry,
 } from '../scripts/gen-waitlist-legal.ts';
 
 const SITE = path.resolve(import.meta.dirname, '..');
@@ -84,6 +84,20 @@ describe('PRIV-6: template shape', () => {
       assert.ok(templateProblems('confirm', parseTemplate(file)).some((problem) => expected.test(problem)), name);
     });
   }
+
+  test('givenTemplateWithoutTheSendersNameOrPostalAddress_whenCurrentOrReviewed_thenRefused', () => {
+    assert.deepEqual(identityProblems(parseTemplate(TEMPLATE)), [
+      'no {senderName} in the text part', 'no {postalAddress} in the text part', 'no {senderName} in the html part', 'no {postalAddress} in the html part',
+    ]);
+    const missing = /no \{postalAddress\} in the html part/;
+    // The archived first placeholders have neither: they may stay, but not become current again or count as reviewed.
+    const current = committed();
+    current.currentTemplates.confirm = 'confirm-t0-placeholder';
+    assert.ok(legalProblems(current, readCommitted).some((problem) => missing.test(problem)));
+    const reviewed = committed();
+    reviewed.templates.find((template) => template.version === 'beta-update-t0-placeholder')!.placeholder = false;
+    assert.ok(legalProblems(reviewed, readCommitted).some((problem) => missing.test(problem)));
+  });
 
   test('givenConfirmationLinkInBetaUpdate_whenChecked_thenRefused', () => {
     assert.ok(templateProblems('beta_update', parseTemplate(TEMPLATE)).some((problem) => /a confirmation link in a beta_update template/.test(problem)));

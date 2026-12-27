@@ -190,7 +190,7 @@ export const PREVIEW_DATABASE = 'waitlist-preview';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
- * Why a remote target is refused, or null (MW.5 requirement 6). Until MW.6 decides production's tools,
+ * Why a remote target is refused, or null (MW.5 requirement 6). Until a reviewed step opens production's tools,
  * remote use is limited to the preview: the configuration names exactly one D1 database, called
  * waitlist-preview, with ENVIRONMENT=preview, and its id equals MARKETING_PREVIEW_D1_DATABASE_ID of the
  * maintainer's shell (the id is never committed), so a configuration pointed at another database

@@ -1,5 +1,5 @@
 {
-  "$comment": "The consent and notice versions of the waitlist (ADR-042 MW-Q16, plan 11.9, PRIV-1). Each notice version names the file holding the exact consent sentence shown beside the form and the SHA-256 of that sentence (the file without its final newline); each mail template version names its archived file and that file's SHA-256. A consent record stores the notice version and hash, the form version and the template version, so it can show what the person saw and what the confirmation mail said. scripts/gen-waitlist-legal.ts fails the build when a file no longer hashes to its registered value, so any edit of the consent sentence or of a template needs a new version here, and generates worker/src/legal.generated.ts for the Worker. Every text below is a PLACEHOLDER, marked as such: the maintainer drafts the real texts and counsel reviews them in MW.8 (MW-Q26); no real sign-up is accepted before then (MW-Q27).",
+  "$comment": "The consent and notice versions of the waitlist (ADR-042 MW-Q16, plan 11.9, PRIV-1). Each notice version names the file holding the exact consent sentence shown beside the form and the SHA-256 of that sentence (the file without its final newline); each mail template version names its archived file and that file's SHA-256. A consent record stores the notice version and hash, the form version and the template version, so it can show what the person saw and what the confirmation mail said. scripts/gen-waitlist-legal.ts fails the build when a file no longer hashes to its registered value, so any edit of the consent sentence or of a template needs a new version here, and generates worker/src/legal.generated.ts for the Worker. Every current template, and every reviewed one, names the responsible sender and the postal address through {senderName} and {postalAddress}, which the Worker fills from its secrets. Every text below is a PLACEHOLDER, marked as such: the maintainer drafts the real texts and counsel reviews them in MW.8 (MW-Q26); no real sign-up is accepted before then (MW-Q27).",
   "currentNotice": "n0-placeholder",
   "currentForm": "f1",
   "forms": ["f1"],
@@ -28,10 +28,24 @@
       "placeholder": true,
       "file": "templates/beta-update-t0-placeholder.txt",
       "sha256": "25d1a2466cfbd2e1e5cb88d7ad30d01e18be7a29b3f2a1d717065d6101957a60"
+    },
+    {
+      "version": "confirm-t1-placeholder",
+      "kind": "confirm",
+      "placeholder": true,
+      "file": "templates/confirm-t1-placeholder.txt",
+      "sha256": "b7f8ce151b91e196ec1e592d80297233b351f8c8bb7e91b2cfba7b8dd2a2ffb7"
+    },
+    {
+      "version": "beta-update-t1-placeholder",
+      "kind": "beta_update",
+      "placeholder": true,
+      "file": "templates/beta-update-t1-placeholder.txt",
+      "sha256": "197d5fdaa615cb9260a676a205a095ef5b866d694bf1ebacb57391f2e1549f87"
     }
   ],
   "currentTemplates": {
-    "confirm": "confirm-t0-placeholder",
-    "beta_update": "beta-update-t0-placeholder"
+    "confirm": "confirm-t1-placeholder",
+    "beta_update": "beta-update-t1-placeholder"
   }
 }

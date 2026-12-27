@@ -28,6 +28,20 @@ export const TEMPLATES: Readonly<Record<string, { kind: 'confirm' | 'beta_update
     "subject": "An update from {productName}",
     "text": "PLACEHOLDER TEMPLATE, not reviewed and not for real mail.\n\nThis is a placeholder update.\n\nUnsubscribe or delete your data: {manageUrl}\nPlease do not forward this email: its links can unsubscribe or delete this address.",
     "html": "<p>PLACEHOLDER TEMPLATE, not reviewed and not for real mail.</p>\n<p>This is a placeholder update.</p>\n<p><a href=\"{manageUrl}\">Unsubscribe or delete your data</a></p>\n<p>Please do not forward this email: its links can unsubscribe or delete this address.</p>"
+  },
+  "confirm-t1-placeholder": {
+    "kind": "confirm",
+    "placeholder": true,
+    "subject": "Confirm your email address",
+    "text": "PLACEHOLDER TEMPLATE, not reviewed and not for real mail.\n\nConfirm your email address for {productName}:\n{confirmUrl}\n\nThe link expires 48 hours after you joined. If you received more than one of these emails, use the newest one. Older links may have expired.\n\nIf you did not ask for this, you can ignore this email.\n\nUnsubscribe or delete your data: {manageUrl}\nPlease do not forward this email: its links can unsubscribe or delete this address.\n\nThis email is sent by {senderName}, {postalAddress}.",
+    "html": "<p>PLACEHOLDER TEMPLATE, not reviewed and not for real mail.</p>\n<p>Confirm your email address for {productName}:<br><a href=\"{confirmUrl}\">Confirm my email</a></p>\n<p>The link expires 48 hours after you joined. If you received more than one of these emails, use the newest one. Older links may have expired.</p>\n<p>If you did not ask for this, you can ignore this email.</p>\n<p><a href=\"{manageUrl}\">Unsubscribe or delete your data</a></p>\n<p>Please do not forward this email: its links can unsubscribe or delete this address.</p>\n<p>This email is sent by {senderName}, {postalAddress}.</p>"
+  },
+  "beta-update-t1-placeholder": {
+    "kind": "beta_update",
+    "placeholder": true,
+    "subject": "An update from {productName}",
+    "text": "PLACEHOLDER TEMPLATE, not reviewed and not for real mail.\n\nThis is a placeholder update.\n\nUnsubscribe or delete your data: {manageUrl}\nPlease do not forward this email: its links can unsubscribe or delete this address.\n\nThis email is sent by {senderName}, {postalAddress}.",
+    "html": "<p>PLACEHOLDER TEMPLATE, not reviewed and not for real mail.</p>\n<p>This is a placeholder update.</p>\n<p><a href=\"{manageUrl}\">Unsubscribe or delete your data</a></p>\n<p>Please do not forward this email: its links can unsubscribe or delete this address.</p>\n<p>This email is sent by {senderName}, {postalAddress}.</p>"
   }
 };
-export const CURRENT_TEMPLATES = {"confirm":"confirm-t0-placeholder","beta_update":"beta-update-t0-placeholder"} as const;
+export const CURRENT_TEMPLATES = {"confirm":"confirm-t1-placeholder","beta_update":"beta-update-t1-placeholder"} as const;

@@ -8,7 +8,7 @@ PRIV-9). It uses the shared seven-section schema. Deploys are in
 [marketing-deploy-rollback.md](marketing-deploy-rollback.md), the key rings in
 [marketing-waitlist-secrets.md](marketing-waitlist-secrets.md).
 
-Until MW.6 every remote command here targets the dedicated preview database `waitlist-preview` only:
+Until a reviewed step opens production's, every remote command here targets the dedicated preview database `waitlist-preview` only:
 the tools refuse a remote configuration that names another database, another environment or an id
 other than `MARKETING_PREVIEW_D1_DATABASE_ID` of the maintainer's shell, and `scripts/wrangler-config.ts`
 renders the maintainer's configurations for the preview only. CI never touches D1: its token has no
@@ -134,6 +134,10 @@ nothing to apply.
    then the post-deploy check ([marketing-deploy-rollback.md](marketing-deploy-rollback.md),
    "Verification"). Record the time, the point and the counts, never an address.
 6. Delete the export: `rm "$private/restore-export.json"`.
+
+A restore also ends a mailing that was still going out: updates queued before the point are cancelled. Do
+not run `tools/waitlist-send.ts` again for the rest, because it would mail everybody, also those who have
+the update already.
 
 ### A failed reconciliation
 

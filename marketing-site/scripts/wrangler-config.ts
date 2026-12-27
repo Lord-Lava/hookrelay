@@ -2,13 +2,14 @@
 // worker/wrangler.template.json (MW.5; plan 15 MW.5; MW-D23 to MW-D25; SEC-18, SEC-19; the
 // maintainer's requirements 3 and 5 of 2026-12-16) and refuses anything outside its rules:
 //   - a key outside the allowlist, at the top level or inside assets, D1, rate limits, triggers or
-//     observability (send_email only on production, and only from MW.6);
+//     observability (no mail binding anywhere: the one mail provider is an HTTPS API);
 //   - the preview: the Worker marketing-preview on workers.dev with Version URLs off, its own database
 //     waitlist-preview (never production's name or id), its workers.dev origin, prev- key versions, no
 //     mail binding or provider credential;
 //   - production: the Worker marketing with workers_dev and preview_urls off, prod- key versions only,
-//     no Turnstile test credential (in vars or in the site's sitekey), the site's own origin;
-//   - both: exactly the five rate-limit bindings and the two crons the Worker reads, invocation logs
+//     no Turnstile test credential (in vars or in the site's sitekey), the site's own origin, which is no
+//     placeholder, the resend transport and no placeholder consent text or mail template;
+//   - both: exactly the six rate-limit bindings and the two crons the Worker reads, invocation logs
 //     off (a one-click path holds a token), no secret in vars, and the Worker's own configuration check
 //     (worker/src/config.ts checkVars) on the vars.
 // Purposes: deploy (the default; the artefact's relative paths, ${D1_DATABASE_ID} kept unless an id is
@@ -23,7 +24,7 @@ import { PREVIEW_ORIGIN } from '../src/config/deployment.ts';
 import { siteOrigin } from '../src/config/site.ts';
 import { turnstile } from '../src/config/waitlist.ts';
 import { isTurnstileTestCredential } from '../worker/src/challenge.ts';
-import { checkVars, ConfigError, productionCredentialProblems, type Env } from '../worker/src/config.ts';
+import { checkVars, ConfigError, placeholderLegalInUse, productionCredentialProblems, type Env } from '../worker/src/config.ts';
 import { DAILY_CRON } from '../worker/src/scheduled.ts';
 
 const SITE = path.resolve(import.meta.dirname, '..');
@@ -55,11 +56,7 @@ export interface Template { common: Partial<WranglerConfig>; preview: Partial<Wr
 
 const TOP_LEVEL = ['name', 'main', 'compatibility_date', 'workers_dev', 'preview_urls', 'no_bundle', 'find_additional_modules', 'upload_source_maps',
   'keep_vars', 'send_metrics', 'assets', 'd1_databases', 'ratelimits', 'triggers', 'observability', 'vars'];
-const ALLOWED: Record<Environment, ReadonlySet<string>> = {
-  preview: new Set(TOP_LEVEL),
-  // MW.6 adds the provider's mail binding to production only.
-  production: new Set([...TOP_LEVEL, 'send_email']),
-};
+const ALLOWED: ReadonlySet<string> = new Set(TOP_LEVEL);
 const NESTED: Record<string, ReadonlySet<string>> = {
   assets: new Set(['directory', 'binding', 'run_worker_first', 'not_found_handling', 'html_handling']),
   d1: new Set(['binding', 'database_name', 'database_id', 'migrations_dir', 'migrations_table']),
@@ -69,9 +66,9 @@ const NESTED: Record<string, ReadonlySet<string>> = {
   logs: new Set(['enabled', 'invocation_logs', 'persist']),
   traces: new Set(['enabled']),
 };
-const RATE_LIMITS = ['RL_SUBMIT', 'RL_CONFIRM', 'RL_FOLLOW_UP', 'RL_MANAGE', 'RL_ONE_CLICK'];
+const RATE_LIMITS = ['RL_SUBMIT', 'RL_CONFIRM', 'RL_FOLLOW_UP', 'RL_MANAGE', 'RL_ONE_CLICK', 'RL_PROVIDER_EVENTS'];
 const CRONS = ['* * * * *', DAILY_CRON];
-const SECRET_NAMES = /^(?:EMAIL_HASH_KEYS|EMAIL_ENC_KEYS|MANAGE_LINK_KEYS|CAPTURE_KEYS|RATE_BUCKET_KEY|TURNSTILE_SECRET|MAINTENANCE_MODE|PROVIDER_EVENTS_KEY)$/;
+const SECRET_NAMES = /^(?:EMAIL_HASH_KEYS|EMAIL_ENC_KEYS|MANAGE_LINK_KEYS|CAPTURE_KEYS|RATE_BUCKET_KEY|TURNSTILE_SECRET|MAINTENANCE_MODE|PROVIDER_EVENTS_KEY|RESEND_API_KEY|MAIL_SENDER_NAME|MAIL_POSTAL_ADDRESS|MAIL_REPLY_TO)$/;
 const IDENTITY: Record<Environment, { name: string; database: string; workersDev: boolean; prefix: string }> = {
   preview: { name: 'marketing-preview', database: 'waitlist-preview', workersDev: true, prefix: 'prev-' },
   production: { name: 'marketing', database: 'waitlist', workersDev: false, prefix: 'prod-' },
@@ -94,8 +91,7 @@ function extra(value: unknown, allowed: ReadonlySet<string>, where: string): str
 export function configProblems(config: WranglerConfig, environment: Environment, site: { siteSitekey?: string } = {}): string[] {
   const problems: string[] = [];
   const identity = IDENTITY[environment];
-  for (const key of Object.keys(config)) if (!ALLOWED[environment].has(key)) problems.push(`${key} is not in the key allowlist of the ${environment} configuration`);
-  if (environment === 'preview' && 'send_email' in config) problems.push('send_email: the preview has no mail binding (capture transport only)');
+  for (const key of Object.keys(config)) if (!ALLOWED.has(key)) problems.push(`${key} is not in the key allowlist of the ${environment} configuration`);
   if (config.assets !== undefined) problems.push(...extra(config.assets, NESTED.assets!, 'assets'));
   problems.push(...extra(config.triggers, NESTED.triggers!, 'triggers'), ...extra(config.observability, NESTED.observability!, 'observability'));
   if (config.observability?.logs !== undefined) problems.push(...extra(config.observability.logs, NESTED.logs!, 'observability.logs'));
@@ -139,6 +135,7 @@ export function configProblems(config: WranglerConfig, environment: Environment,
   } else {
     if (vars.SITE_ORIGIN !== siteOrigin) problems.push('vars.SITE_ORIGIN must be the site origin of src/config/site.ts on production');
     problems.push(...productionCredentialProblems(vars));
+    if (placeholderLegalInUse()) problems.push('the consent notice or a mail template is a placeholder (legal/notices.json): production needs the reviewed texts (MW.8)');
     if (site.siteSitekey !== undefined && isTurnstileTestCredential(site.siteSitekey)) {
       problems.push("the site's Turnstile sitekey is a Cloudflare test key (src/config/waitlist.ts): production needs its own widget's sitekey (MW.6)");
     }
@@ -178,8 +175,8 @@ export function renderConfig(template: Template, options: RenderOptions): { conf
   }
   if (purpose !== 'deploy') {
     // Remote D1 work from the maintainer's machine (the tools, migrations, verification and restore) is
-    // limited to the dedicated preview database until MW.6 decides production's (MW.5 requirement 6).
-    if (environment !== 'preview') problems.push(`the ${purpose} configuration is for the preview database only (until MW.6)`);
+    // limited to the dedicated preview database until a reviewed step opens production's (MW.5 requirement 6).
+    if (environment !== 'preview') problems.push(`the ${purpose} configuration is for the preview database only (until a reviewed step opens production's)`);
     if (database === undefined || !UUID.test(database.database_id)) problems.push(`the ${purpose} configuration needs the database id (--database-id)`);
     // The maintainer's local configuration: this checkout's paths; never deployed (no assets).
     delete config.assets;
