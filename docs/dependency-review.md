@@ -2500,6 +2500,88 @@ MW.2 (decision 133; its record is in `marketing-site/docs/dependency-review.md` 
 | Review date | 2027-03-16 (90 days), and whenever Google Fonts changes or removes the family. |
 | Removal condition and fallback | Remove the face if Google Fonts withdraws or replaces the family, if an advisory names this file, or if the maintainer declines this exception; the fallback is IBM Plex Sans (OFL), one change to `font.sans` and `brand/tools/fonts/SOURCES` plus a rebuild. |
 
+## Next.js 16.5.3 - 2026-12-27 (eight Next.js security advisories)
+
+Security upgrade of the dashboard from Next.js 16.5.0 to 16.5.3 (AGENTS.md sections 2.1, 2.2, 4.1, 4.2 and
+4.5). Every release with a dashboard, v0.3.0 to v0.4.2, contains 16.5.0. The admission record of
+step F.1 ("Dashboard toolchain") stays valid for everything not named here.
+
+| Package | Version | Scope | Licence | Source and publisher | Published | Notes |
+|---|---|---|---|---|---|---|
+| `next` | 16.5.3 | runtime | MIT | github.com/vercel/next.js, Vercel | 2026-12-17 | Was 16.5.0. Newest stable release (npm dist-tag `latest`). Provenance. |
+| `eslint-config-next` | 16.5.3 | development | MIT | same | 2026-12-17 | Was 16.5.0; must equal `next`. Provenance. |
+
+### Advisories
+
+Read on 2026-12-27 in the security advisories of `vercel/next.js`, published 2026-12-15. For the 16.x line each
+one affects 16.0.0 to 16.5.1 and is fixed in 16.5.2.
+
+| Advisory | Severity | Subject | Reachable in the dashboard with 16.5.0 |
+|---|---|---|---|
+| GHSA-4f2j-f7g9-g3gf, CVE-2026-154798 | High | Platform credentials disclosed through Server Action redirect chains | No. A Server Action redirects only to paths of the dashboard or to the configured sign-in service; no request value selects another origin, and the deployment has no hosting-platform credentials in its requests. |
+| GHSA-rq6j-fh97-5944, CVE-2026-154808 | High | Build output below a served directory (`distDir`) | No. `next.config.ts` does not set `distDir`; the image serves only `.next/static` and `public/`. |
+| GHSA-88fg-wmqf-r2vf, CVE-2026-154801 | High | Denial of service: automatic HEAD on streaming Route Handlers | No. No Route Handler streams: every one answers with a complete string or no body. |
+| GHSA-8887-pcm3-cj28, CVE-2026-154800 | High | Denial of service in image optimization (TIFF) | No. `images.unoptimized` is set, so the server answers 404 on the optimizer's path before it reads the request's parameters; `sharp` is not in the image. |
+| GHSA-7v27-pfr2-q832, CVE-2026-154799 | High | Denial of service in image optimization (PNG) | No, for the same reason; `images.remotePatterns` is not set either. |
+| GHSA-v7pf-f7p7-pj9g, CVE-2026-154810 | Moderate | Cross-site scripting through cross-origin link prefetch | No. Every link uses `src/components/Link/Link.tsx`, which switches prefetching off, and every target starts with a fixed path of the dashboard. The policy's `connect-src 'self'` is a second barrier. |
+| GHSA-v3w4-h9c5-whmh, CVE-2026-154809 | Moderate | Proxy authorization bypass through repeated query parameters | No. The matcher of `src/proxy.ts` is one path pattern without a `has` or `missing` condition, and everything that reads or changes account data checks the session again. |
+| GHSA-ccxq-p9j9-rxm5, CVE-2026-154807 | Moderate | Turbopack's font download trusts withdrawn certificate authorities | No. The fonts are files in this repository (`src/styles/fonts.css`); the build uses no `next/font`. |
+
+This is a judgement from the source code and the advisories. Nothing was tested against the vulnerabilities.
+Since none is reachable, operators need no interim measure; the update should still go out with the next patch
+release, because these conditions are properties of today's code and not guarantees.
+
+### Why the audit gate did not report them
+
+`npm audit` still reports 0 for 16.5.0 on 2026-12-27. It reads the GitHub Advisory Database, and none of the
+eight is in it yet (`gh api advisories/<GHSA>` answers 404 for each), although the vendor published them twelve
+days ago. The Next.js advisories of 2026-11-03 reached the database between 2026-11-16 and 2026-11-19. Until
+then no scanner that relies on that database can report them, so a green gate does not show that a new vendor release has no security
+content: read the release notes of every Dependabot proposal for `next`.
+
+### Upgrade evidence (AGENTS.md section 2.2)
+
+| Item | Record |
+|---|---|
+| Versions | 16.5.0 to 16.5.3. `package-lock.json` changes 12 entries: `next`, `eslint-config-next`, `@next/env`, `@next/eslint-plugin-next` and the eight optional `@next/swc-*` binaries (the four Linux ones also gain npm's `libc` field). Dependabot's proposal (#100) also moved the unrelated development package `fastq` from 1.20.3 to 1.20.5; it stays. |
+| Links | Release notes [16.5.1](https://github.com/vercel/next.js/releases/tag/v16.5.1), [16.5.2](https://github.com/vercel/next.js/releases/tag/v16.5.2), [16.5.3](https://github.com/vercel/next.js/releases/tag/v16.5.3); [advisories](https://github.com/vercel/next.js/security/advisories) |
+| Compatibility | The published `package.json` of `next` and `eslint-config-next` differ only in the versions of their own packages: the same `engines`, peer ranges, dependencies and licence. No API is removed or deprecated. |
+| Why 16.5.3 | The fixes are in 16.5.2. 16.5.3 adds only `@next/mcp`, documentation and tests, and is the newest 16.5.x. 16.6 exists only as canaries. |
+| Provenance | sha512 integrity for every entry, equal to the registry's; `npm audit signatures` verifies all 383 packages installed for linux/arm64 (musl) and 97 attestations. |
+| Licences and notices | Unchanged. The third-party notices are generated at build time (22 packages, 2 fonts). |
+
+### Behaviour changes reviewed
+
+The published files of 16.5.0 and 16.5.3 were compared, and the source of each fix read.
+
+- **Redirects after a Server Action.** The server requests the redirect's target itself to save the browser a
+  round trip. It used to follow further redirects wherever they led; now it follows at most five and only on
+  itself. This matters when an action finds that the session has ended (`/auth/session-ended`, then
+  `/auth/login`). In production the old server tried the public host name, which its network does not reach, and
+  gave up. The new one reaches `/auth/login` internally, so each such action starts one extra sign-in transaction
+  and takes one extra sign-in start of the user's address, inside the existing limits (10 pending, 30 per
+  minute). The browser then signs in on its own, as before. No dashboard code changes.
+- **HEAD.** The unread body of a route's GET answer is cancelled. The dashboard's bodies are complete strings, so
+  nothing changes. `/auth/login` keeps its own HEAD handler.
+- **Conditional proxy matchers, `distDir` check, image optimizer, `next/og`.** Changed upstream; the dashboard uses
+  none of them.
+- **Caching, CSP nonces, cookies and response headers.** No change between the two versions.
+- **Standalone output.** The same traced packages as before: no `sharp`, `@img/*`, `@next/swc-*` or native binary.
+
+### Verification (2026-12-27, macOS arm64, Docker Engine 29.9.3)
+
+| Check | Result |
+|---|---|
+| `npm ci --ignore-scripts`, `npm ls --all`, lint, type check, build in the pinned Node.js image, offline | pass |
+| Unit tests; built standalone server | 1,059 of 1,059; 18 of 18 |
+| `scripts/audit-gate.mjs`; `npm audit signatures` | 0 findings (see above); all verified |
+| `check-frontend.py --summary --require-installed`; `frontend-sbom.sh`; `check-frontend-sbom.py` on the locally assembled image | pass |
+| End-to-end suite in Chromium against the full stack | 110 of 110 and 1 of 1, with locally assembled dashboard, backend and PostgreSQL images (no operating system updates; pgBackRest replaced by a stub) |
+| Script unit tests (`scripts/test_*.py`) | 2,052 run in the offline Playwright image: 45 failures, all in `test_deploy_isolation` and `test_docs_deploy_steps`, because that image has no `jq`; both files pass on macOS (54 tests) |
+| `docker build frontend` | **not verified**: the workstation's network breaks TLS to the Alpine mirror inside the build. The end-to-end run used the same standalone output on the pinned base without the `apk` upgrade. |
+| Trivy scan of the image | **not verified**: the vulnerability database could not be downloaded for the same reason. |
+| End-to-end suite in Firefox; linux/amd64 | not run locally; CI runs them |
+
 ## Spring Boot 4.1.4 - 2026-12-26 (Spring Boot, Tomcat and Spring Security advisories)
 
 Security upgrade of the backend from Spring Boot 4.1.2 to 4.1.4 (AGENTS.md sections 2.1, 2.2 and
