@@ -7,6 +7,7 @@ import { describe, test } from 'node:test';
 import {
   buildConfig, checkVars, ConfigError, DAY, HOUR, loadConfig, placeholderLegalInUse, productionMailProblems, SEND_CEILING, type Env, type ReleaseFacts,
 } from '../src/config.ts';
+import { listedCountryRules, parseCountryRules } from '../../src/config/waitlist-countries.ts';
 import { RESEND_API } from '../src/resend-credentials.ts';
 import { randomBytes, toBase64Url } from '../src/crypto.ts';
 import { Harness } from './harness.ts';
@@ -233,7 +234,7 @@ describe('real mail on production', () => {
 
 describe('the countries of new sign-ups', () => {
   test('givenCommittedList_whenChecked_thenInTheConfigurationOfEveryEnvironment', async () => {
-    const listed = { countries: ['AU', 'BT', 'HK', 'IN', 'US'], unknownCountry: 'refuse' };
+    const listed = parseCountryRules(listedCountryRules);
     assert.deepEqual(checkVars(local.vars as unknown as Env).countries, listed);
     assert.deepEqual((await buildConfig(production(), FINAL)).countries, listed);
   });

@@ -11,7 +11,7 @@ import type { RequestContext } from '../app.ts';
 import { DAY, HOUR, MAIL_LIFE, PREVIEW_DOMAIN, TEST_DOMAINS } from '../config.ts';
 import { encrypt, equalBytes, utf8 } from '../crypto.ts';
 import { decodeUtf8, fields, HttpError, json, parseStrictJson, problem } from '../http.ts';
-import { CURRENT_TEMPLATES, FORMS, NOTICES } from '../legal.generated.ts';
+import { CURRENT_FORM, CURRENT_TEMPLATES, NOTICES } from '../legal.generated.ts';
 import { budgetParams, dayOf, dayStart, hourStart, sendBudgetSql } from '../time.ts';
 import { bytes, q, type Params } from '../sql.ts';
 import {
@@ -31,6 +31,7 @@ const SPEC = {
   challengeToken: { type: 'string', required: true },
   noticeVersion: { type: 'string', required: true },
   formVersion: { type: 'string', required: true },
+  ageAndCountryConfirmed: { type: 'boolean', required: true },
   designPartnerContact: { type: 'boolean', required: false },
   company: { type: 'string', required: false },
 } as const;
@@ -136,7 +137,10 @@ export async function submit(rc: RequestContext, body: Uint8Array): Promise<Resp
   // The honeypot: a filled hidden field is a bot. The same 202 (with the same breaker flag), and
   // nothing is checked or stored.
   if (input.company !== null && input.company !== '') return accepted(await isMailDelayed(rc));
-  if (!FORMS.includes(formVersion)) throw new HttpError(400, 'invalid-request');
+  // Only the current form: an earlier one has no box for the age and the country, or says something else there.
+  if (formVersion !== CURRENT_FORM) throw new HttpError(400, 'invalid-request');
+  // The form's required box. It is not stored by itself: the form version in the consent event stands for it.
+  if (input.ageAndCountryConfirmed !== true) throw new HttpError(400, 'age-and-country-not-confirmed');
   const notice = NOTICES[noticeVersion];
   if (notice === undefined || !notice.accepting) throw new HttpError(400, 'unknown-notice-version');
   const normalised = normaliseEmail(email);

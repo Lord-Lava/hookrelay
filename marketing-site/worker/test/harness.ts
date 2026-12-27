@@ -2,10 +2,12 @@
 // rings with the local `dev-` prefix, fake rate-limit bindings on a controllable clock, the local
 // challenge stub, the capture transport and a log sink. Keys are generated per harness and never
 // printed; assertions name only booleans, counts and the test's own synthetic values.
+import { listedCountryRules, parseCountryRules } from '../../src/config/waitlist-countries.ts';
 import { createWorker, type Deps } from '../src/app.ts';
 import type { Env } from '../src/config.ts';
 import { aesKey, decrypt, fromBase64Url, randomBytes, toBase64Url } from '../src/crypto.ts';
 import type { ChallengeVerifier } from '../src/challenge.ts';
+import { CURRENT_FORM, CURRENT_NOTICE } from '../src/legal.generated.ts';
 import type { MailTransport } from '../src/mail.ts';
 import type { ExecutionContext, RateLimit } from '../src/platform.ts';
 import { SqliteD1 } from './d1-sqlite.ts';
@@ -13,6 +15,9 @@ import { SqliteD1 } from './d1-sqlite.ts';
 export const ORIGIN = 'http://127.0.0.1:8787';
 /** 2026-12-16T10:00:00Z, a Wednesday. */
 export const T0 = Date.UTC(2026, 11, 16, 10, 0, 0);
+
+/** The first country of the list, so no test depends on which ones it holds. */
+const LISTED_COUNTRY = parseCountryRules(listedCountryRules).countries[0]!;
 
 export class Clock {
   now: number;
@@ -148,7 +153,7 @@ export class Harness {
     return response;
   }
 
-  /** `country` is what Cloudflare reports in request.cf.country: India by default, null for none at all. */
+  /** `country` is what Cloudflare reports in request.cf.country: a listed one by default, null for none at all. */
   request(path: string, init: { method?: string; body?: BodyInit | null; headers?: Record<string, string>; country?: string | null } = {}): Request {
     const request = new Request(`${ORIGIN}${path}`, {
       method: init.method ?? 'POST',
@@ -156,7 +161,7 @@ export class Harness {
       headers: init.headers ?? {},
       ...(init.body instanceof ReadableStream ? { duplex: 'half' } : {}),
     } as RequestInit);
-    if (init.country !== null) Object.defineProperty(request, 'cf', { value: { country: init.country ?? 'IN' } });
+    if (init.country !== null) Object.defineProperty(request, 'cf', { value: { country: init.country ?? LISTED_COUNTRY } });
     return request;
   }
 
@@ -170,7 +175,7 @@ export class Harness {
   }
 
   submission(email: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
-    return { email, challengeToken: `stub-pass-${toBase64Url(randomBytes(9))}`, noticeVersion: 'n0-placeholder', formVersion: 'f1', ...extra };
+    return { email, challengeToken: `stub-pass-${toBase64Url(randomBytes(9))}`, noticeVersion: CURRENT_NOTICE, formVersion: CURRENT_FORM, ageAndCountryConfirmed: true, ...extra };
   }
 
   async submit(email: string, options: { key?: string; extra?: Record<string, unknown>; ip?: string; country?: string | null } = {}): Promise<Response> {

@@ -1,15 +1,27 @@
 {
-  "$comment": "The consent and notice versions of the waitlist (ADR-042 MW-Q16, plan 11.9, PRIV-1). Each notice version names the file holding the exact consent sentence shown beside the form and the SHA-256 of that sentence (the file without its final newline); each mail template version names its archived file and that file's SHA-256. A consent record stores the notice version and hash, the form version and the template version, so it can show what the person saw and what the confirmation mail said. scripts/gen-waitlist-legal.ts fails the build when a file no longer hashes to its registered value, so any edit of the consent sentence or of a template needs a new version here, and generates worker/src/legal.generated.ts for the Worker. Every current template, and every reviewed one, names the responsible sender and the postal address through {senderName} and {postalAddress}, which the Worker fills from its secrets. Every text below is a PLACEHOLDER, marked as such: the maintainer drafts the real texts and counsel reviews them in MW.8 (MW-Q26); no real sign-up is accepted before then (MW-Q27).",
-  "currentNotice": "n0-placeholder",
-  "currentForm": "f1",
-  "forms": ["f1"],
+  "$comment": "The consent and notice versions of the waitlist (ADR-042 MW-Q16, plan 11.9, PRIV-1). Each notice version names the file holding the exact consent text shown on the form (its paragraphs are separated by one empty line) and the SHA-256 of that text (the file without its final newline); each form version from f2 on names, in the same way, the statement of the required box, so the form version of a consent record shows that the person ticked it and what it said (f1 had no such box); each mail template version names its archived file and that file's SHA-256. A consent record stores the notice version and hash, the form version and the template version, so it can show what the person saw and what the confirmation mail said. scripts/gen-waitlist-legal.ts fails the build when a file no longer hashes to its registered value, so any edit of the consent text, of the box's statement or of a template needs a new version here, and generates worker/src/legal.generated.ts for the Worker. Every current template, and every final one, names the responsible sender and the postal address through {senderName} and {postalAddress}, which the Worker fills from its secrets. Every text below is a PLACEHOLDER, marked as such: the maintainer accepts the final texts in MW.8 (MW-Q26, decision 536); no real sign-up is accepted before then (MW-Q27).",
+  "currentNotice": "n1-placeholder",
+  "currentForm": "f2",
+  "forms": [
+    { "version": "f1", "placeholder": true },
+    { "version": "f2", "placeholder": true, "statementFile": "forms/f2-placeholder.txt", "statementSha256": "4e37146db44d28244fded8d5209c9062d44fa059154a3fe4266a9bc81f7468f4" }
+  ],
   "notices": [
     {
       "version": "n0-placeholder",
       "placeholder": true,
-      "accepting": true,
+      "accepting": false,
       "consentFile": "notices/n0-placeholder.txt",
       "consentSha256": "f292a64b42c19721015f8aa115972d3a064152b1c79128525f79a4cb49c1ddb1",
+      "privacyTarget": "/privacy/",
+      "purposes": ["waitlist", "waitlist+design_partner"]
+    },
+    {
+      "version": "n1-placeholder",
+      "placeholder": true,
+      "accepting": true,
+      "consentFile": "notices/n1-placeholder.txt",
+      "consentSha256": "3a2a3ffee24b3a8a3ebea4013b3e093fa5e3ea0b515f62b0af30f1dc69bb8152",
       "privacyTarget": "/privacy/",
       "purposes": ["waitlist", "waitlist+design_partner"]
     }

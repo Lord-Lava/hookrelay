@@ -4,6 +4,7 @@
 // served for its URL, so nothing reaches another server.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page, type Request } from '@playwright/test';
+import { consent, eligibility } from '../src/content/waitlist.ts';
 
 const ORIGIN = 'http://127.0.0.1:4323';
 const TURNSTILE = 'https://challenges.cloudflare.com';
@@ -48,6 +49,20 @@ function answer(page: Page, path: string, ...replies: { status: number; body?: u
   });
 }
 
+/** Types an address and ticks the required box, as a person who may join does. */
+async function fillIn(page: Page, address = 'person@mail.example'): Promise<void> {
+  await page.locator('#email').fill(address);
+  await page.locator('#statement').check();
+}
+
+async function seriousAxeViolations(page: Page): Promise<string[]> {
+  const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+  return axe.violations.filter((violation) => violation.impact === 'serious' || violation.impact === 'critical').map((violation) => violation.id);
+}
+
+/** Pixels by which the page is wider than its window. */
+const sidewaysScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
 const problem = (status: number, code: string) => ({ status, body: { type: 'about:blank', title: 'x', status, code, requestId: '0' } });
 
 test.describe('the waitlist form', () => {
@@ -90,15 +105,14 @@ test.describe('the waitlist form', () => {
     // The summary's link takes focus to the field.
     await summary.getByRole('link').click();
     await expect(page.locator('#email')).toBeFocused();
-    const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
-    expect(axe.violations.filter((violation) => violation.impact === 'serious' || violation.impact === 'critical').map((violation) => violation.id)).toEqual([]);
+    expect(await seriousAxeViolations(page)).toEqual([]);
   });
 
   test('givenServerRefusesTheAddress_whenSubmitted_thenFieldMarkedInvalid', async ({ page }) => {
     await watch(page);
     answer(page, '/api/v1/waitlist', problem(400, 'invalid-email'));
     await page.goto('/early-access/');
-    await page.locator('#email').fill('person@mail.example');
+    await fillIn(page);
     await page.locator('waitlist-form[data-ready]').waitFor();
     await page.locator('#waitlist button[type="submit"]').click();
     await expect(page.locator('[data-summary]')).toBeFocused();
@@ -108,7 +122,7 @@ test.describe('the waitlist form', () => {
   test('givenTurnstileScriptBlocked_whenSubmitting_thenNoRequestAndRetryMessage', async ({ page }) => {
     const watched = await watch(page, { turnstile: 'blocked' });
     await page.goto('/early-access/');
-    await page.locator('#email').fill('person@mail.example');
+    await fillIn(page);
     await page.waitForTimeout(200);
     await page.locator('#waitlist button[type="submit"]').click();
     await expect(page.locator('[data-summary]')).toContainText('Our spam check could not load. Check that your browser allows challenges.cloudflare.com, then try again.');
@@ -119,7 +133,7 @@ test.describe('the waitlist form', () => {
     const watched = await watch(page, { turnstile: 'blocked' });
     answer(page, '/api/v1/waitlist', { status: 202, body: { status: 'check-your-inbox', mailDelayed: false } });
     await page.goto('/early-access/');
-    await page.locator('#email').fill('person@mail.example');
+    await fillIn(page);
     await page.waitForTimeout(200);
     await page.locator('#waitlist button[type="submit"]').click();
     await expect(page.locator('[data-summary]')).toBeFocused();
@@ -143,6 +157,9 @@ test.describe('the waitlist form', () => {
     await page.keyboard.press('Tab');
     await expect(page.locator('input[name="design-partner"]')).toBeFocused();
     await page.keyboard.press('Space');
+    await page.keyboard.press('Tab');
+    await expect(page.locator('input[name="age-and-country"]')).toBeFocused();
+    await page.keyboard.press('Space');
     await page.locator('waitlist-form[data-ready]').waitFor();
     await page.locator('#email').focus();
     await page.keyboard.press('Enter');
@@ -152,7 +169,7 @@ test.describe('the waitlist form', () => {
     expect(request.method()).toBe('POST');
     expect(request.headers()['content-type']).toBe('application/json');
     expect(request.headers()['idempotency-key']).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-    expect(JSON.parse(request.postData() ?? '')).toEqual({ email: 'person@mail.example', challengeToken: 'stub-pass-e2e-1', noticeVersion: 'n0-placeholder', formVersion: 'f1', designPartnerContact: true, company: '' });
+    expect(JSON.parse(request.postData() ?? '')).toEqual({ email: 'person@mail.example', challengeToken: 'stub-pass-e2e-1', noticeVersion: consent.noticeVersion, formVersion: consent.formVersion, ageAndCountryConfirmed: true, designPartnerContact: true, company: '' });
     expect(watched.violations).toEqual([]);
   });
 
@@ -160,7 +177,7 @@ test.describe('the waitlist form', () => {
     const watched = await watch(page);
     answer(page, '/api/v1/waitlist', { ...problem(503, 'temporarily-unavailable'), headers: { 'Retry-After': '30' } }, { status: 202, body: { status: 'check-your-inbox', mailDelayed: false } });
     await page.goto('/early-access/');
-    await page.locator('#email').fill('person@mail.example');
+    await fillIn(page);
     await page.locator('waitlist-form[data-ready]').waitFor();
     await page.locator('#waitlist button[type="submit"]').click();
     await expect(page.locator('[data-summary]')).toContainText('Something went wrong on our side. Please try again in a minute.');
@@ -177,11 +194,97 @@ test.describe('the waitlist form', () => {
     await watch(page);
     answer(page, '/api/v1/waitlist', problem(403, 'challenge-failed'), problem(429, 'rate-limited'), { ...problem(503, 'temporarily-unavailable'), headers: { 'Retry-After': '300' } });
     await page.goto('/early-access/');
-    await page.locator('#email').fill('person@mail.example');
+    await fillIn(page);
     for (const text of ['We could not verify the request. Please try again.', 'Too many attempts from your network. Please wait a minute and try again.', 'We are doing maintenance. Please try again shortly.']) {
       await page.locator('waitlist-form[data-ready]').waitFor();
       await page.locator('#waitlist button[type="submit"]').click();
       await expect(page.locator('[data-summary]')).toContainText(text);
+    }
+  });
+
+  test('givenForm_whenRead_thenItNamesTheListedCountriesAndTheAgeBeforeTheFields', async ({ page }) => {
+    await watch(page);
+    await page.goto('/early-access/');
+    const who = page.locator('#waitlist [data-countries]');
+    await expect(who).toHaveText(eligibility.who.text);
+    await expect(who).toContainText('18 or older');
+    await expect(page.locator('#waitlist')).toContainText('You may be refused if you use a VPN or travel.');
+    expect(await page.evaluate(() => Boolean(document.querySelector('[data-countries]')!.compareDocumentPosition(document.querySelector('#email')!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+  });
+
+  test('givenRequiredBoxLeftEmpty_whenSubmitted_thenNoRequestAndTheErrorLeadsToTheBox', async ({ page }) => {
+    const watched = await watch(page);
+    await page.goto('/early-access/');
+    const box = page.locator('#statement');
+    await expect(box).not.toBeChecked();
+    await page.locator('#email').fill('person@mail.example');
+    await page.locator('waitlist-form[data-ready]').waitFor();
+    await page.locator('#waitlist button[type="submit"]').click();
+    const summary = page.locator('[data-summary]');
+    await expect(summary).toBeFocused();
+    await expect(box).toHaveAttribute('aria-invalid', 'true');
+    await expect(box).toHaveAccessibleDescription('Tick the box about your age and your country.');
+    await expect(page.locator('#email')).not.toHaveAttribute('aria-invalid', 'true');
+    expect(watched.api).toEqual([]);
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    // By keyboard: the ring of the focus replaces the mark of the error, so a reader sees where they are.
+    const outline = () => box.evaluate((element) => { const { outlineColor, outlineWidth, outlineOffset, outlineStyle } = getComputedStyle(element); return { outlineColor, outlineWidth, outlineOffset, outlineStyle }; });
+    const marked = await outline();
+    await summary.getByRole('link').press('Enter');
+    await expect(box).toBeFocused();
+    const focused = await outline();
+    expect(focused).not.toEqual(marked);
+    expect(focused.outlineColor).not.toBe(marked.outlineColor);
+    await page.keyboard.press('Space');
+    await page.keyboard.press('Shift+Tab');
+    expect(focused, 'the same ring as on every other control').toEqual(await page.locator('input[name="design-partner"]').evaluate((element) => { const { outlineColor, outlineWidth, outlineOffset, outlineStyle } = getComputedStyle(element); return { outlineColor, outlineWidth, outlineOffset, outlineStyle }; }));
+    answer(page, '/api/v1/waitlist', { status: 202, body: { status: 'check-your-inbox', mailDelayed: false } });
+    await page.locator('#waitlist button[type="submit"]').click();
+    await page.waitForURL('**/waitlist/check-email/');
+    expect(JSON.parse(watched.api[0]!.postData()!).ageAndCountryConfirmed).toBe(true);
+  });
+
+  test('givenForm_whenRead_thenConsentParagraphsStatementAndLinksAreShown', async ({ page }) => {
+    await watch(page);
+    await page.goto('/early-access/');
+    await expect(page.locator('.wl-consent p')).toHaveText(consent.paragraphs);
+    await expect(page.getByRole('checkbox', { name: consent.statement })).toHaveAttribute('required', '');
+    await expect(page.locator('.wl-links a')).toHaveText(['Privacy notice', 'Terms of use']);
+  });
+
+  test.describe('at 320 pixels', () => {
+    test.use({ viewport: { width: 320, height: 640 } });
+    for (const [code, text] of [
+      ['country-not-open', 'Your connection seems to come from a country that is not on our list, so we did not store your address.'],
+      ['country-unknown', 'We could not tell which country your connection comes from, so we did not store your address.'],
+    ] as const) {
+      test(`givenCountryRefused_whenSubmittedByKeyboardAt320Pixels_thenExplainedAndTheFormCanBeSentAgain (${code})`, async ({ page, browserName }) => {
+        const watched = await watch(page);
+        answer(page, '/api/v1/waitlist', problem(403, code), { status: 202, body: { status: 'check-your-inbox', mailDelayed: false } });
+        await page.goto('/early-access/');
+        await page.locator('#email').focus();
+        await page.keyboard.type('person@mail.example');
+        await page.locator('#statement').check();
+        await page.locator('#email').focus();
+        await page.locator('waitlist-form[data-ready]').waitFor();
+        await page.keyboard.press('Enter');
+        const summary = page.locator('[data-summary]');
+        await expect(summary).toBeFocused();
+        await expect(summary).toContainText(text);
+        // Nothing is wrong with the address, and it stays in the field.
+        await expect(page.locator('#email')).not.toHaveAttribute('aria-invalid', 'true');
+        await expect(page.locator('#email')).toHaveValue('person@mail.example');
+        expect(await sidewaysScroll(page)).toBe(0);
+        // Not in Firefox: that of Playwright 1.65.2 can crash when a scan follows typing in the same document
+        // (docs/dependency-review.md, @axe-core/playwright), here in about one of ten runs and in none of 80 without
+        // the scan. The two other browsers check this state. Try it again at the next Playwright upgrade.
+        if (browserName !== 'firefox') expect(await seriousAxeViolations(page)).toEqual([]);
+        await page.locator('waitlist-form[data-ready]').waitFor();
+        await page.locator('#email').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForURL('**/waitlist/check-email/');
+        expect(watched.api[0]!.headers()['idempotency-key']).not.toBe(watched.api[1]!.headers()['idempotency-key']);
+      });
     }
   });
 
@@ -204,7 +307,7 @@ test.describe('the waitlist form', () => {
     await watch(page);
     answer(page, '/api/v1/waitlist', { status: 202, body: { status: 'check-your-inbox', mailDelayed: true } });
     await page.goto('/early-access/');
-    await page.locator('#email').fill('person@mail.example');
+    await fillIn(page);
     await page.locator('waitlist-form[data-ready]').waitFor();
     await page.locator('#waitlist button[type="submit"]').click();
     await page.waitForURL('**/waitlist/check-email/**');
@@ -240,7 +343,7 @@ test.describe('the confirmation page', () => {
     await page.locator('input[name="designPartnerContact"]').check();
     await page.getByRole('button', { name: 'Save answers' }).click();
     await expect(page.locator('[data-state="saved"]')).toBeVisible();
-    expect(JSON.parse(watched.api[1]!.postData()!)).toEqual({ followUpToken: TOKEN, formVersion: 'f1', useCase: 'replace_in_house', receiverRegion: 'north_america', designPartnerContact: true });
+    expect(JSON.parse(watched.api[1]!.postData()!)).toEqual({ followUpToken: TOKEN, formVersion: consent.formVersion, useCase: 'replace_in_house', receiverRegion: 'north_america', designPartnerContact: true });
     expect(watched.violations).toEqual([]);
   });
 
@@ -255,7 +358,7 @@ test.describe('the confirmation page', () => {
     await page.getByRole('button', { name: 'Save answers' }).click();
     await expect(page.locator('[data-state="saved"]')).toBeVisible();
     // The page cannot know an earlier choice, so an empty box must not be sent as "no".
-    expect(JSON.parse(watched.api[1]!.postData()!)).toEqual({ followUpToken: TOKEN, formVersion: 'f1', useCase: 'exploring' });
+    expect(JSON.parse(watched.api[1]!.postData()!)).toEqual({ followUpToken: TOKEN, formVersion: consent.formVersion, useCase: 'exploring' });
   });
 
   test('givenExpiredOrUsedLink_whenConfirmed_thenStateLinksToTheForm', async ({ page }) => {
@@ -330,5 +433,11 @@ test.describe('without JavaScript', () => {
     }
     await page.goto('/waitlist/check-email/');
     await expect(page.getByText('Check your inbox.')).toBeVisible();
+  });
+
+  test('givenNoJavaScript_whenFormRead_thenTheCountriesAndTheAgeAreShown', async ({ page }) => {
+    await page.goto('/early-access/');
+    await expect(page.locator('#waitlist [data-countries]')).toBeVisible();
+    await expect(page.locator('#waitlist [data-countries]')).toContainText('18 or older');
   });
 });

@@ -54,7 +54,7 @@ paths:
                 $ref: '#/components/schemas/Accepted'
         '400':
           $ref: '#/components/responses/Problem'
-          x-codes: [invalid-request, invalid-email, unknown-notice-version]
+          x-codes: [age-and-country-not-confirmed, invalid-request, invalid-email, unknown-notice-version]
         '403':
           $ref: '#/components/responses/Problem'
           x-codes: [challenge-failed, country-not-open, country-unknown, origin-rejected]
@@ -354,7 +354,7 @@ components:
     Submission:
       type: object
       additionalProperties: false
-      required: [email, challengeToken, noticeVersion, formVersion]
+      required: [email, challengeToken, noticeVersion, formVersion, ageAndCountryConfirmed]
       properties:
         email:
           type: string
@@ -367,6 +367,12 @@ components:
           type: string
         formVersion:
           type: string
+          description: The current form version; an earlier one is refused.
+        ageAndCountryConfirmed:
+          type: boolean
+          description: >-
+            The form's required box, "18 or older and in a listed country or region". false answers 400
+            age-and-country-not-confirmed. Not stored: the form version stands for it.
         designPartnerContact:
           type: boolean
           default: false

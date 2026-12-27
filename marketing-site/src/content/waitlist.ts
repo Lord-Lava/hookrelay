@@ -1,29 +1,43 @@
 // Copy of the waitlist form and its utility pages: /waitlist/check-email, /confirm and /manage (MW.4,
 // plan 6.4). Statements about the beta, access or joining are programme statements (ProgrammeText);
-// the consent sentence is the current notice of legal/notices.json, versioned and hashed (PRIV-1);
+// the consent text and the statement of the required box come from legal/notices.json, versioned and hashed (PRIV-1);
 // everything else is a statement about this site (`site`) or an interface label (`ui`). Every state a
 // script shows is rendered in the page (hidden until used), so the copy gates see it.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { countryNames, listedCountryRules, parseCountryRules } from '../config/waitlist-countries.ts';
 import { programme, site, ui } from './copy.ts';
 
-interface NoticeRegistry {
+interface TextRegistry {
   currentNotice: string;
   currentForm: string;
-  notices: { version: string; consentFile: string; placeholder: boolean }[];
+  notices: { version: string; consentFile: string }[];
+  forms: { version: string; statementFile?: string }[];
 }
 
 const LEGAL = path.resolve(process.cwd(), 'legal');
-const registry = JSON.parse(readFileSync(path.join(LEGAL, 'notices.json'), 'utf8')) as NoticeRegistry;
-const notice = registry.notices.find((entry) => entry.version === registry.currentNotice)!;
-const sentence = readFileSync(path.join(LEGAL, notice.consentFile), 'utf8').replace(/\n$/, '');
+const registry = JSON.parse(readFileSync(path.join(LEGAL, 'notices.json'), 'utf8')) as TextRegistry;
+const read = (file: string): string => readFileSync(path.join(LEGAL, file), 'utf8').replace(/\n$/, '');
 
-/** The current consent sentence and its versions; scripts/gen-waitlist-legal.ts checks the built page shows exactly it. */
+/**
+ * The current consent text and the statement of the form's required box, with their versions;
+ * scripts/gen-waitlist-legal.ts checks that the built page shows exactly them.
+ */
 export const consent = {
   noticeVersion: registry.currentNotice,
   formVersion: registry.currentForm,
-  placeholder: notice.placeholder,
-  sentence,
+  paragraphs: read(registry.notices.find((entry) => entry.version === registry.currentNotice)!.consentFile).split('\n\n'),
+  statement: read(registry.forms.find((entry) => entry.version === registry.currentForm)!.statementFile!),
+};
+
+/** The list the Worker checks (src/config/waitlist-countries.json); a broken one stops the build here. */
+const { countries } = parseCountryRules(listedCountryRules);
+
+/** Who the form is for. Placeholder wording, like the consent text, until the maintainer accepts the final texts (MW.8). */
+export const eligibility = {
+  codes: countries,
+  who: site(`This form is for people who are 18 or older and in one of these countries or regions: ${new Intl.ListFormat('en-GB').format(countryNames(countries))}.`),
+  check: site('When you send the form, we look once at the country your connection comes from, and we do not keep it. You may be refused if you use a VPN or travel.'),
 };
 
 /** Shared states of the form and the pages. */
@@ -31,21 +45,26 @@ export const states = {
   errorTitle: ui('There is a problem'),
   emailMissing: site('Enter your email address.'),
   emailInvalid: site('Enter a complete email address.'),
+  statementMissing: site('Tick the box about your age and your country.'),
   challengeLoad: site('Our spam check could not load. Check that your browser allows challenges.cloudflare.com, then try again.'),
   challengePending: site('The spam check is still running. Try again in a moment.'),
   challengeFailed: site('We could not verify the request. Please try again.'),
+  countryNotOpen: site('Your connection seems to come from a country that is not on our list, so we did not store your address. If you are in a listed country and use a VPN, turn it off and try again.'),
+  countryUnknown: site('We could not tell which country your connection comes from, so we did not store your address. If you use a VPN or Tor, turn it off and try again.'),
   rateLimited: site('Too many attempts from your network. Please wait a minute and try again.'),
   maintenance: site('We are doing maintenance. Please try again shortly.'),
   unavailable: site('Something went wrong on our side. Please try again in a minute.'),
   network: site('The request did not reach us. Check your connection and try again.'),
   noScript: site('This page needs JavaScript. To make a request by email instead, see the privacy page.'),
   privacyLink: ui('Privacy notice'),
+  termsLink: ui('Terms of use'),
   sending: ui('Sending…'),
 };
 
 export const form = {
   consentLabel: ui('How we use your address'),
   noScript: site('This form needs JavaScript. To make a request by email instead, see the privacy page.'),
+  challenge: site('This form loads a spam check from challenges.cloudflare.com. It looks at your IP address and your browser.'),
   honeypot: ui('Leave this field empty'),
 };
 

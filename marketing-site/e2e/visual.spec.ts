@@ -73,6 +73,12 @@ async function open(page: Page, path: string, theme: Theme | 'system'): Promise<
   await page.clock.setFixedTime(FIXED_TIME);
   await page.addInitScript((value) => window.localStorage.setItem('hr-theme', value), theme);
   await page.goto(path, { waitUntil: 'networkidle' });
+  // The list of countries is data, checked by scripts/check-countries.ts: a sample stands in its place, so a
+  // change of the list needs no new baseline.
+  await page.evaluate(() => {
+    const list = document.querySelector('[data-countries]');
+    if (list !== null) list.textContent = list.textContent.replace(/:.*$/, ': Firstland, Secondland, Thirdland and Fourthland.');
+  });
   await settled(page);
 }
 

@@ -85,7 +85,7 @@ await main(async () => {
     for (const address of addresses) {
       const token = values['challenge-token'] ?? `stub-pass-${toHex(randomBytes(8))}`;
       const key = crypto.randomUUID();
-      const submit = () => http.post('/api/v1/waitlist', { email: address, challengeToken: token, noticeVersion: CURRENT_NOTICE, formVersion: CURRENT_FORM },
+      const submit = () => http.post('/api/v1/waitlist', { email: address, challengeToken: token, noticeVersion: CURRENT_NOTICE, formVersion: CURRENT_FORM, ageAndCountryConfirmed: true },
         { 'Idempotency-Key': key });
       let submitted = await submit();
       if (submitted.status === 429) {

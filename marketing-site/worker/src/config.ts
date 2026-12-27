@@ -12,7 +12,7 @@ import { listedCountryRules, parseCountryRules, type CountryRules } from '../../
 import { isTurnstileTestCredential } from './challenge.ts';
 import { aesKey, fromBase64Url, hmacKey } from './crypto.ts';
 import type { D1Database, Fetcher, RateLimit } from './platform.ts';
-import { CURRENT_NOTICE, CURRENT_TEMPLATES, NOTICES, TEMPLATES } from './legal.generated.ts';
+import { CURRENT_FORM, CURRENT_NOTICE, CURRENT_TEMPLATES, FORMS, NOTICES, TEMPLATES } from './legal.generated.ts';
 import { isResendTestKey, isWebhookTestSecret, RESEND_API, RESEND_KEY, webhookSecretBytes } from './resend-credentials.ts';
 import { normaliseEmail } from './validate.ts';
 
@@ -179,9 +179,9 @@ function origin(raw: string | null, environment: Environment): URL {
   return url;
 }
 
-/** True while the current notice or a current mail template is a placeholder (legal/notices.json). */
+/** True while the current notice, the form's statement or a current mail template is a placeholder (legal/notices.json). */
 export function placeholderLegalInUse(): boolean {
-  return NOTICES[CURRENT_NOTICE]?.placeholder !== false
+  return NOTICES[CURRENT_NOTICE]?.placeholder !== false || FORMS[CURRENT_FORM]?.placeholder !== false
     || Object.values(CURRENT_TEMPLATES).some((version) => TEMPLATES[version]?.placeholder !== false);
 }
 

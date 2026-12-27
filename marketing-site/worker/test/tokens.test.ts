@@ -127,9 +127,9 @@ describe('confirmation', () => {
     assert.ok(kinds.includes('submitted'));
     assert.ok(kinds.includes('confirmed'));
     for (const event of h.db.rows('consent_event')) {
-      assert.equal(event.notice_version, 'n0-placeholder');
+      assert.equal(event.notice_version, 'n1-placeholder');
       assert.equal((event.notice_sha256 as Uint8Array).length, 32);
-      assert.equal(event.form_version, 'f1');
+      assert.equal(event.form_version, 'f2');
     }
   });
 });

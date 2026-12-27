@@ -11,6 +11,7 @@ import { countryDecision, TEST_COUNTRY_HEADER } from '../src/country.ts';
 import { bodyOf, Harness } from './harness.ts';
 
 const { countries } = parseCountryRules(listedCountryRules);
+const LISTED = countries[0]!;
 const OFF_LIST = [...ISO_3166_1].find((code) => !countries.includes(code))!;
 /** What Cloudflare reports when it knows no country: nothing, null, its code for unknown, and the Tor network. */
 const UNKNOWN: readonly (string | null)[] = [null, '', 'XX', 'T1'];
@@ -91,11 +92,11 @@ describe('a new sign-up', () => {
 
   test('givenAcceptedSignUp_whenStoredAndLogged_thenTheCountryIsNowhere', async () => {
     const h = new Harness();
-    // Bhutan's code stands in no other value of the flow.
-    await h.submit('accepted@mail.example', { country: 'BT' });
+    const country = countries.at(-1)!;
+    await h.submit('accepted@mail.example', { country });
     const columns = (h.db.sqlite.prepare("SELECT m.name AS t, p.name AS c FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type = 'table'").all() as { t: string; c: string }[]);
     assert.equal(columns.some(({ c }) => /country|geo/.test(c)), false);
-    assert.ok(!everything(h).includes('"BT"') && !h.logs.join('\n').includes('BT'));
+    assert.ok(!everything(h).includes(`"${country}"`) && !new RegExp(`\\b${country}\\b`).test(h.logs.join('\n')));
   });
 
   test('givenAddressInAnyState_whenRefusedForItsCountry_thenTheAnswerIsTheSame', async () => {
@@ -162,8 +163,8 @@ describe('the test country header', () => {
   test('givenHeaderWithoutTheSetting_whenSubmitting_thenIgnored', async () => {
     const h = new Harness();
     const send = (header: string, country: string) => h.post('/api/v1/waitlist', h.submission('header@mail.example'), { 'Idempotency-Key': crypto.randomUUID(), [TEST_COUNTRY_HEADER]: header }, country);
-    assert.equal((await send('IN', OFF_LIST)).status, 403, 'it cannot open the door');
-    assert.equal((await send(OFF_LIST, 'IN')).status, 202, 'nor close it');
+    assert.equal((await send(LISTED, OFF_LIST)).status, 403, 'it cannot open the door');
+    assert.equal((await send(OFF_LIST, LISTED)).status, 202, 'nor close it');
   });
 
   test('givenTheSetting_whenHeaderSent_thenItReplacesTheReportedCountryAndWithoutItCloudflaresCounts', async () => {
@@ -172,10 +173,10 @@ describe('the test country header', () => {
       const response = await h.post('/api/v1/waitlist', h.submission('header@mail.example'), { 'Idempotency-Key': crypto.randomUUID(), ...(header === null ? {} : { [TEST_COUNTRY_HEADER]: header }) }, country);
       return response.status === 202 ? 'accepted' : (await bodyOf(response)).code;
     };
-    assert.equal(await code('IN', OFF_LIST), 'accepted');
-    assert.equal(await code(OFF_LIST, 'IN'), 'country-not-open');
-    assert.equal(await code('XX', 'IN'), 'country-unknown');
-    assert.equal(await code(null, 'IN'), 'accepted');
+    assert.equal(await code(LISTED, OFF_LIST), 'accepted');
+    assert.equal(await code(OFF_LIST, LISTED), 'country-not-open');
+    assert.equal(await code('XX', LISTED), 'country-unknown');
+    assert.equal(await code(null, LISTED), 'accepted');
     assert.equal(await code(null, OFF_LIST), 'country-not-open');
     assert.equal(await code(null, null), 'country-unknown');
     assert.equal((await loadConfig(h.env)).testCountryHeader, true);

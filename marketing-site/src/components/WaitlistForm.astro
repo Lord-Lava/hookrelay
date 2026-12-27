@@ -9,12 +9,13 @@ import { routes } from '../config/site.ts';
 import { turnstile, waitlistApi } from '../config/waitlist.ts';
 import { chrome } from '../content/chrome.ts';
 import { earlyAccess as e } from '../content/pages.ts';
-import { consent, form, states } from '../content/waitlist.ts';
+import { consent, eligibility, form, states } from '../content/waitlist.ts';
 import '../styles/waitlist.css';
 
 const messages = {
-  emailMissing: states.emailMissing, emailInvalid: states.emailInvalid, challengeLoad: states.challengeLoad,
-  challengePending: states.challengePending, challengeFailed: states.challengeFailed, rateLimited: states.rateLimited,
+  emailMissing: states.emailMissing, emailInvalid: states.emailInvalid, statementMissing: states.statementMissing, challengeLoad: states.challengeLoad,
+  challengePending: states.challengePending, challengeFailed: states.challengeFailed,
+  countryNotOpen: states.countryNotOpen, countryUnknown: states.countryUnknown, rateLimited: states.rateLimited,
   maintenance: states.maintenance, unavailable: states.unavailable, network: states.network,
 };
 ---
@@ -27,6 +28,10 @@ const messages = {
   </div>
   <form class="wl-form" method="dialog" aria-labelledby="waitlist-title" novalidate>
     <h2 id="waitlist-title" class="wl-form__title">{e.form.title.text}</h2>
+    <div class="wl-who">
+      <p data-countries={eligibility.codes.join(' ')}>{eligibility.who.text}</p>
+      <p class="wl-small">{eligibility.check.text}</p>
+    </div>
     <noscript><p class="wl-hint">{form.noScript.text} <a href={routes.privacy}>{states.privacyLink.text}</a></p></noscript>
     <fieldset class="wl-fields" disabled data-fields>
       <div class="wl-field">
@@ -42,8 +47,21 @@ const messages = {
       <div class="wl-trap" aria-hidden="true">
         <label>{form.honeypot.text} <input type="text" name="company" tabindex="-1" autocomplete="off" /></label>
       </div>
-      <p class="wl-small" data-consent-version={consent.noticeVersion}>{consent.sentence}</p>
-      <p class="wl-small"><a href={routes.privacy}>{states.privacyLink.text}</a></p>
+      <div class="wl-field">
+        <p class="wl-error" id="statement-error" hidden></p>
+        <label class="wl-check" data-statement-version={consent.formVersion}>
+          <input type="checkbox" id="statement" name="age-and-country" required />
+          <span>{consent.statement}</span>
+        </label>
+      </div>
+      <div class="wl-consent" data-consent-version={consent.noticeVersion}>
+        {consent.paragraphs.map((paragraph) => <p>{paragraph}</p>)}
+      </div>
+      <ul class="wl-links">
+        <li><a href={routes.privacy}>{states.privacyLink.text}</a></li>
+        <li><a href={routes.terms}>{states.termsLink.text}</a></li>
+      </ul>
+      <p class="wl-small">{form.challenge.text}</p>
       <div class="wl-challenge" data-challenge></div>
       <p class="wl-small"><ProgrammeText id={e.noAccess.id!} /></p>
       <div class="wl-actions">

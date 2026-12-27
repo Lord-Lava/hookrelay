@@ -32,7 +32,7 @@ await main(async () => {
   const health = await http.get('/api/v1/health');
   if (!step('health', health.status === 200)) throw new ToolError('the Worker is not serving');
   const submitted = await http.post('/api/v1/waitlist', {
-    email: address, challengeToken: values['challenge-token'] ?? `stub-pass-${toHex(randomBytes(8))}`, noticeVersion: CURRENT_NOTICE, formVersion: CURRENT_FORM,
+    email: address, challengeToken: values['challenge-token'] ?? `stub-pass-${toHex(randomBytes(8))}`, noticeVersion: CURRENT_NOTICE, formVersion: CURRENT_FORM, ageAndCountryConfirmed: true,
   }, { 'Idempotency-Key': crypto.randomUUID() });
   if (!step('submit', submitted.status === 202)) throw new ToolError('the submission was not accepted');
 
