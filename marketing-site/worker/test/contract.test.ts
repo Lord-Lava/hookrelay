@@ -7,7 +7,10 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { ROUTES } from '../src/app.ts';
+import { randomBytes } from '../src/crypto.ts';
+import { MAX_EVENT_BYTES } from '../src/handlers/provider-events.ts';
 import { Harness, ORIGIN } from './harness.ts';
+import { signedEvent } from './provider.ts';
 import { parseYaml, type Yaml } from './yaml.ts';
 
 type Map = Record<string, Yaml>;
@@ -35,6 +38,8 @@ interface Operation {
   fixtures: (h: Harness) => Promise<Fixture[]>;
   /** Builds a valid request with the given headers (for the guard fixtures). */
   valid?: (h: Harness) => Promise<{ path: string; body: string }>;
+  /** The harness configuration the operation needs. */
+  env?: Record<string, unknown>;
 }
 
 const json = (h: Harness, route: string, body: unknown, headers: Record<string, string> = {}) => () => h.post(route, body, headers);
@@ -46,6 +51,14 @@ async function confirmed(h: Harness): Promise<{ followUpToken: string; confirmTo
   const body = await h.confirmLatest();
   return { followUpToken: String(body.followUpToken), confirmToken };
 }
+
+/** A Worker with the mail provider (a fake one that no test here reaches), which the events route needs. */
+const EVENTS_KEY = `whsec_${Buffer.from(randomBytes(24)).toString('base64')}`;
+const PROVIDER = { MAIL_TRANSPORT: 'resend', RESEND_API_KEY: `re_test_${'k'.repeat(24)}`, RESEND_BASE_URL: 'http://127.0.0.1:9', PROVIDER_EVENTS_KEY: EVENTS_KEY };
+const signed = (h: Harness, body: unknown) => {
+  const request = signedEvent(EVENTS_KEY, body, h.clock.now);
+  return raw(h, '/api/v1/provider-events', request.body, request.headers);
+};
 
 const OPERATIONS: Operation[] = [
   {
@@ -120,6 +133,19 @@ const OPERATIONS: Operation[] = [
     },
   },
   {
+    path: '/api/v1/provider-events', method: 'post', env: PROVIDER,
+    valid: async () => ({ path: '/api/v1/provider-events', body: '{}' }),
+    fixtures: async (h) => [
+      signed(h, { type: 'email.delivered', data: {} }),
+      // Signed, but nested deeper than any event: refused as malformed.
+      signed(h, { type: [[[[[[[[1]]]]]]]] }),
+      () => {
+        const preview = new Harness();
+        return preview.fetch(preview.request('/api/v1/provider-events', { body: '{}', headers: { 'Content-Type': 'application/json' } }));
+      },
+    ],
+  },
+  {
     path: '/api/v1/health', method: 'get',
     fixtures: async (h) => [() => h.fetch(h.request('/api/v1/health', { method: 'GET' }))],
   },
@@ -129,19 +155,21 @@ const OPERATIONS: Operation[] = [
 async function guardFixtures(operation: Operation): Promise<Response[]> {
   const out: Response[] = [];
   const oneClick = operation.path.includes('{oneClickToken}');
+  const env = operation.env ?? {};
+  const events = operation.env !== undefined;
   const type = oneClick ? 'application/x-www-form-urlencoded' : 'application/json';
-  const headers = (extra: Record<string, string> = {}) => ({ 'Content-Type': type, 'Idempotency-Key': crypto.randomUUID(), ...(oneClick ? {} : { Origin: ORIGIN }), ...extra });
-  const h = new Harness();
+  const headers = (extra: Record<string, string> = {}) => ({ 'Content-Type': type, 'Idempotency-Key': crypto.randomUUID(), ...(oneClick || events ? {} : { Origin: ORIGIN }), ...extra });
+  const h = new Harness({ env });
   const valid = await operation.valid!(h);
   if (!oneClick) out.push(await h.fetch(h.request(valid.path, { body: '{"unknown":', headers: headers() })));
   if (!oneClick) out.push(await h.fetch(h.request(valid.path, { body: valid.body, headers: { 'Content-Type': type, 'Idempotency-Key': crypto.randomUUID() } })));
   out.push(await h.fetch(h.request(valid.path, { body: valid.body, headers: headers({ 'Content-Type': 'text/plain' }) })));
-  out.push(await h.fetch(h.request(valid.path, { body: 'x'.repeat(5000), headers: headers() })));
+  out.push(await h.fetch(h.request(valid.path, { body: 'x'.repeat(events ? MAX_EVENT_BYTES + 1 : 5000), headers: headers() })));
   const route = ROUTES.find((candidate) => candidate.pattern.test(valid.path))!;
-  const limited = new Harness({ limits: { [route.limiter!]: 0 } });
+  const limited = new Harness({ env, limits: { [route.limiter!]: 0 } });
   const limitedValid = await operation.valid!(limited);
   out.push(await limited.fetch(limited.request(limitedValid.path, { body: limitedValid.body, headers: headers() })));
-  const maintained = new Harness({ env: { MAINTENANCE_MODE: 'on' } });
+  const maintained = new Harness({ env: { ...env, MAINTENANCE_MODE: 'on' } });
   out.push(await maintained.fetch(maintained.request(valid.path, { body: valid.body, headers: headers() })));
   return out;
 }
@@ -160,7 +188,7 @@ for (const operation of OPERATIONS) {
       const codes = response['x-codes'] as string[] | undefined;
       return codes === undefined ? [status] : codes.map((code) => `${status} ${code}`);
     }));
-    const h = new Harness();
+    const h = new Harness({ env: operation.env ?? {} });
     const responses: Response[] = [];
     for (const fixture of await operation.fixtures(h)) responses.push(await fixture());
     if (operation.valid !== undefined) responses.push(...(await guardFixtures(operation)));

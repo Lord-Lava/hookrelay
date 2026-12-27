@@ -3,8 +3,9 @@
 // first statement stamps the entry with the request's id only when the presented epoch is accepted;
 // every later statement is guarded on that stamp, and the pre-state decides the branch in SQL.
 import { DAY, MAIL_LIFE, type Config } from './config.ts';
-import type { D1Database, D1Result } from './platform.ts';
+import type { D1Database, D1PreparedStatement, D1Result } from './platform.ts';
 import { q, type Params } from './sql.ts';
+import { emailHashes } from './subjects.ts';
 import { addMonths, budgetParams, dayOf, sentSql } from './time.ts';
 
 /**
@@ -96,6 +97,30 @@ export async function eraseEntry(db: D1Database, config: Config, input: { id: st
   const statements = config.environment === 'production' ? ERASURE_BATCH : [...ERASURE_BATCH.slice(0, 5), ERASE_CAPTURED, ...ERASURE_BATCH.slice(5)];
   const results: D1Result[] = await db.batch(statements.map((statement) => q(db, statement, params)));
   return Number((results.at(-1)!.results[0] as { remaining: number }).remaining) === 0;
+}
+
+/**
+ * Suppression after a hard bounce or a complaint (plan 11.8), in any state of the address, also without
+ * an entry: its hash-only `suppressed` ledger row, its queued mail cancelled and its entry marked, in one
+ * batch. The latest notice counts for the row's end (12 months, MW-Q15); a repeated one changes nothing
+ * else. It covers every version of the hash key ring,
+ * because an entry may be hashed under an older one, while a submission looks under the current one.
+ */
+export async function suppressAddress(db: D1Database, config: Config, normalised: string, now: number): Promise<void> {
+  const statements: D1PreparedStatement[] = [];
+  for (const { hash, version } of await emailHashes(config, normalised)) {
+    const params: Params = { h: hash, v: version, now, sexp: addMonths(now, config.retention.suppressedMonths) };
+    statements.push(
+      q(db, `INSERT INTO withdrawal_ledger (email_hash, email_hash_version, kind, recorded_at, expires_at) VALUES (:h, :v, 'suppressed', :now, :sexp)
+        ON CONFLICT (email_hash, email_hash_version, kind) DO UPDATE SET expires_at = max(expires_at, excluded.expires_at)`, params),
+      q(db, `UPDATE email_outbox SET status = 'cancelled', completed_at = :now, last_error_code = 'suppressed',
+          params_ciphertext = NULL, params_key_version = NULL, lease_until = NULL, lease_token = NULL
+        WHERE status IN ('pending', 'sending') AND entry_id IN (SELECT id FROM waitlist_entry WHERE email_hash = :h AND email_hash_version = :v)`, params),
+      q(db, `UPDATE waitlist_entry SET suppressed = 1, updated_at = max(:now, updated_at)
+        WHERE email_hash = :h AND email_hash_version = :v AND suppressed = 0`, params),
+    );
+  }
+  await db.batch(statements);
 }
 
 /**

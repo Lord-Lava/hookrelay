@@ -14,6 +14,11 @@ export async function emailHash(config: Config, normalised: string): Promise<Ema
   return { hash: await hmac(config.emailHashKeys.keys.get(version)!, `email|${normalised}`), version };
 }
 
+/** The hash under every version of the key ring: an entry keeps the version it was written with. */
+export function emailHashes(config: Config, normalised: string): Promise<EmailHash[]> {
+  return Promise.all([...config.emailHashKeys.keys].map(async ([version, key]) => ({ hash: await hmac(key, `email|${normalised}`), version })));
+}
+
 /** A counter bucket or other keyed value under the rate-bucket key, separated by its label. */
 export function keyed(config: Config, label: string): Promise<Uint8Array> {
   return hmac(config.rateBucketKey, label);
