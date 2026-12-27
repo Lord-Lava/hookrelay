@@ -3218,3 +3218,11 @@ containers do not trust this network's TLS proxy.
 
 Not verified here: the backend, dashboard and Newman images, which these files do not touch, and the live
 Compose smoke.
+
+### Warning before these dates
+
+Until this change the nightly `suppression-expiry` job did not read the Trivy files, so nothing warned before
+an entry ended. `scripts/check-suppression-expiry.py` now reads every tracked `*trivyignore.yaml` and fails from 7
+days before `expired_at`: from 2027-01-12 for the Caddy entry and from 2027-01-18 for the other 80. The limit is
+7 days and not the 30 of the other files, because these entries are approved for as little as 14 days. A
+missing or malformed date fails too.

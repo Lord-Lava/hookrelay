@@ -185,7 +185,8 @@ jobs:
           retention-days: 30
   suppression-expiry:
     # Fails when a dependency-check suppression or an OSV exception expires within 30 days
-    # (remediation step R8.7), so the 2027-02-20 review date cannot pass unnoticed.
+    # (remediation step R8.7), or when a Trivy exception (every *trivyignore.yaml) stops working
+    # within 7 days, so no review date passes unnoticed.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
