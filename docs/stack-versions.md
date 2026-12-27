@@ -1,6 +1,6 @@
 # HookRelay technology and version baseline
 
-**Verified on:** 2026-12-07 (UTC date): every version below was checked against the repository's build files by `scripts/check-stack-versions.py`. The Spring Boot row and the versions its BOM manages were updated and checked on 2026-12-26. The release-page and compatibility statements ("latest at review date", "Compatibility checks verified") date from the 2026-11-13 review and were not re-checked. Re-check official release pages before every foundational upgrade. This is a snapshot, not a promise that these will remain latest.
+**Verified on:** 2026-12-07 (UTC date): every version below was checked against the repository's build files by `scripts/check-stack-versions.py`. The Spring Boot row and the versions its BOM manages were updated and checked on 2026-12-26, the Next.js row on 2026-12-27. The release-page and compatibility statements ("latest at review date", "Compatibility checks verified") date from the 2026-11-13 review and were not re-checked. Re-check official release pages before every foundational upgrade. This is a snapshot, not a promise that these will remain latest.
 
 Admission records for dependencies, plugins and images (identity, maintenance, licence, transitive footprint, AGENTS.md section 4.1) are in [`dependency-review.md`](dependency-review.md). The admission record for the explicitly pinned `httpclient5` and the Netty decision are there too (remediation step R8.7); `scripts/check-dependency-records.py` requires a record and a row here for every library in the version catalog.
 
@@ -25,7 +25,7 @@ Admission records for dependencies, plugins and images (identity, maintenance, l
 | Micrometer | 1.17.4 line | Boot-managed; Prometheus registry is explicitly included. |
 | Spring Security | 7.1.4 | Boot-managed through `spring-boot-starter-security-oauth2-resource-server` (step A.2 of `docs/AUTH_PLAN.md`, ADR-029); `com.nimbusds:nimbus-jose-jwt` 10.9.1 comes from Spring Security's own module metadata (not the Boot BOM) and is locked; admission record in `docs/dependency-review.md`. |
 | RabbitMQ AMQP client | 5.37.1 | `amqp-client`, Boot-managed; the security override ended with the move to Spring Boot 4.1.4. Do not pin separately. |
-| Next.js | 16.5.0 | Dashboard framework (`frontend/`, step F.1 of [FRONTEND_PLAN.md](FRONTEND_PLAN.md), ADR-038): newest stable release on 2026-12-07 (maintainer decision D-F03, changed from 16.4.6 on 2026-12-07); `eslint-config-next` is pinned to the same version. |
+| Next.js | 16.5.3 | Dashboard framework (`frontend/`, step F.1 of [FRONTEND_PLAN.md](FRONTEND_PLAN.md), ADR-038): newest stable 16.5.x patch on 2026-12-27, adopted in place of 16.5.0 for the eight security advisories fixed in 16.5.2 ([dependency-review.md](dependency-review.md#nextjs-1653---2026-12-27-eight-nextjs-security-advisories)); `eslint-config-next` is pinned to the same version. |
 | Node.js | 26.15.0 LTS | Active LTS ('Lithium'); security release of 2026-12-09 (4 High, 12 Medium and 1 Low CVE), adopted on 2026-12-10 in place of 26.13.0. Pinned in `frontend/.nvmrc`, `frontend/package.json` `engines.node`, the `checks` job of `verify.yml`, the Newman image base and both stages of the dashboard image (`frontend/Dockerfile`, step F.3; npm CLI removed at run time). |
 
 ## Explicitly pinned libraries (not managed by the Spring Boot BOM)
@@ -53,9 +53,9 @@ peer ranges accept: TypeScript 6 and 7 and ESLint 10 make `npm ls --all` fail.
 | Tool | Version | Control |
 |---|---:|---|
 | npm | 11.21.3 | The npm bundled with Node.js 26.15.0 (`deps/npm` of the `v26.15.0` tag, and `npm --version` in the pinned image); `engines.npm` and `packageManager`. |
-| React | 19.3.1 | `react` and `react-dom`, newest 19.x; Next.js 16.5.0 peer range `^18.2.0 \|\| ^19.0.0`. |
+| React | 19.3.1 | `react` and `react-dom`, newest 19.x; Next.js 16.5.3 peer range `^18.2.0 \|\| ^19.0.0`. |
 | TypeScript | 5.9.3 | Newest 5.x: `typescript-eslint` 8.74.0 accepts `>=4.8.4 <6.1.0`, `openapi-typescript` 7.13.0 `^5.x`. |
-| ESLint | 9.39.5 | Newest 9.x (npm marks it "no longer supported"): `eslint-plugin-react`, `eslint-plugin-import` and `eslint-plugin-jsx-a11y` of `eslint-config-next` 16.5.0 accept ESLint 9 at most; development only, never shipped. |
+| ESLint | 9.39.5 | Newest 9.x (npm marks it "no longer supported"): `eslint-plugin-react`, `eslint-plugin-import` and `eslint-plugin-jsx-a11y` of `eslint-config-next` 16.5.3 accept ESLint 9 at most; development only, never shipped. |
 | Playwright | 1.65.2 | `@playwright/test` (development only, never in the image); the end-to-end tests of step F.3 run in `mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5` (`scripts/verify-dashboard-e2e.py`, `PLAYWRIGHT_IMAGE`; multi-platform index resolved 2026-12-07), whose browsers belong to that release, so the image tag must equal the package version. |
 
 ## Developer documentation site (step DD.1 of DEVELOPER_DOCS_PLAN.md, ADR-039)
@@ -228,7 +228,7 @@ All Spring framework and third-party runtime dependencies should use the Spring 
 - Gradle 9.9.1 and later include fixes for three disclosed Gradle security issues.
 - PostgreSQL 18.7 was released on 2026-11-12; the official PostgreSQL 18.7 Alpine image tag is available.
 - RabbitMQ 4.4.1 is the current RabbitMQ 4.4.x patch release.
-- Next.js 16.5.0 (published 2026-12-02, npm dist-tag `latest`) is the newest stable release on 2026-12-07; no GitHub security advisory affects it (every published Next.js 16 advisory is fixed in 16.4.5 or earlier). 16.6 canary builds are previews and are not used.
+- Next.js 16.5.3 (published 2026-12-17, npm dist-tag `latest`) is the newest stable release on 2026-12-27; no advisory in the Next.js repository affects it (the newest eight are fixed in 16.5.2). 16.6 canary builds are previews and are not used.
 - Node.js 26.15.0 'Lithium' (LTS, 2026-12-09) bundles npm 11.21.3 and contains the fixes of the security release 26.13.1 and of 26.14.0; nodejs.org lists it as the latest LTS (read on 2026-12-10). The Docker Official Image `node:26.15.0-alpine3.24` (Alpine 3.24.4, linux/amd64 and linux/arm64) is pinned by its index digest. Review record: [dependency-review.md](dependency-review.md#nodejs-26150-and-npm-11213---2026-12-10).
 
 ## Important reproducibility notes
@@ -251,7 +251,7 @@ All Spring framework and third-party runtime dependencies should use the Spring 
 - [Official PostgreSQL Docker image tags](https://hub.docker.com/_/postgres/tags)
 - [RabbitMQ release information](https://www.rabbitmq.com/release-information)
 - [pgJDBC current version](https://jdbc.postgresql.org/download/)
-- [Next.js releases](https://github.com/vercel/next.js/releases) ([16.5.0](https://github.com/vercel/next.js/releases/tag/v16.5.0))
+- [Next.js releases](https://github.com/vercel/next.js/releases) ([16.5.2](https://github.com/vercel/next.js/releases/tag/v16.5.2), [16.5.3](https://github.com/vercel/next.js/releases/tag/v16.5.3))
 - [Node.js 26.15.0 LTS release](https://github.com/nodejs/node/releases/tag/v26.15.0) ([nodejs.org](https://nodejs.org/en/blog/release/v26.15.0), [previous releases](https://nodejs.org/en/about/previous-releases))
 - [Spotless Gradle plugin](https://plugins.gradle.org/plugin/com.diffplug.spotless)
 - [OWASP Dependency-Check Gradle plugin](https://plugins.gradle.org/plugin/org.owasp.dependencycheck)

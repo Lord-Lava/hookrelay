@@ -22,7 +22,7 @@ pages" below).
 |---|---|---|
 | Node.js | 26.15.0 (LTS) | `.nvmrc`, `package.json` `engines.node` |
 | npm | 11.21.3 (bundled with Node.js 26.15.0) | `engines.npm`, `packageManager` |
-| Next.js | 16.5.0 | `dependencies`; `eslint-config-next` 16.5.0 must equal it |
+| Next.js | 16.5.3 | `dependencies`; `eslint-config-next` 16.5.3 must equal it |
 | React | 19.3.1 | `react`, `react-dom` |
 | TypeScript | 5.9.3 | `devDependencies` |
 | ESLint | 9.39.5 | `devDependencies` |
