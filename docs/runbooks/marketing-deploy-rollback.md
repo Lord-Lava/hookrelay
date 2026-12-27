@@ -82,6 +82,8 @@ job names its cause in an `::error::` line:
 | `could not be read; nothing was deployed` | Wrangler could not read the serving version | check the token (expiry) and Cloudflare's status, dispatch again |
 | `the production configuration is refused` (build): `placeholder_origin_on_production`, a placeholder notice or template, a Turnstile test key | production is not ready | [marketing-waitlist-secrets.md](marketing-waitlist-secrets.md), "Set up real mail" |
 | `an unsigned provider event` in a post-deploy check | production runs without its mail provider's event key, or the preview has one | [marketing-waitlist-secrets.md](marketing-waitlist-secrets.md) |
+| `the Worker reads the country that Cloudflare reports` in a post-deploy check | the Worker gets no country from Cloudflare, so it refuses every new sign-up (`country-unknown`) | Severity `warning`: withdrawing still works. Look at Cloudflare's status; roll back or fix forward. Accept unknown countries (`unknownCountry` in `src/config/waitlist-countries.json`) only by the maintainer's decision |
+| `invalid_waitlist_countries` or `country_test_header_on_production` (build, or `config:` in the Worker's log) | the country list is broken, or production has the preview's test setting | fix the file or the template; the Worker answers 503 until then |
 | `the security.txt contact is not approved yet (MW-Q29)` (build) | the deployment gate (decision 168) | approve the contact first (a separate PR) |
 | `rolled back to ... ; no database content was changed` | production was rolled back automatically | "After an automatic rollback" |
 | `production no longer serves the version this run deployed` | a deployment, rollback or secret change (such as maintenance mode) came after the deploy | decide by hand; the automatic rollback would undo it |
@@ -108,7 +110,7 @@ npx --no-install wrangler versions list --name marketing-preview
    `none`. Approve `deploy-preview` in the `marketing-prod` environment when it waits.
 3. `check-preview` must pass: every route's status, the exact headers and CSP, `noindex`, no
    `Set-Cookie`, health with `schemaCurrent`, an `example.com` submission with Turnstile's dummy token
-   answered 202 and another domain 400, an unsigned mail-provider event 404, and zero CSP violations with the real Turnstile in Chromium.
+   answered 202 and another domain 400, the same submission from an unlisted and an unknown country 403, an unsigned mail-provider event 404, and zero CSP violations with the real Turnstile in Chromium.
 4. `scan-output` must pass: no artefact, job output or log of the run holds a token shape, a key ring
    or a credential.
 
