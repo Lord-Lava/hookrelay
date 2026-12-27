@@ -1,5 +1,6 @@
 // The homepage copy (plan 6.3; maintainer direction and design feedback of 2026-12-15). Each entry
 // names the published claims it rests on; see src/content/copy.ts for the kinds.
+import { screenshots } from '../config/screenshots.ts';
 import { brand } from '../config/site.ts';
 import { claim, fact, positioning, programme, site, ui } from './copy.ts';
 
@@ -211,7 +212,8 @@ export const failures = {
       { cycle: ui('1'), attempt: ui('2'), response: ui('200 OK'), outcome: fact('Delivered, after your replay', 'replay-new-cycle') },
     ],
     note: fact('A replay opens the next cycle with a fresh attempt budget; the dead-lettered cycle stays in the history.', 'replay-new-cycle', 'cycles'),
-    pending: site('Dashboard screenshots of this record are added when the dashboard capture pipeline produces them.'),
+    /** Shown until the captures are. */
+    pending: screenshots.enabled ? null : site('Dashboard screenshots of this record are added when the dashboard capture pipeline produces them.'),
   },
 };
 

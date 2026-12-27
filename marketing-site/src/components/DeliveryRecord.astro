@@ -1,7 +1,7 @@
 ---
-// Figure 4: one delivery's record (cycles and attempts) as a labelled technical figure, in the slot
-// where a dashboard screenshot from the DD.3 capture pipeline will go (design feedback 2026-12-15,
-// section 8; dashboard captures are dark-first). Illustrative values; it is not a product screen.
+// Figure 4: one delivery's record (cycles and attempts) as a labelled technical figure (design
+// feedback 2026-12-15, section 8). Illustrative values; it is not a product screen. Its note that captures
+// follow is shown only until they do.
 import Panel from './Panel.astro';
 import StatusGlyph from './StatusGlyph.astro';
 import { failures as f } from '../content/home.ts';
@@ -39,7 +39,7 @@ const glyphs = ['dead', 'delivered'] as const;
     </div>
     <p class="record__caption">{r.caption.text}</p>
     <p class="record__note">{r.note.text}</p>
-    <p class="record__pending">{r.pending.text}</p>
+    {r.pending && <p class="record__pending">{r.pending.text}</p>}
   </div>
 </Panel>
 

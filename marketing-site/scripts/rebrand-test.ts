@@ -19,16 +19,16 @@
 // input hash includes the brand strings, so a rebrand fails the gates until the image is rendered
 // again.
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { brand } from '../src/config/site.ts';
 import { codeBlocks } from './lib/text.ts';
+import { setScreenshots } from './screenshots-test.ts';
 import { report } from './lib/dist.ts';
+import { copySite } from './lib/site-copy.ts';
 
 export const SENTINEL = { productName: 'Sentinelbrand', wordmark: 'Sentinelbrand', domain: 'sentinel-brand.example', repository: 'sentinel-repository' };
 
-const SITE = path.resolve(import.meta.dirname, '..');
-const SKIPPED = new Set(['node_modules', 'dist', 'build', '.astro', 'test-results']);
 const TEXT = /\.(?:html|js|css|json|svg|txt|xml)$|\/_headers$/;
 
 /** brand.ts with the brand object's current values replaced by the sentinel's. */
@@ -69,16 +69,11 @@ function files(directory: string, root = directory): string[] {
 }
 
 if (import.meta.main) {
-  const work = path.join(SITE, 'build', 'rebrand');
-  const copy = path.join(work, 'marketing-site');
-  rmSync(work, { recursive: true, force: true });
-  mkdirSync(copy, { recursive: true });
-  for (const entry of readdirSync(SITE)) {
-    if (!SKIPPED.has(entry)) cpSync(path.join(SITE, entry), path.join(copy, entry), { recursive: true });
-  }
-  symlinkSync(path.join(SITE, 'node_modules'), path.join(copy, 'node_modules'), 'dir');
   // The publication scanner, which the llms.txt step runs, reads the docs-site's shared patterns.
-  symlinkSync(path.join(SITE, '..', 'docs-site'), path.join(work, 'docs-site'), 'dir');
+  const copy = copySite('rebrand', ['docs-site']);
+  const work = path.dirname(copy);
+  // The captures show the current name, so a rebrand switches them off until they are captured again.
+  setScreenshots(copy, false);
   const config = path.join(copy, 'src', 'config', 'brand.ts');
   const original = readFileSync(config, 'utf8');
   const rewritten = rewriteBrand(original);

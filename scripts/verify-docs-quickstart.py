@@ -4,7 +4,7 @@
   python3 scripts/verify-docs-quickstart.py [--image hookrelay-review:local] \\
       [--postgres-image hookrelay-postgres:local] [--keycloak-image hookrelay-keycloak:local] \\
       [--frontend-image hookrelay-frontend:local] [--node-modules DIR] [--report-dir DIR] \\
-      [--skip-samples] [--screenshots [--screenshot-dir DIR] [--screenshots-only]]
+      [--skip-samples] [--screenshots [--screenshot-dir DIR] [--screenshots-only] [--screenshot-set tour|marketing]]
 
 docs/DEVELOPER_DOCS_PLAN.md step DD.3 (Sections 5.3, 5.5 and 6.5). Starts the end-to-end stack of
 scripts/verify-dashboard-e2e.py (deploy/compose.prod.yml with deploy/compose.smoke.yml as a uniquely
@@ -31,7 +31,11 @@ policy is relaxed. Every helper comes from the dashboard harness and scripts/ver
                API, whose identifiers change on every run, and moved to fixed times, captured with a frozen browser clock in UTC, reduced to indexed PNGs of at
                most 64 colours without metadata, and written into --screenshot-dir (default
                docs-site/src/assets/dashboard-tour/); --screenshots-only skips the quickstart and the
-               samples, the entry point the marketing site's capture plan reuses
+               samples. --screenshot-set marketing captures the marketing site's screens instead
+               (marketing-site/screenshots/captures.json) on the same stack, with the tour's seed, extended
+               by retried, dead-lettered and replayed deliveries that the real retry schedule makes (about
+               two minutes), in both themes and both viewports, and writes them with their manifest into
+               --screenshot-dir (default marketing-site/build/screenshots/, which is never committed)
 
 Afterwards every service's log and the receiver's request log are scanned for every secret of the run
 (the generated secrets, the administrator's and test users' passwords, the API keys and signing
@@ -43,6 +47,8 @@ when every check passes, 1 on a failure, 2 when a prerequisite is missing.
 """
 import argparse
 import collections
+import concurrent.futures
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -121,6 +127,36 @@ TOUR_EVENTS = (('order.created', {'orderId': 'ORD-10421', 'amount': '48.20', 'cu
 # forbids an update of these; organization_audit_events, which one does, is seeded directly).
 TOUR_SHIFTED_TABLES = ('endpoints', 'endpoint_subscriptions', 'events', 'deliveries', 'delivery_cycles',
                        'delivery_attempts')
+
+# The marketing site's captures (--screenshot-set marketing): the tour's data set, and more of it. The
+# version changes with the data, so a manifest says which data its images show.
+MARKETING_DIR = ROOT / 'marketing-site' / 'screenshots'
+MARKETING_OUTPUT = ROOT / 'marketing-site' / 'build' / 'screenshots'
+MARKETING_SEED_VERSION = 1
+MARKETING_ENDPOINTS = TOUR_ENDPOINTS + (
+    # 503 once for each delivery, then 200.
+    ('/hook/flaky', 'Billing ledger', ('order.created', 'order.paid')),
+    # 503 until the seed moves the endpoint (seed_marketing).
+    ('/hook/http503', 'Warehouse sync', ('order.shipped',)),
+    ('/hook/http503?desk=returns', 'Returns desk', ('order.refunded',)))
+# (event type, data, minutes before the newest event), oldest last. The first stays in retry, the second
+# is dead-lettered and replayed.
+MARKETING_EVENTS = (
+    ('order.refunded', {'orderId': 'ORD-10418', 'amount': '19.90', 'currency': 'EUR'}, 0),
+    ('order.shipped', {'orderId': 'ORD-10416', 'carrier': 'Example Post'}, 42),
+    ('order.created', {'orderId': 'ORD-10425', 'amount': '129.00', 'currency': 'EUR'}, 65),
+    ('order.paid', {'orderId': 'ORD-10424', 'paymentId': 'PAY-77318'}, 94),
+    ('order.created', {'orderId': 'ORD-10424', 'amount': '74.50', 'currency': 'EUR'}, 97),
+    ('order.paid', {'orderId': 'ORD-10423', 'paymentId': 'PAY-77315'}, 151),
+    ('order.created', {'orderId': 'ORD-10423', 'amount': '31.75', 'currency': 'EUR'}, 156),
+    ('order.paid', {'orderId': 'ORD-10421', 'paymentId': 'PAY-77310'}, 212),
+    ('order.created', {'orderId': 'ORD-10421', 'amount': '48.20', 'currency': 'EUR'}, 218))
+THEMES, VIEWPORTS, DENSITIES = ('dark', 'light'), ('desktop', 'mobile'), ('1x', '2x')
+# What of the brand registry the dashboard shows: its generated name module and design tokens.
+BRAND_OUTPUTS = ('frontend/src/lib/brand.ts', 'frontend/src/styles/tokens.generated.css')
+# What decides how the dashboard looks and behaves: unchanged since a release, a capture shows that release.
+RELEASED_SOURCES = ('frontend/src', 'frontend/public', 'frontend/next.config.ts', 'frontend/Dockerfile', 'frontend/package.json',
+                    'frontend/package-lock.json', 'backend/src/main', 'backend/gradle.lockfile')
 
 
 def load(name, filename):
@@ -291,17 +327,21 @@ def tour_endpoint_audit_sql(user_id, endpoint_ids, tour=TOUR):
     org, project = tour['organizationId'], tour['projectId']
     rows = ',\n'.join(
         f"('{uuid.uuid5(uuid.UUID(org), f'endpoint-{index}')}', '{org}', '{project}', 'USER', '{user_id}', 'ENDPOINT_CREATED', "
-        f"'ENDPOINT', '{endpoint_id}', '{{}}', NULL, timestamptz '{TOUR_TIME}' - interval '{3 - index} days')"
+        f"'ENDPOINT', '{endpoint_id}', '{{}}', NULL, timestamptz '{TOUR_TIME}' - interval '{len(endpoint_ids) + 1 - index} days')"
         for index, endpoint_id in enumerate(endpoint_ids))
     return ('INSERT INTO organization_audit_events (id, organization_id, project_id, actor_type, actor_user_id, action, '
             f'target_type, target_id, details, request_id, created_at) VALUES\n{rows};\n')
 
 
-def tour_shift_sql(project_id, newest_hours_before=2):
+def tour_shift_sql(project_id, newest_hours_before=2, now=False):
     """Moves every timestamp of the tour project's endpoints, subscriptions, events and deliveries by
     one interval, so the newest of them is `newest_hours_before` hours before TOUR_TIME and their order
     and spacing stay as they happened (every check constraint compares columns of one row or the same
-    shift). Then marks the first key as used an hour before TOUR_TIME."""
+    shift). With `now`, by the time since TOUR_TIME instead, so that a coming retry stays in the future.
+    Then marks the first key as used an hour before TOUR_TIME."""
+    interval = (f"SELECT clock_timestamp() - timestamptz '{TOUR_TIME}' INTO shift" if now else
+                f"""SELECT max(created_at) - (timestamptz '{TOUR_TIME}' - interval '{newest_hours_before} hours') INTO shift
+    FROM events WHERE project_id = '{project_id}'""")
     tables = ', '.join(f"'{table}'" for table in TOUR_SHIFTED_TABLES)
     return f"""DO $$
 DECLARE
@@ -309,8 +349,7 @@ DECLARE
   target record;
   assignments text;
 BEGIN
-  SELECT max(created_at) - (timestamptz '{TOUR_TIME}' - interval '{newest_hours_before} hours') INTO shift
-    FROM events WHERE project_id = '{project_id}';
+  {interval};
   FOR target IN SELECT table_name FROM information_schema.tables
       WHERE table_schema = 'public' AND table_name IN ({tables}) LOOP
     SELECT string_agg(format('%I = %I - $1', column_name, column_name), ', ') INTO assignments
@@ -323,6 +362,35 @@ BEGIN
       USING shift, '{project_id}'::uuid;
   END LOOP;
   UPDATE api_keys SET last_used_at = timestamptz '{TOUR_TIME}' - interval '1 hour' WHERE id = '{TOUR['keys'][0][0]}';
+END $$;
+"""
+
+
+def marketing_spread_sql(endpoint_ids, event_minutes):
+    """Moves each event, with its deliveries, cycles and attempts, back by its own minutes, and each
+    endpoint with its subscriptions to the day of its audit row (tour_endpoint_audit_sql), so the lists
+    read like a working day. Every outcome, duration and order within an event stays as it happened."""
+    of_event = 'delivery_id IN (SELECT id FROM deliveries WHERE event_id = {})'
+    moves = []
+    for index, endpoint_id in enumerate(endpoint_ids):
+        minutes = (len(endpoint_ids) + 1 - index) * 24 * 60
+        moves += [("'endpoints'", 'id = {}', endpoint_id, minutes), ("'endpoint_subscriptions'", 'endpoint_id = {}', endpoint_id, minutes)]
+    for event_id, minutes in event_minutes:
+        moves += [("'events'", 'id = {}', event_id, minutes), ("'deliveries'", 'event_id = {}', event_id, minutes),
+                  ("'delivery_cycles'", of_event, event_id, minutes), ("'delivery_attempts'", of_event, event_id, minutes)]
+    rows = ',\n'.join("({}, $q${}$q$, {})".format(table, where.format(f"'{value}'::uuid"), minutes) for table, where, value, minutes in moves)
+    return f"""DO $$
+DECLARE
+  move record;
+  assignments text;
+BEGIN
+  FOR move IN SELECT * FROM (VALUES
+{rows}) AS moves(name, condition, minutes) LOOP
+    SELECT string_agg(format('%I = %I - make_interval(mins => %s)', column_name, column_name, move.minutes), ', ') INTO assignments
+      FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = move.name AND data_type = 'timestamp with time zone';
+    EXECUTE format('UPDATE %I SET %s WHERE %s', move.name, assignments, move.condition);
+  END LOOP;
 END $$;
 """
 
@@ -418,9 +486,75 @@ def screenshot_problems(directory, screens=SCREENS, max_bytes=SCREEN_MAX_BYTES, 
             problems.append(f'{name}.png is not a PNG')
         if len(data) > max_bytes:
             problems.append(f'{name}.png has {len(data)} bytes, more than {max_bytes}')
-    if total > total_bytes:
+    if total_bytes is not None and total > total_bytes:
         problems.append(f'the screens have {total} bytes together, more than {total_bytes}')
     return problems
+
+
+def index_screenshot(path):
+    """Replaces a screenshot by its indexed form (a function of the module, so worker processes can run it)."""
+    Path(path).write_bytes(indexed_png(Path(path).read_bytes()))
+
+
+def marketing_files(captures):
+    """Every image of the marketing capture set, without its extension."""
+    return [f'{capture["id"]}-{theme}-{viewport}-{density}' for capture in captures
+            for theme in THEMES for viewport in VIEWPORTS for density in DENSITIES]
+
+
+def image_revision(image, run=subprocess.run):
+    """The commit an image says it was built from (its revision label); '' for a build without VCS_REF."""
+    label = '{{index .Config.Labels "org.opencontainers.image.revision"}}'
+    return run(['docker', 'image', 'inspect', '--format', label, image], text=True, capture_output=True, check=False, timeout=60).stdout.strip()
+
+
+def dashboard_source(revisions, root=ROOT, run=subprocess.run):
+    """The checkout's commit and the release the capture shows: the newest release tag, or None unless the
+    photographed images (their `revisions`) were built from this commit and RELEASED_SOURCES equal the
+    tag's, uncommitted changes included. An image left over from another commit thus shows no release."""
+    def git(*arguments):
+        return run(['git', '-C', str(root), *arguments], text=True, capture_output=True, check=False, timeout=60)
+    commit = git('rev-parse', 'HEAD')
+    if commit.returncode != 0:
+        raise RuntimeError('git rev-parse HEAD failed: the manifest needs the commit')
+    tag = git('describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*').stdout.strip()
+    released = (all(revision == commit.stdout.strip() for revision in revisions)
+                and re.fullmatch(r'v\d+\.\d+\.\d+', tag) is not None
+                and git('diff', '--quiet', tag, '--', *RELEASED_SOURCES).returncode == 0
+                and git('status', '--porcelain', '--', *RELEASED_SOURCES).stdout == '')
+    return {'dashboardCommit': commit.stdout.strip(), 'release': tag if released else None}
+
+
+def brand_hash(root=ROOT):
+    """SHA-256 over BRAND_OUTPUTS, one after the other (marketing-site/src/content/screenshots.ts computes the same)."""
+    return hashlib.sha256(b''.join((Path(root) / name).read_bytes() for name in BRAND_OUTPUTS)).hexdigest()
+
+
+def remove_earlier_images(directory):
+    """Removes the images that the directory's manifest lists, and nothing else, before a new run writes
+    its own: one of a screen no longer captured would be an image without a manifest entry."""
+    manifest = Path(directory) / 'manifest.json'
+    if manifest.is_file():
+        for capture in json.loads(manifest.read_text(encoding='utf-8'))['captures']:
+            for image in capture['files'].values():
+                (Path(directory) / Path(image['file']).name).unlink(missing_ok=True)
+
+
+def marketing_manifest(measured, directory, source, captured_on, brand):
+    """The manifest of the reduced images in `directory`: what the capture spec measured (its
+    captures.json), the dashboard's source, the brand hash, and each image's size and SHA-256."""
+    captures = []
+    for capture in measured['captures']:
+        files = {}
+        for density in DENSITIES:
+            data = (Path(directory) / f'{capture["file"]}-{density}.png').read_bytes()
+            width, height = struct.unpack('>II', data[16:24])
+            files[density] = {'file': f'{capture["file"]}-{density}.png', 'width': width, 'height': height, 'bytes': len(data),
+                              'sha256': hashlib.sha256(data).hexdigest()}
+        captures.append({**{key: value for key, value in capture.items() if key != 'file'}, 'files': files})
+    return {'$comment': 'Written by scripts/verify-docs-quickstart.py --screenshots-only --screenshot-set marketing. Never edit it or an image: capture again.',
+            'seedVersion': MARKETING_SEED_VERSION, 'capturedOn': captured_on, 'browser': measured['browser'], **source,
+            'brandHash': brand, 'acceleratedRetries': False, 'captures': captures}
 
 
 # ==================== RUNTIME ====================
@@ -542,6 +676,7 @@ class Run:
         self.helpers.RECEIVER_HOST = RECEIVER_HOST
         self.project = 'hookrelay-docs-quickstart-' + secrets.token_hex(4)
         self.sensitive = {}
+        self.logs = {}
         self.uid_gid = container_user()
 
     def secret(self, label, value):
@@ -674,10 +809,9 @@ class Run:
 
     # ---------------- screenshots ----------------
 
-    def seed_tour(self):
-        """The tour's data set: SQL for the organization, projects, keys and audit history; the machine
-        API (with the seeded key) for its endpoints, subscriptions, events and deliveries; then its
-        timestamps moved to fixed times before TOUR_TIME."""
+    def seed_project(self, endpoints):
+        """The seeded organization, projects, keys and audit history (SQL), and the project's endpoints
+        with their subscriptions through the machine API; returns (API key, endpoint IDs)."""
         email = json.loads((self.state / 'users.json').read_text())['tour']['email']
         user_id = self.live.psql(f"SELECT id FROM users WHERE email_normalized = lower('{email}');", timeout=60)
         if not re.fullmatch(r'[0-9a-f-]{36}', user_id or ''):
@@ -688,7 +822,7 @@ class Run:
         self.live.psql(tour_seed_sql(user_id, keys), timeout=120)
         api_key = keys[0][3]
         endpoint_ids = []
-        for path, description, event_types in TOUR_ENDPOINTS:
+        for path, description, event_types in endpoints:
             status, created = self.api('POST', '/v1/endpoints', api_key, {'url': f'https://{RECEIVER_HOST}{path}', 'description': description})
             if status != 201:
                 raise RuntimeError(f'creating the tour endpoint {path} answered {status}')
@@ -699,13 +833,34 @@ class Run:
                 if status != 201:
                     raise RuntimeError(f'subscribing the tour endpoint to {event_type} answered {status}')
         self.live.psql(tour_endpoint_audit_sql(user_id, endpoint_ids), timeout=60)
+        return api_key, endpoint_ids
+
+    def send_events(self, api_key, events, key=lambda index, event_type, data: f'tour-{index}'):
+        """Sends each (event type, data) through the machine API, with the idempotency key `key` makes of it
+        (the event's page shows it); returns the event IDs."""
         event_ids = []
-        for index, (event_type, data) in enumerate(TOUR_EVENTS):
-            status, _, payload = self.live.https('POST', '/v1/events', {'X-Api-Key': api_key, 'Idempotency-Key': f'tour-{index}'},
+        for index, (event_type, data) in enumerate(events):
+            status, _, payload = self.live.https('POST', '/v1/events', {'X-Api-Key': api_key, 'Idempotency-Key': key(index, event_type, data)},
                                                  {'eventType': event_type, 'data': data})
             if status != 202:
                 raise RuntimeError(f'sending tour event {index} answered {status}')
             event_ids.append(json.loads(payload)['eventId'])
+        return event_ids
+
+    def newest_delivery(self, condition):
+        return self.live.psql(f"SELECT id FROM deliveries WHERE project_id = '{TOUR['projectId']}' AND {condition} "
+                              'ORDER BY created_at DESC, id LIMIT 1;', timeout=30)
+
+    def write_tour_state(self, **values):
+        (self.state / 'tour.json').write_text(json.dumps(dict(
+            {key: value for key, value in TOUR.items() if key != 'keys'}, time=TOUR_TIME, **values)))
+
+    def seed_tour(self):
+        """The tour's data set: SQL for the organization, projects, keys and audit history; the machine
+        API (with the seeded key) for its endpoints, subscriptions, events and deliveries; then its
+        timestamps moved to fixed times before TOUR_TIME."""
+        api_key, _ = self.seed_project(TOUR_ENDPOINTS)
+        self.send_events(api_key, TOUR_EVENTS)
         expected = sum(len([1 for _, _, types in TOUR_ENDPOINTS if event_type in types]) for event_type, _ in TOUR_EVENTS)
 
         def settled(remaining):
@@ -715,13 +870,100 @@ class Run:
         if not self.helpers.poll_until(settled, 120, interval=1):
             raise RuntimeError(f'the tour\'s {expected} deliveries did not settle within 120 s')
         self.live.psql(tour_shift_sql(TOUR['projectId']), timeout=120)
-        delivered = self.live.psql(f"SELECT id FROM deliveries WHERE project_id = '{TOUR['projectId']}' AND status = 'DELIVERED' "
-                                   'ORDER BY created_at DESC LIMIT 1;', timeout=30)
-        dead = self.live.psql(f"SELECT id FROM deliveries WHERE project_id = '{TOUR['projectId']}' AND status = 'DEAD_LETTERED' "
-                              'ORDER BY created_at DESC LIMIT 1;', timeout=30)
-        (self.state / 'tour.json').write_text(json.dumps(dict(
-            {key: value for key, value in TOUR.items() if key != 'keys'}, time=TOUR_TIME, screens=list(SCREENS),
-            deliveredId=delivered, deadLetteredId=dead)))
+        self.write_tour_state(screens=list(SCREENS), deliveredId=self.newest_delivery("status = 'DELIVERED'"),
+                              deadLetteredId=self.newest_delivery("status = 'DEAD_LETTERED'"))
+
+    def await_deliveries(self, what, condition, count, seconds):
+        """Waits until exactly `count` deliveries of the project meet an SQL condition."""
+        def reached(remaining):
+            return self.live.psql(f"SELECT count(*) FROM deliveries WHERE project_id = '{TOUR['projectId']}' AND {condition};",
+                                  timeout=30) == str(count)
+        if not self.helpers.poll_until(reached, seconds, interval=1):
+            raise RuntimeError(f'the marketing seed: {what}: not reached within {seconds} s')
+
+    def move_endpoint(self, api_key, endpoint_id, path):
+        status, _ = self.api('PATCH', f'/v1/endpoints/{endpoint_id}', api_key, {'url': f'https://{RECEIVER_HOST}{path}'})
+        if status != 200:
+            raise RuntimeError(f'moving a marketing endpoint to {path} answered {status}')
+
+    def seed_marketing(self):
+        """The marketing captures' data set: the tour's, with more endpoints and events. Every outcome is
+        the product's own, on its default retry schedule: the shipped order's delivery fails twice with
+        503, then gets 404 at the endpoint's new address and is dead-lettered; the address is corrected
+        and the delivery replayed. The refunded order's delivery is left waiting for its third retry. The
+        backend then restarts without its dispatcher, so that no attempt runs at the moved times."""
+        api_key, endpoint_ids = self.seed_project(MARKETING_ENDPOINTS)
+        warehouse, returns = endpoint_ids[3], endpoint_ids[4]
+        event_ids = self.send_events(api_key, [event[:2] for event in reversed(MARKETING_EVENTS)],
+                                     key=lambda _, event_type, data: f'{data["orderId"]}-{event_type}')[::-1]
+        self.await_deliveries('second failure', f"endpoint_id = '{warehouse}' AND status = 'RETRY_SCHEDULED' AND attempt_count = 2", 1, 60)
+        self.move_endpoint(api_key, warehouse, '/webhooks/shipping')
+        self.await_deliveries('dead letter', f"endpoint_id = '{warehouse}' AND status = 'DEAD_LETTERED'", 1, 150)
+        self.move_endpoint(api_key, warehouse, '/hook/ok?service=shipping')
+        replayed = self.newest_delivery(f"endpoint_id = '{warehouse}'")
+        status, _, _ = self.live.https('POST', f'/v1/deliveries/{replayed}/replay', {'X-Api-Key': api_key, 'Idempotency-Key': 'tour-replay'},
+                                       {'reason': 'ops-ticket-4711'})
+        if status != 202:
+            raise RuntimeError(f'the marketing replay answered {status}')
+        self.await_deliveries('replay delivered', f"id = '{replayed}' AND status = 'DELIVERED'", 1, 60)
+        waiting = f"endpoint_id = '{returns}' AND status = 'RETRY_SCHEDULED' AND attempt_count = 3"
+        self.await_deliveries('third failure', waiting, 1, 150)
+        self.await_deliveries('every other delivery finished', f"endpoint_id <> '{returns}' AND status NOT IN ('DELIVERED', 'DEAD_LETTERED')", 0, 60)
+        self.stop_dispatching()
+        self.await_deliveries('still waiting for its retry', waiting, 1, 5)
+        self.live.psql(tour_shift_sql(TOUR['projectId'], now=True), timeout=120)
+        self.live.psql(marketing_spread_sql(endpoint_ids, [(event_id, event[2]) for event_id, event in zip(event_ids, MARKETING_EVENTS)]),
+                       timeout=120)
+        self.start_without_dispatcher()
+        self.write_tour_state(replayedId=replayed, fanOutEventId=event_ids[2], endpointId=endpoint_ids[0],
+                              deadLetteredId=self.newest_delivery("status = 'DEAD_LETTERED'"))
+
+    def stop_dispatching(self):
+        """Stops the backend, whose log the leak check keeps: its container is replaced at the restart."""
+        self.live.compose('stop', 'backend', timeout=180)
+        self.logs.update(self.vde.capture_logs(self.live, ('backend',), 'before the restart'))
+
+    def start_without_dispatcher(self):
+        override = self.temp / 'compose.no-dispatcher.yml'
+        override.write_text(json.dumps({'services': {'backend': {'environment': {'DELIVERY_DISPATCHER_ENABLED': 'false'}}}}))
+        self.live.command = self.vcp.compose_command([*self.compose_files, override], self.env_file, self.project)
+        self.live.compose('up', '-d', '--no-deps', 'backend', timeout=300)
+        if not self.vcp.wait_healthy(self.live, self.helpers, 'backend', 300):
+            raise RuntimeError('the backend is not healthy after its restart without the dispatcher')
+
+    def capture_marketing(self, report):
+        signed_in, detail = self.playwright('tour-signin', '@tour-signin', 1)
+        if not signed_in:
+            report.check('docs-screenshots', False, f'the tour user could not sign in: {detail}')
+        self.seed_marketing()
+        captured, detail = self.playwright('marketing', '@marketing-capture', 1)
+        output = self.report_dir / 'marketing' / 'screens'
+        names = marketing_files(json.loads((MARKETING_DIR / 'captures.json').read_text(encoding='utf-8'))['captures'])
+        problems = [] if captured else [f'capture: {detail}']
+        if captured:
+            # A 2x desktop image has 5 million pixels; the reduction is plain Python, so one process per image.
+            with concurrent.futures.ProcessPoolExecutor() as pool:
+                jobs = {name: pool.submit(index_screenshot, output / f'{name}.png') for name in names}
+                for name, pending in jobs.items():
+                    try:
+                        pending.result()
+                    except (OSError, ValueError, zlib.error) as error:
+                        problems.append(f'{name}.png could not be indexed: {error}')
+            problems += screenshot_problems(output, names, total_bytes=None)
+        total = 0
+        if not problems:
+            manifest = marketing_manifest(json.loads((output / 'captures.json').read_text()), output,
+                                          dashboard_source([image_revision(image) for image in (self.args.frontend_image, self.args.image)]),
+                                          datetime.datetime.now(datetime.timezone.utc).date().isoformat(), brand_hash())
+            target = Path(self.args.screenshot_dir)
+            target.mkdir(parents=True, exist_ok=True)
+            remove_earlier_images(target)
+            for name in names:
+                shutil.copyfile(output / f'{name}.png', target / f'{name}.png')
+                total += (target / f'{name}.png').stat().st_size
+            (target / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+        report.check('docs-screenshots', not problems,
+                     f'{len(names)} images into {self.args.screenshot_dir}, {total} bytes' + (f'; {problems}' if problems else ''))
 
     def capture_screenshots(self, report):
         signed_in, detail = self.playwright('tour-signin', '@tour-signin', 1)
@@ -810,7 +1052,7 @@ class Run:
         self.node_modules = Path(args.node_modules).resolve()
         admin_password = ''.join(secrets.choice(vcp.ALPHANUMERIC) for _ in range(32))
         failed = False
-        captured = {}
+        captured = self.logs
         with tempfile.TemporaryDirectory(prefix='hookrelay-docs-quickstart-') as scratch:
             self.temp = Path(scratch)
             self.temp.chmod(0o700)
@@ -836,6 +1078,7 @@ class Run:
             self.receiver_log = self.temp / 'receiver-log'
             self.live = vcp.Live(self.project, env_file)
             self.live.command = vcp.compose_command(compose_files, env_file, self.project)
+            self.compose_files, self.env_file = compose_files, env_file
             try:
                 # Inside the try, so that the cleanup removes the volume whatever happens next.
                 subprocess.run(['docker', 'volume', 'create', vde.postgres_volume(self.project)], check=True, capture_output=True,
@@ -891,7 +1134,9 @@ class Run:
                                  f'steps 1 to 6 in {timing.get("elapsedMs", "?")} ms (budget {QUICKSTART_BUDGET_MS} ms); {detail}')
                     if not args.skip_samples:
                         self.run_samples(report)
-                if args.screenshots:
+                if args.screenshots and args.screenshot_set == 'marketing':
+                    self.capture_marketing(report)
+                elif args.screenshots:
                     self.capture_screenshots(report)
                 self.record_created_secrets()
                 users = json.loads((self.state / 'users.json').read_text()) if (self.state / 'users.json').is_file() else {}
@@ -931,8 +1176,12 @@ def main(argv=None):
     parser.add_argument('--skip-samples', action='store_true', help='run the quickstart only')
     parser.add_argument('--screenshots', action='store_true', help='also capture the dashboard tour')
     parser.add_argument('--screenshots-only', action='store_true', help='only the dashboard tour (implies --screenshots)')
-    parser.add_argument('--screenshot-dir', default=str(SCREENSHOT_DIR), help='where the tour\'s PNG files go')
+    parser.add_argument('--screenshot-set', choices=('tour', 'marketing'), default='tour',
+                        help='the documentation\'s tour or the marketing site\'s captures')
+    parser.add_argument('--screenshot-dir', default=None,
+                        help=f'where the PNG files go (default {SCREENSHOT_DIR.relative_to(ROOT)}, marketing {MARKETING_OUTPUT.relative_to(ROOT)})')
     args = parser.parse_args(argv)
+    args.screenshot_dir = args.screenshot_dir or str(MARKETING_OUTPUT if args.screenshot_set == 'marketing' else SCREENSHOT_DIR)
     if os.geteuid() == 0:
         # Its containers would run as an unprivileged user that cannot write the root-owned state,
         # report and receiver-log directories.
@@ -951,7 +1200,9 @@ def main(argv=None):
         print(f'NOT VERIFIED: {args.node_modules} has @playwright/test {installed or "missing"}, the image is '
               f'{vde.image_version(args.playwright_image)}; run npm ci --ignore-scripts in docs-site/ first', flush=True)
         return 2
-    for required in (SITE / 'dist' / 'quickstart' / 'index.html', SITE / 'build' / 'public-openapi.json'):
+    # Only the quickstart and the samples read the built site.
+    built = () if args.screenshots_only else (SITE / 'dist' / 'quickstart' / 'index.html', SITE / 'build' / 'public-openapi.json')
+    for required in built:
         if not required.is_file():
             print(f'NOT VERIFIED: {required.relative_to(ROOT)} is missing; run npm run projection and npm run build in docs-site/',
                   flush=True)

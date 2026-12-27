@@ -1,0 +1,56 @@
+{
+  "$comment": "The marketing capture set: released dashboard screens only. Read by the capture spec (docs-site/e2e-quickstart/marketing.spec.ts), by scripts/verify-docs-quickstart.py and by the site's manifest checks. `route` takes the seed's identifiers; the capture waits for `ready`; `press` names a button to press first; `anchors` are the elements a callout may point at, measured on the page. Every screen is captured in both themes and both viewports. Never add: the sign-in page, /verify-email, a one-time secret panel, or a screen that no release has.",
+  "captures": [
+    {
+      "id": "delivery-replayed", "route": "/projects/{projectId}/deliveries/{replayedId}",
+      "ready": { "role": "table", "name": "Attempts" },
+      "anchors": {
+        "status": { "text": "Delivered" },
+        "cycle": { "text": "cycle 0 is the original delivery" },
+        "attempts": { "role": "heading", "name": "Attempts" }
+      }
+    },
+    {
+      "id": "deliveries", "route": "/projects/{projectId}/deliveries",
+      "ready": { "role": "heading", "name": "Deliveries" },
+      "anchors": {
+        "filters": { "role": "combobox", "name": "Status" },
+        "retry": { "text": "Retry scheduled" },
+        "dead-letter": { "text": "Dead-lettered" }
+      }
+    },
+    {
+      "id": "event-fan-out", "route": "/projects/{projectId}/events/{fanOutEventId}",
+      "ready": { "role": "heading", "name": "Deliveries of this event" },
+      "anchors": {
+        "type": { "role": "heading", "name": "Event order.created" },
+        "deliveries": { "role": "heading", "name": "Deliveries of this event" }
+      }
+    },
+    {
+      "id": "project-overview", "route": "/projects/{projectId}",
+      "ready": { "role": "heading", "name": "storefront" },
+      "anchors": {}
+    },
+    {
+      "id": "replay-confirm", "route": "/projects/{projectId}/deliveries/{deadLetteredId}",
+      "press": "Replay delivery", "ready": { "role": "dialog" },
+      "anchors": { "dialog": { "role": "dialog" } }
+    },
+    {
+      "id": "endpoint", "route": "/projects/{projectId}/endpoints/{endpointId}",
+      "ready": { "role": "heading", "name": "Subscriptions" },
+      "anchors": {}
+    },
+    {
+      "id": "api-keys", "route": "/projects/{projectId}/api-keys",
+      "ready": { "role": "heading", "name": "API keys" },
+      "anchors": {}
+    },
+    {
+      "id": "audit-log", "route": "/organizations/{organizationId}/audit",
+      "ready": { "role": "heading", "name": "Audit log" },
+      "anchors": {}
+    }
+  ]
+}
