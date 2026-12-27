@@ -6,7 +6,7 @@ import { DAY, HOUR, loadConfig, ConfigError, checkVars } from '../src/config.ts'
 import { TEMPLATES } from '../src/legal.generated.ts';
 import { render, type MailTransport, type OutgoingMail, type SendResult } from '../src/mail.ts';
 import { backoff, dispatchDue, dispatchRow } from '../src/outbox.ts';
-import { queueBetaUpdate, revokeLinks } from '../src/ops.ts';
+import { queueBetaUpdate, revokeLinks, updateRecipients } from '../src/ops.ts';
 import { Harness, bodyOf } from './harness.ts';
 
 const IDENTITY = { name: 'Sender & Co', postalAddress: '1 Test Street, 560001 Testville', replyTo: null };
@@ -291,6 +291,24 @@ describe('pre-send re-check', () => {
     assert.equal(mail.confirmToken, null);
     assert.match(String(mail.manageToken), /^m1\./);
     assert.match(String(mail.oneClickToken), /^u1\./);
+  });
+
+  test('givenPersonWithTheUpdate_whenQueuedAgain_thenOnlyThoseWithoutIt', async () => {
+    const h = new Harness();
+    const add = async (email: string) => {
+      await h.submit(email, { ip: '198.51.100.9' });
+      await h.post('/api/v1/waitlist/confirmations', { token: (await h.captured()).filter((mail) => mail.kind === 'confirm').at(-1)!.confirmToken });
+    };
+    await add('first@mail.example');
+    assert.equal(await queueBetaUpdate(h.db, 'beta-update-t1-placeholder', h.clock.now), 1);
+    await h.cron();
+    await add('second@mail.example');
+    const at = h.clock.now;
+    assert.deepEqual(await updateRecipients(h.db, 'beta-update-t1-placeholder'), { missing: 1, queued: 1, firstQueuedAt: at });
+    assert.equal(await queueBetaUpdate(h.db, 'beta-update-t1-placeholder', at), 1);
+    assert.equal(await queueBetaUpdate(h.db, 'beta-update-t1-placeholder', at), 0);
+    // Another version is another mailing.
+    assert.equal(await queueBetaUpdate(h.db, 'beta-update-t2', at), 2);
   });
 
   test('givenRevokedPendingRejoin_whenConfirmMailDispatched_thenSentWithLinksAtNewEpoch', async () => {
