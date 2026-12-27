@@ -19,6 +19,8 @@
 //     names one in a header (worker/src/country.ts): a listed one is accepted, another one and an unknown one are
 //     refused. One request without the header shows, on both deployments, that the Worker reads what
 //     Cloudflare reports; its body is empty, so nothing is stored whatever the answer. Production has no such header;
+//   - the end of the waitlist: on the preview a request that names a later time is refused as closed; on
+//     production, after the end, every sign-up is, and the page says so;
 //   - with --browser, in headless Chromium: zero CSP violations on every page, no request to another
 //     origin than the site's and challenges.cloudflare.com (that one on /early-access/ only), and the real
 //     Turnstile widget solved on /early-access/ and the form's submission accepted;
@@ -34,7 +36,9 @@ import { indexing } from '../src/config/site.ts';
 import { chrome } from '../src/content/chrome.ts';
 import { isTurnstileTestCredential } from '../worker/src/challenge.ts';
 import { ISO_3166_1, listedCountryRules, parseCountryRules } from '../src/config/waitlist-countries.ts';
+import { listedWaitlistEnd, parseWaitlistEnd } from '../src/config/waitlist-end.ts';
 import { TEST_COUNTRY_HEADER } from '../worker/src/country.ts';
+import { TEST_TIME_HEADER } from '../worker/src/end.ts';
 import { CURRENT_FORM, CURRENT_NOTICE } from '../worker/src/legal.generated.ts';
 import { distFiles } from './lib/dist.ts';
 import { LLMS_FILE, parseIndex } from './llms-txt.ts';
@@ -43,6 +47,9 @@ export type Environment = 'preview' | 'production';
 
 const { countries, unknownCountry } = parseCountryRules(listedCountryRules);
 const LISTED = countries[0]!;
+const end = parseWaitlistEnd(listedWaitlistEnd);
+/** Whether `now` is after the last sign-up; the preview never closes by itself (worker/src/end.ts). */
+const isClosed = (environment: Environment, now: number): boolean => environment === 'production' && end !== null && now >= end.signUpsEnd;
 const NOT_LISTED = [...ISO_3166_1].find((code) => !countries.includes(code))!;
 
 const TURNSTILE = 'https://challenges.cloudflare.com';
@@ -114,6 +121,8 @@ export interface CheckOptions {
   site: string;
   config: { vars: Record<string, string> };
   fetcher?: typeof fetch;
+  /** The time that decides whether production is closed; the present by default. */
+  now?: number;
   /** Fresh random hex for the check's own example.com address. */
   nonce?: string;
 }
@@ -138,6 +147,7 @@ export async function checkDeployment(options: CheckOptions): Promise<Result[]> 
   check(environment === 'preview' ? 'config: the capture ring is configured on the preview' : 'config: no capture ring on production',
     environment === 'preview' ? vars.CAPTURE_KEY_ID !== undefined : vars.CAPTURE_KEY_ID === undefined);
   check(environment === 'preview' ? 'config: the preview takes a test country' : 'config: no test country on production', vars.COUNTRY_TEST_HEADER === (environment === 'preview' ? 'on' : undefined));
+  check(environment === 'preview' ? 'config: the preview takes a test time' : 'config: no test time on production', vars.END_TEST_HEADER === (environment === 'preview' ? 'on' : undefined));
   check('config: no Turnstile test credential in production vars', environment === 'preview' || !Object.values(vars).some((value) => isTurnstileTestCredential(value)));
 
   const { pages, files, asset } = routesOf(site);
@@ -190,10 +200,14 @@ export async function checkDeployment(options: CheckOptions): Promise<Result[]> 
 
   const country = await fetcher(new URL('/api/v1/waitlist', origin), { method: 'POST', redirect: 'manual', body: '{}', headers: { 'Content-Type': 'application/json', Origin: origin, 'User-Agent': CHECK_USER_AGENT } });
   const countryBody = await country.text();
-  // The runner's country is on the list (the empty body is refused) or it is not. Never "unknown": that would
-  // mean that the Worker does not get what Cloudflare reports, and would refuse everybody.
-  check('sign-ups: the Worker reads the country that Cloudflare reports', (country.status === 400 && /"code":"invalid-request"/.test(countryBody)) || (country.status === 403 && /"code":"country-not-open"/.test(countryBody)),
-    `status ${country.status}`);
+  if (isClosed(environment, options.now ?? Date.now())) {
+    check('sign-ups: closed since the end of the waitlist (410 waitlist-closed)', country.status === 410 && /"code":"waitlist-closed"/.test(countryBody), `status ${country.status}`);
+  } else {
+    // The runner's country is on the list (the empty body is refused) or it is not. Never "unknown": that would
+    // mean that the Worker does not get what Cloudflare reports, and would refuse everybody.
+    check('sign-ups: the Worker reads the country that Cloudflare reports', (country.status === 400 && /"code":"invalid-request"/.test(countryBody)) || (country.status === 403 && /"code":"country-not-open"/.test(countryBody)),
+      `status ${country.status}`);
+  }
 
   if (environment === 'preview') {
     const submit = (email: string, claimed = LISTED) => fetcher(new URL('/api/v1/waitlist', origin), {
@@ -217,6 +231,14 @@ export async function checkDeployment(options: CheckOptions): Promise<Result[]> 
     const unknownBody = await unknown.text();
     check(`preview: a sign-up from an unknown country is ${unknownCountry === 'refuse' ? 'refused (403 country-unknown)' : 'accepted'}`,
       unknownCountry === 'refuse' ? unknown.status === 403 && /"code":"country-unknown"/.test(unknownBody) : unknown.status === 202, `status ${unknown.status}`);
+  }
+
+  if (environment === 'preview' && end !== null) {
+    const late = await fetcher(new URL('/api/v1/waitlist', origin), { method: 'POST', redirect: 'manual', body: '{}', headers: {
+      'Content-Type': 'application/json', Origin: origin, 'User-Agent': CHECK_USER_AGENT, [TEST_COUNTRY_HEADER]: LISTED, [TEST_TIME_HEADER]: new Date(end.signUpsEnd).toISOString(),
+    } });
+    const lateBody = await late.text();
+    check('preview: a sign-up at the end of the waitlist answers 410 waitlist-closed', late.status === 410 && /"code":"waitlist-closed"/.test(lateBody), `status ${late.status}`);
   }
 
   const llms = path.join(site, LLMS_FILE);
@@ -257,7 +279,9 @@ export async function checkInBrowser(environment: Environment, origin: string, p
         if (requested.origin !== origin && !(requested.origin === TURNSTILE && page === FORM_ROUTE)) foreign.push(requested.origin);
       });
       await tab.goto(new URL(page, origin).toString(), { waitUntil: 'load', timeout: 30_000 });
-      if (page === FORM_ROUTE) {
+      if (page === FORM_ROUTE && isClosed(environment, Date.now())) {
+        check('browser: the page says that the waitlist is closed', await tab.locator('[data-closed]').isVisible() && !(await tab.locator('#email').isVisible()));
+      } else if (page === FORM_ROUTE) {
         await tab.locator('#email').focus();
         // The preview's test sitekey always solves; production's real widget may challenge a headless
         // browser on a runner, so there it must load (its frame appears), not solve.
