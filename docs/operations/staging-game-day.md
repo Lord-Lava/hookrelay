@@ -12,9 +12,10 @@ and how the evidence file `docs/verification/GAME_DAY_<date>.md` is written from
 
 **Status (2026-12-27): game day 3 failed; remediation and a further run are pending.** Game day 3
 ran on 2026-12-26 and 27 with v0.4.1 under P11 and failed: criteria 1 (`R9.2-GD3-GD1-POOL`), 5
-(`R9.2-GD3-C5A-GAPS`), 9 (blocking deviations, `G-A2` failure `R9.2-GD3-GA2-ADMIN-URL`, and pending
-maintainer P4 signature) and 13 (open defects) failed; criteria 2, 3, 4, 6, 7 (Option A, `RPO=0`),
-8, 10, 11 and 12 passed ([GAME_DAY_2026-12-26.md](../verification/GAME_DAY_2026-12-26.md)). Game day
+(`R9.2-GD3-C5A-GAPS`), 9 (unfixed blocking deviation `R9.2-V12` / `R9.2-GD3-GA2-ADMIN-URL`; log
+attested and signed under P4) and 13 (open defects) failed; criteria 2, 3, 4, 6, 7 (Option A,
+`RPO=0`), 8, 10, 11 and 12 passed; P11 post-run revocations and rotations are complete
+([GAME_DAY_2026-12-26.md](../verification/GAME_DAY_2026-12-26.md)). Game day
 2 ran on 2026-12-14 and 15 with v0.3.2 and failed: criteria 1, 3 and 5 failed, criterion 7 was not
 measured, and criteria 9 and 13 were not met
 ([GAME_DAY_2026-12-14.md](../verification/GAME_DAY_2026-12-14.md)). The run was operated by a
