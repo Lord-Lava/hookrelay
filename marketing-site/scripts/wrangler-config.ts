@@ -13,11 +13,13 @@
 //     off (a one-click path holds a token), no secret in vars, and the Worker's own configuration check
 //     (worker/src/config.ts checkVars) on the vars.
 // Purposes: deploy (the default; the artefact's relative paths, ${D1_DATABASE_ID} kept unless an id is
-// given), and, for the maintainer's machine, tools, migrations and migrations-preview (absolute paths
-// of this checkout and the database id from MARKETING_PREVIEW_D1_DATABASE_ID; never committed).
+// given), and, for the maintainer's machine, tools, migrations and, for the preview only,
+// migrations-preview (absolute paths of this checkout and the environment's database id; never
+// committed). They follow the same rules as the deployed configuration, so production's are refused as
+// long as its domain, its texts or its Turnstile widget are placeholders.
 // Usage: node scripts/wrangler-config.ts --environment preview|production --out FILE [--site-origin URL]
-//          [--database-id ID] [--production-database-id ID] [--purpose deploy|tools|migrations|migrations-preview]
-import { readFileSync, writeFileSync } from 'node:fs';
+//          [--database-id ID] [--production-database-id ID] [--preview-database-id ID] [--purpose deploy|tools|migrations|migrations-preview]
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { PREVIEW_ORIGIN } from '../src/config/deployment.ts';
@@ -135,7 +137,7 @@ export function configProblems(config: WranglerConfig, environment: Environment,
   } else {
     if (vars.SITE_ORIGIN !== siteOrigin) problems.push('vars.SITE_ORIGIN must be the site origin of src/config/site.ts on production');
     problems.push(...productionCredentialProblems(vars));
-    if (placeholderLegalInUse()) problems.push('the consent notice or a mail template is a placeholder (legal/notices.json): production needs the reviewed texts (MW.8)');
+    if (placeholderLegalInUse()) problems.push('the consent notice or a mail template is a placeholder (legal/notices.json): production needs the final texts, accepted by the maintainer (MW.8)');
     if (site.siteSitekey !== undefined && isTurnstileTestCredential(site.siteSitekey)) {
       problems.push("the site's Turnstile sitekey is a Cloudflare test key (src/config/waitlist.ts): production needs its own widget's sitekey (MW.6)");
     }
@@ -155,6 +157,8 @@ export interface RenderOptions {
   databaseId?: string;
   /** Production's database id, if one exists: the preview is refused if it names it. */
   productionDatabaseId?: string;
+  /** The preview's database id: production is refused if it names it. */
+  previewDatabaseId?: string;
   purpose?: Purpose;
 }
 
@@ -173,10 +177,10 @@ export function renderConfig(template: Template, options: RenderOptions): { conf
   if (options.databaseId !== undefined && options.productionDatabaseId !== undefined && environment === 'preview' && options.databaseId === options.productionDatabaseId) {
     problems.push('the preview must never bind the production database (MW-D24)');
   }
+  if (options.databaseId !== undefined && environment === 'production' && options.databaseId === options.previewDatabaseId) {
+    problems.push('production must never bind the preview database (MW-D24)');
+  }
   if (purpose !== 'deploy') {
-    // Remote D1 work from the maintainer's machine (the tools, migrations, verification and restore) is
-    // limited to the dedicated preview database until a reviewed step opens production's (MW.5 requirement 6).
-    if (environment !== 'preview') problems.push(`the ${purpose} configuration is for the preview database only (until a reviewed step opens production's)`);
     if (database === undefined || !UUID.test(database.database_id)) problems.push(`the ${purpose} configuration needs the database id (--database-id)`);
     // The maintainer's local configuration: this checkout's paths; never deployed (no assets).
     delete config.assets;
@@ -196,7 +200,7 @@ if (import.meta.main) {
   const { values } = parseArgs({
     options: {
       environment: { type: 'string' }, out: { type: 'string' }, 'site-origin': { type: 'string' }, 'database-id': { type: 'string' },
-      'production-database-id': { type: 'string' }, purpose: { type: 'string', default: 'deploy' },
+      'production-database-id': { type: 'string' }, 'preview-database-id': { type: 'string' }, purpose: { type: 'string', default: 'deploy' },
     },
   });
   const environment = values.environment;
@@ -209,8 +213,11 @@ if (import.meta.main) {
     environment, purpose, ...(values['site-origin'] === undefined ? {} : { siteOrigin: values['site-origin'] }),
     ...(values['database-id'] === undefined ? {} : { databaseId: values['database-id'] }),
     ...(values['production-database-id'] === undefined ? {} : { productionDatabaseId: values['production-database-id'] }),
+    ...(values['preview-database-id'] === undefined ? {} : { previewDatabaseId: values['preview-database-id'] }),
   });
   if (problems.length > 0) {
+    // An earlier rendering must not be mistaken for this one.
+    rmSync(values.out, { force: true });
     for (const problem of problems) console.error(`wrangler-config: ${environment}: ${problem}`);
     process.exit(1);
   }

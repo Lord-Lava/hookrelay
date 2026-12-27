@@ -9,29 +9,23 @@
 // address-hash version (EMAIL_HASH_KEY_SINCE) or of the Time Travel window (TIME_TRAVEL_WINDOW_SINCE,
 // optional: ledger rows that expired under a shorter window are gone), or outside the window. Running
 // `apply` twice with the same export changes nothing more. Prints counts only.
+// Neither command stops at an entry that the keys do not open: a damaged entry is a reason to restore, the
+// export uses no key, and `apply` finds entries by their stored hashes.
 // A failed apply leaves the restore lock (migration 0002) and maintenance mode on (MW.5 requirement 7);
 // running apply again with the same export completes it. `apply` refuses a database whose schema the
 // restore rewound below this code's (a point before a migration): the migrations go first.
-// Usage: node tools/waitlist-restore.ts export --keys FILE --origin URL --out FILE [--config …] [--remote] [--persist-to DIR]
-//        node tools/waitlist-restore.ts apply  --keys FILE --origin URL --export FILE --point ISO-8601 [--config …] [--remote] [--persist-to DIR]
-import { readFileSync, writeFileSync } from 'node:fs';
+// On production: --environment production --remote, first without and then with --execute (./waitlist/approval.ts).
+// Usage: node tools/waitlist-restore.ts export --keys FILE --origin URL --out FILE [--config …] [--environment NAME --remote] [--execute] [--persist-to DIR]
+//        node tools/waitlist-restore.ts apply  --keys FILE --origin URL --export FILE --point ISO-8601 [--config …] [--environment NAME --remote] [--execute] [--persist-to DIR]
+import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { applyAfterRestore, checkRestorePoint, exportForRestore, parseExport } from '../worker/src/restore.ts';
 import { q } from '../worker/src/sql.ts';
-import { COMMON_OPTIONS, main, open, reconcileOrStayClosed, refuseInsideWorkTree, report, requireRunnableSchema, TOOL_USER_AGENT, ToolError } from './waitlist/lib.ts';
+import { approved, CHANGE_OPTIONS } from './waitlist/approval.ts';
+import { main, maintenanceOf, open, optionsOf, privatePath, reconcileOrStayClosed, report, requireRunnableSchema, ToolError, writePrivate } from './waitlist/lib.ts';
 
 /** An export must come from the current maintenance window. */
 const EXPORT_MAX_AGE_MS = 3_600_000;
-
-async function maintenanceOf(origin: string): Promise<boolean> {
-  let body: { maintenance?: unknown };
-  try {
-    body = (await (await fetch(new URL('/api/v1/health', origin), { redirect: 'error', signal: AbortSignal.timeout(10_000), headers: { 'User-Agent': TOOL_USER_AGENT } })).json()) as { maintenance?: unknown };
-  } catch {
-    throw new ToolError('the Worker at --origin did not answer its health check');
-  }
-  return body.maintenance === true;
-}
 
 async function requireMaintenance(origin: string): Promise<void> {
   if (!(await maintenanceOf(origin))) throw new ToolError('the Worker is not in maintenance mode: set MAINTENANCE_MODE first');
@@ -46,13 +40,13 @@ function instant(text: string | undefined, what: string): number {
 await main(async () => {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { ...COMMON_OPTIONS, origin: { type: 'string' }, out: { type: 'string' }, export: { type: 'string' }, point: { type: 'string' } },
+    options: { ...CHANGE_OPTIONS, origin: { type: 'string' }, out: { type: 'string' }, export: { type: 'string' }, point: { type: 'string' } },
   });
   const command = positionals[0];
   if (values.keys === undefined || values.origin === undefined || (command !== 'export' && command !== 'apply')) {
     throw new ToolError('usage: waitlist-restore.ts export|apply --keys FILE --origin URL …');
   }
-  const tool = await open({ config: values.config, keys: values.keys, remote: values.remote, persistTo: values['persist-to'] ?? null });
+  const tool = await open(optionsOf(values));
   let origin: string;
   try {
     origin = new URL(values.origin).origin;
@@ -64,22 +58,34 @@ await main(async () => {
   const d1Now = async () => Number((await q(tool.db, "SELECT CAST(strftime('%s', 'now') AS INTEGER) * 1000 AS now").first<{ now: number }>())!.now);
   if (command === 'export') {
     if (values.out === undefined) throw new ToolError('--out FILE is required');
-    const out = refuseInsideWorkTree(values.out, 'the restore export');
+    const out = privatePath(values.out, 'the restore export', values.environment);
     const exported = await exportForRestore(tool.db, await d1Now());
-    writeFileSync(out, `${JSON.stringify(exported)}\n`, { flag: 'wx', mode: 0o600 });
+    if (!approved(values, `export ${exported.ledger.length} ledger rows`, { ledgerRows: exported.ledger.length, epochs: exported.epochs.length })) return;
+    writePrivate(out, `${JSON.stringify(exported)}\n`, 'the restore export');
     report({ ledgerRows: exported.ledger.length, epochs: exported.epochs.length });
     return;
   }
   if (values.export === undefined) throw new ToolError('--export FILE is required');
-  const exported = parseExport(JSON.parse(readFileSync(refuseInsideWorkTree(values.export, 'the restore export'), 'utf8')));
+  const exported = parseExport(JSON.parse(readFileSync(privatePath(values.export, 'the restore export', values.environment), 'utf8')));
   const point = instant(values.point, '--point');
   const hashSince = instant(tool.vars.EMAIL_HASH_KEY_SINCE, 'EMAIL_HASH_KEY_SINCE (wrangler vars)');
   const windowSince = tool.vars.TIME_TRAVEL_WINDOW_SINCE === undefined ? 0 : instant(tool.vars.TIME_TRAVEL_WINDOW_SINCE, 'TIME_TRAVEL_WINDOW_SINCE (wrangler vars)');
-  const now = await d1Now();
-  checkRestorePoint(point, Math.max(hashSince, windowSince), now, tool.config.retention.timeTravelMs);
-  if (exported.exportedAt < point) throw new ToolError('the export is older than the restore point');
-  if (now - exported.exportedAt > EXPORT_MAX_AGE_MS) throw new ToolError('the export is more than an hour old: export again in this maintenance window');
-  await requireRunnableSchema(tool.db);
+  /** Every condition of `apply`; returns D1's time. */
+  const ready = async (): Promise<number> => {
+    const now = await d1Now();
+    checkRestorePoint(point, Math.max(hashSince, windowSince), now, tool.config.retention.timeTravelMs);
+    if (exported.exportedAt < point) throw new ToolError('the export is older than the restore point');
+    if (now - exported.exportedAt > EXPORT_MAX_AGE_MS) throw new ToolError('the export is more than an hour old: export again in this maintenance window');
+    await requireRunnableSchema(tool.db);
+    return now;
+  };
+  let now = await ready();
+  if (!approved(values, `apply ${exported.ledger.length} ledger rows`, { ledgerRows: exported.ledger.length, epochs: exported.epochs.length, point: new Date(point).toISOString() })) return;
+  if (values.environment === 'production') {
+    // The question may have waited: everything has to hold still.
+    await requireMaintenance(origin);
+    now = await ready();
+  }
   const counts = await reconcileOrStayClosed(() => applyAfterRestore(tool.db, tool.config, exported, point, now));
   const { cleanup, ...rest } = counts;
   report({ ...rest, ...Object.fromEntries(Object.entries(cleanup).map(([table, n]) => [`cleanup_${table}`, n])) });

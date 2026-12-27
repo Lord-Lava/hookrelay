@@ -4,7 +4,7 @@
 // capture transport or a challenge stub on the production origin (MW.4 criterion 5), key versions
 // whose prefix is not the environment's (MW-D24), a ledger period shorter than the D1 Time Travel
 // window plus one day (ADR-042 decision 10), or a retention period over its ceiling (MW-Q15). Real mail
-// (MW.6) runs on production only, and production stays closed until its domain, its reviewed texts, the
+// (MW.6) runs on production only, and production stays closed until its domain, its final texts, the
 // provider's credentials and the sender's name, postal address and reply address are all there.
 // Values are never logged; an invalid configuration is reported by a code only.
 import { siteOrigin as PRODUCTION_ORIGIN } from '../../src/config/site.ts';
@@ -285,9 +285,15 @@ export function productionMailProblems(env: Readonly<Record<string, unknown>>): 
   return problems;
 }
 
+/**
+ * Who builds the configuration. The maintainer's tools send no mail and check no challenge, so they need
+ * neither the mail's nor Turnstile's secrets, and none has to be in their key file.
+ */
+export type Scope = 'worker' | 'tools';
+
 /** The mail settings of a checked environment: production's from its secrets, or the test values of the others. */
-async function mailSettings(env: Env, environment: Environment, transport: MailTransportName): Promise<Pick<Config, 'resend' | 'providerEventsKey' | 'senderIdentity'>> {
-  if (transport === 'capture') return { resend: null, providerEventsKey: null, senderIdentity: TEST_IDENTITY };
+async function mailSettings(env: Env, environment: Environment, transport: MailTransportName, scope: Scope): Promise<Pick<Config, 'resend' | 'providerEventsKey' | 'senderIdentity'>> {
+  if (transport === 'capture' || scope === 'tools') return { resend: null, providerEventsKey: null, senderIdentity: TEST_IDENTITY };
   const apiKey = text(env, 'RESEND_API_KEY');
   const secret = webhookSecretBytes(text(env, 'PROVIDER_EVENTS_KEY') ?? '');
   if (apiKey === null || secret === null) throw new ConfigError('missing_mail_provider_credentials');
@@ -297,7 +303,7 @@ async function mailSettings(env: Env, environment: Environment, transport: MailT
   return { resend: { apiKey, baseUrl: RESEND_API }, providerEventsKey, senderIdentity };
 }
 
-/** What only the repository can change: the production origin and whether the reviewed texts are in. Tests pass their own. */
+/** What only the repository can change: the production origin and whether the final texts, accepted by the maintainer, are in. Tests pass their own. */
 export interface ReleaseFacts {
   productionOrigin: string;
   placeholderLegal: boolean;
@@ -394,16 +400,16 @@ export function checkVars(env: Env, facts: ReleaseFacts = releaseFacts()): { env
 }
 
 /** Builds and checks the configuration; `facts` differ from the repository's own in tests only. */
-export async function buildConfig(env: Env, facts: ReleaseFacts = releaseFacts()): Promise<Config> {
+export async function buildConfig(env: Env, facts: ReleaseFacts = releaseFacts(), scope: Scope = 'worker'): Promise<Config> {
   if (text(env, 'ENVIRONMENT') === 'production') {
     const problems = productionCredentialProblems(env);
     if (problems.length > 0) throw new ConfigError(problems[0]!);
   }
   const vars = checkVars(env, facts);
   if (vars.environment === 'production') {
-    // No real sign-up before the reviewed texts (MW-Q27): production refuses placeholder notices and templates.
+    // No real sign-up before the final texts, accepted by the maintainer (MW-Q27): production refuses placeholder notices and templates.
     if (facts.placeholderLegal) throw new ConfigError('placeholder_legal_on_production');
-    const problems = productionMailProblems(env);
+    const problems = scope === 'tools' ? [] : productionMailProblems(env);
     if (problems.length > 0) throw new ConfigError(problems[0]!);
   }
   const prefix = PREFIX[vars.environment];
@@ -415,7 +421,7 @@ export async function buildConfig(env: Env, facts: ReleaseFacts = releaseFacts()
   const bucket = fromBase64Url(text(env, 'RATE_BUCKET_KEY') ?? '');
   if (bucket === null || bucket.length !== 32) throw new ConfigError('invalid_rate_bucket_key');
   const turnstileSecret = text(env, 'TURNSTILE_SECRET');
-  if (vars.verifier === 'turnstile' && turnstileSecret === null) throw new ConfigError('missing_turnstile_secret');
+  if (scope === 'worker' && vars.verifier === 'turnstile' && turnstileSecret === null) throw new ConfigError('missing_turnstile_secret');
   const maintenance = text(env, 'MAINTENANCE_MODE');
   if (maintenance !== null && maintenance !== 'on' && maintenance !== 'off') throw new ConfigError('invalid_maintenance_mode');
   return {
@@ -424,7 +430,7 @@ export async function buildConfig(env: Env, facts: ReleaseFacts = releaseFacts()
     siteHost: vars.siteOrigin.hostname,
     maintenance: maintenance === 'on',
     mailTransport: vars.transport,
-    ...await mailSettings(env, vars.environment, vars.transport),
+    ...await mailSettings(env, vars.environment, vars.transport, scope),
     challengeVerifier: vars.verifier,
     turnstileSecret,
     emailHashKeys: await importRing(hashRing, hmacKey),

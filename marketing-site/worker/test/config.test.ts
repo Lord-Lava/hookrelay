@@ -159,6 +159,18 @@ describe('real mail on production', () => {
     assert.ok(config.providerEventsKey !== null);
   });
 
+  test('givenOnlyTheKeyRings_whenProductionLoaded_thenEnoughForTheToolsAndNeverForTheWorker', async () => {
+    const none = { ...Object.fromEntries(Object.keys(MAIL_SECRETS()).map((name) => [name, undefined])), TURNSTILE_SECRET: undefined };
+    const tools = await buildConfig(production(none), FINAL, 'tools');
+    assert.deepEqual([tools.environment, tools.resend, tools.providerEventsKey, tools.turnstileSecret], ['production', null, null, null]);
+    assert.equal(await productionCode(none), 'missing_resend_api_key');
+    // Everything else still holds for the tools.
+    const code = (change: Record<string, unknown>, facts = FINAL) => buildConfig(production({ ...none, ...change }), facts, 'tools').then(() => null, (error: unknown) => (error instanceof ConfigError ? error.code : 'other'));
+    assert.equal(await code({}, { ...FINAL, placeholderLegal: true }), 'placeholder_legal_on_production');
+    assert.equal(await code({ CAPTURE_KEYS: '{}' }), 'capture_keys_on_production');
+    assert.equal(await code({ EMAIL_ENC_KEYS: undefined }), 'missing_email_enc_keys');
+  });
+
   test('givenTheRepositoryAsItIs_whenProductionLoadedWithEverySecret_thenStillClosedByTheDomainAndTheTexts', async () => {
     const { siteOrigin } = await import('../../src/config/site.ts');
     assert.equal(await asyncCode(production({ SITE_ORIGIN: siteOrigin })), 'placeholder_origin_on_production');

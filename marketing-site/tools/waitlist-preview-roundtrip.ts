@@ -11,14 +11,13 @@ import { CURRENT_FORM, CURRENT_NOTICE } from '../worker/src/legal.generated.ts';
 import { PREVIEW_DOMAIN } from '../worker/src/config.ts';
 import { emailHash } from '../worker/src/subjects.ts';
 import { api, capturedMail, linksOf } from './waitlist/capture.ts';
-import { COMMON_OPTIONS, main, open, ToolError } from './waitlist/lib.ts';
+import { COMMON_OPTIONS, main, open, optionsOf, ToolError } from './waitlist/lib.ts';
 
 await main(async () => {
   const { values } = parseArgs({ options: { ...COMMON_OPTIONS, origin: { type: 'string' }, 'challenge-token': { type: 'string' } } });
   if (values.keys === undefined || values.origin === undefined) throw new ToolError('--keys FILE and --origin URL are required');
   const origin = new URL(values.origin).origin;
-  const tool = await open({ config: values.config, keys: values.keys, remote: values.remote, persistTo: values['persist-to'] ?? null });
-  if (tool.config.environment === 'production') throw new ToolError('the round trip runs against the local or preview Worker only');
+  const tool = await open({ ...optionsOf(values), previewOnly: 'the round trip' });
   if (origin !== tool.config.siteOrigin) throw new ToolError('--origin is not the site origin of the configuration');
   // The preview accepts example.com addresses only (decision row 370); a local Worker the test TLDs.
   const address = `roundtrip-${toHex(randomBytes(6))}@${tool.config.environment === 'preview' ? PREVIEW_DOMAIN : 'roundtrip.test'}`;
