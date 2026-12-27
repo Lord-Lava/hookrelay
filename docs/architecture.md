@@ -419,9 +419,9 @@ still registers it as the only controller advice. `Problems` stays in `common` a
 (`docs/testing.md`, "Import hygiene"). The `api` package may depend on feature exception types and
 on `common`; no feature package depends on it.
 
-**Amendment (staging game day 3, defect R9.2-GD3-GD1-POOL, 2026-12-27).** *Status: proposed with the
-fix.* Admission's two writes, the project's charge in `project_request_limits` and the sampled
-`api_keys.last_used_at`, commit asynchronously. This replaces the R5.3 amendment's "the project
+**Amendment (staging game day 3, defect R9.2-GD3-GD1-POOL, 2026-12-27).** *Status:
+Accepted (maintainer, 2026-12-27).* Admission's two writes, the project's charge in
+`project_request_limits` and the sampled `api_keys.last_used_at`, commit asynchronously. This replaces the R5.3 amendment's "the project
 rate-limit UPSERT is unchanged".
 
 *Context.* Every request of a project writes the project's one limiter row, and once per sampling
@@ -453,8 +453,14 @@ request (https://www.postgresql.org/docs/18/wal-async-commit.html).
 while it does. A sustained slowdown can therefore still empty the pool and give 503s to every
 tenant: at 20 requests per second, commits of 1.5 to 2.2 s need about 30 to 44 connections for the
 events alone, and the pool has 24. So this amendment does not show that game day criterion 1 passes;
-that needs a new run. Why commits were slow on staging is not established (disk, checkpoint load and
-VM limits are candidates), and this amendment does not change it.
+that needs a new run.
+
+*Why commits were slow.* In GD-1 the data disk was at its IOPS limit: Azure's metrics show 100 % of
+its IOPS consumed from 22:31Z to 22:34Z, 498 to 586 writes per second and a latency of 40 to 66 ms
+(1.2 to 1.6 ms idle), with CPU at 35 to 39 % and disk bandwidth at 12 to 18 %. The disk is an E6
+Standard SSD (up to 500 IOPS, 600 in bursts). In GD-3 the disk is the likely cause too, but the
+per-minute averages do not show it saturated in the minutes of the stalls. This amendment removes the
+wait for the admission writes' flushes; it does not lift the disk's limit.
 
 *Rejected.* A `lock_timeout` on the charge: it turns a wait into a 503 and removes no wait. A longer
 connection timeout or a larger pool alone: the row would still pass one request per flush. An
@@ -3345,16 +3351,17 @@ plain-text lines under the local profile).
 
 ### Amendment: readiness asks PostgreSQL, not the pool (staging game day 3, defect R9.2-GD3-GD1-POOL, 2026-12-27)
 
-*Status: proposed with the fix.* The group stays `readinessState,db` (D-11, X-17); what `db` checks
+*Status: Accepted (maintainer, 2026-12-27).* The group stays `readinessState,db` (D-11, X-17); what `db` checks
 changes.
 
 **Context.** Spring Boot's `db` indicator borrows a pooled connection. With all connections in use
 for longer than `connection-timeout` (2 s) it reports `DOWN` although PostgreSQL answers. Caddy
 routes only to a ready upstream and probes every 5 s (ADR-024), so one such probe makes the edge
-answer 503 to every request of every tenant until the next probe succeeds. In game day 3's GD-3,
-115 requests at 20 per second were answered 503 within 6 s while the pool counted 7 timeouts. Only
-the edge's own 503 accounts for so many answers in the code; which component sent each one is still
-to be confirmed from the run's exports.
+answer 503 to every request of every tenant until the next probe succeeds. In game day 3's GD-3, 115
+requests were answered 503. Four of them took 2 s, the pool's timeout, and the backend logged exactly
+four. The other 111 came back in 1 to 10 ms, within 4 s, and the backend logged none of them: the edge
+sent them. The failed probe itself was not recorded: the host's own samples, about 6 s apart, read
+readiness 200 just before and just after those answers.
 
 **Decision.** `config.DatabaseHealthIndicator` (bean `dbHealthIndicator`, which replaces Boot's)
 opens one session per probe with the pool's URL, credentials and driver properties, and closes it.
