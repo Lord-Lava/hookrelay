@@ -322,7 +322,7 @@ export NPM_CONFIG_USERCONFIG=/dev/null ASTRO_TELEMETRY_DISABLED=1
 npm ci --ignore-scripts
 npm run build                 # dist/ (llms.txt only while indexing is on) and the CSP check of every page
 npm run typecheck             # astro check and tsc
-npm run gates                 # copy, forbidden, programme, code, glyphs, llms.txt, publication, metadata, ledger, links, CSP, lock, manifest
+npm run gates                 # copy, forbidden, programme, code, glyphs, llms.txt, publication, metadata, ledger, links, CSP, lock, manifest, secrets
 npm run screenshots:test      # the build with the dashboard screenshots switched on (fixture images)
 npm run rebrand               # the rebrand rehearsal (a sentinel-brand build)
 npm run check:deployment      # the deploy gate: fails on a placeholder origin or contact, or an unapproved contact
