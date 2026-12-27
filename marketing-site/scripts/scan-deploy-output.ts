@@ -2,8 +2,8 @@
 // nothing the deploy workflow keeps or prints may hold a secret value or a token-bearing path. It
 // fails on a manage or one-click link token (also as an unsubscribe path), a confirmation, follow-up
 // or challenge token, a captured mail (its link fragments and unsubscribe headers), a key-ring entry, a
-// bearer credential, a Cloudflare token assignment, a private key, a Turnstile secret, an e-mail address
-// outside the reserved test domains, and any value
+// bearer credential, a Cloudflare token assignment, a private key, a Turnstile secret, the mail provider's
+// API key or event-signing secret, an e-mail address outside the reserved test domains, and any value
 // listed in a sentinel file. Files, directories (recursively) and tar archives are read; known binary
 // formats are skipped. Each finding is printed as its file and category only, never the match.
 // Trivy's secret scanner (scripts/marketing-site-secret-scan.sh) runs beside it on the artefact.
@@ -25,6 +25,8 @@ export const RULES: readonly { category: string; pattern: RegExp }[] = [
   { category: 'cloudflare-token-assignment', pattern: /\b(?:CLOUDFLARE_API_TOKEN|MARKETING_CF_API_TOKEN|CF_API_TOKEN)\s*[=:]\s*["']?[A-Za-z0-9_-]{20,}/ },
   { category: 'private-key', pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
   { category: 'turnstile-secret', pattern: /\b0x4[A-Za-z0-9_-]{31,}\b/ },
+  { category: 'mail-provider-key', pattern: /\bre_[A-Za-z0-9]{6,}_?[A-Za-z0-9]{16,}\b/ },
+  { category: 'event-signing-secret', pattern: /\bwhsec_[A-Za-z0-9+/]{20,}/ },
 ];
 
 /** Domains an address may name in a deploy output: the reserved test domains and GitHub's noreply addresses. */

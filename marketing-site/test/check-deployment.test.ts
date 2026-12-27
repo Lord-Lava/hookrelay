@@ -50,6 +50,7 @@ interface Fixture {
   /** Mutates a static response's headers. */
   tamper?: (pathname: string, headers: Headers) => void;
   submitStatus?: number;
+  eventStatus?: number;
   sitekey?: string;
 }
 
@@ -81,6 +82,10 @@ function fakeDeployment(fixture: Fixture, origin: string): typeof fetch {
     if (url.pathname.startsWith('/api/')) {
       const api = new Headers(API_HEADERS);
       if (url.pathname === '/api/v1/health') return new Response(fixture.health, { status: fixture.health.includes('"ok"') ? 200 : 503, headers: api });
+      if (url.pathname === '/api/v1/provider-events' && method === 'POST') {
+        const status = fixture.eventStatus ?? (origin === ORIGIN ? 404 : 401);
+        return new Response('{}', { status, headers: api });
+      }
       if (url.pathname === '/api/v1/waitlist' && method === 'POST') {
         const body = JSON.parse(String(init?.body)) as { email: string; challengeToken: string; noticeVersion: string; formVersion: string };
         // The form's own current versions, as the served form sends them.
@@ -198,6 +203,13 @@ describe('the post-deploy check, production (fixtures; the production Worker com
     assertFails(await run('production', { site: fixtureSite({ sitekey: '0x4AAAAAAAexampleSitekey', banner: false }) }, { ...PRODUCTION_VARS, MANAGE_LINK_KEY_ID: 'prev-1' }), /key-version ids are prod-/);
     assertFails(await run('production', { site: fixtureSite({ sitekey: '0x4AAAAAAAexampleSitekey', banner: false }) }, { ...PRODUCTION_VARS, CAPTURE_KEY_ID: 'prod-1' }), /no capture ring on production/);
     assertFails(await run('production', { site: fixtureSite({ sitekey: '0x4AAAAAAAexampleSitekey', banner: false }) }, { ...PRODUCTION_VARS, TURNSTILE_SITEKEY: '1x00000000000000000000AA' }), /test credential in production vars/);
+  });
+
+  test('givenWorkerThatDoesNotRefuseAnUnsignedEvent_whenChecked_thenFails', async () => {
+    const site = fixtureSite({ sitekey: '0x4AAAAAAAAAAAAAAAAAAAAA', banner: false });
+    // 404 on production: the Worker runs without its mail provider. 200 anywhere: it accepts anything.
+    assertFails(await run('production', { site, eventStatus: 404 }), /unsigned provider event/);
+    assertFails(await run('preview', { site: fixtureSite(), eventStatus: 200 }), /unsigned provider event/);
   });
 
   test('givenProductionCheck_whenRun_thenNoSubmissionIsMade', async () => {

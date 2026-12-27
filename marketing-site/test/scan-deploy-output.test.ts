@@ -27,6 +27,9 @@ const SENTINELS: [string, string][] = [
   ['cloudflare-token-assignment', 'CLOUDFLARE_API_TOKEN=abcdefghijklmnopqrstuvwx0123'],
   ['private-key', '-----BEGIN PRIVATE KEY-----'],
   ['turnstile-secret', 'secret=0x4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'],
+  // Built at run time, so that no text of a key's shape is committed.
+  ['mail-provider-key', `RESEND_API_KEY: ${['re', 'AbCdEf12', 'x'.repeat(24)].join('_')}`],
+  ['event-signing-secret', `PROVIDER_EVENTS_KEY=${['whsec', 'A'.repeat(32)].join('_')}`],
   // What Wrangler prints after an authentication error (an account named after the user's address).
   ['email-address', `| ${outside('person.name', 'mail-provider-sentinel.dev')}'s Account | *** |`],
   ['email-address', `You are logged in with an OAuth Token, associated with the email ${outside('someone', 'company-sentinel.co.uk')}.`],
