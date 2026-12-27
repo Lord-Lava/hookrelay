@@ -10,6 +10,8 @@
 //   6. the restore procedure around a stand-in for Time Travel (criterion 6, PRIV-9);
 //   7. real mail against a fake provider on loopback (MW.6): every class of answer, the hold, the
 //      idempotency key, and the provider's signed events, on workerd's own fetch, streams and WebCrypto;
+//   8. the maintainer's tools on production (MW.6), in a rehearsal copy whose Wrangler keeps to a local
+//      database (test/production-site.ts): set-up, dry runs, typed approvals and the restore on D1;
 // and for MW.5: the maintainer's preview migration commands (configurations rendered by
 // scripts/wrangler-config.ts, --local in place of --remote) and the D1 verification tool on D1 itself.
 // It generates fresh random keys in a private temporary directory of its own, which it removes when it
@@ -24,6 +26,7 @@ import { dumpRows, dumpSchema } from '../worker/test/schema.ts';
 import { randomBytes, toBase64Url, toHex } from '../worker/src/crypto.ts';
 import { SENDER_ADDRESS, sender } from '../worker/src/mail.ts';
 import { signedEvent } from '../worker/test/provider.ts';
+import { entrySql, healthStub, PREVIEW_ID, PRODUCTION_ID, PRODUCTION_ORIGIN, productionSite, renderProduction, runTool, type Keys } from '../test/production-site.ts';
 import { FakeMailProvider } from './lib/fake-mail-provider.ts';
 
 const SITE = path.resolve(import.meta.dirname, '..');
@@ -295,6 +298,95 @@ async function realMail(local: Record<string, unknown>): Promise<void> {
   }
 }
 
+/** 8. The first production set-up and every production tool, with `--remote` answered by a local D1. */
+async function productionTools(): Promise<void> {
+  const home = path.join(WORK, 'production');
+  const state = path.join(home, 'state');
+  mkdirSync(home);
+  const site = productionSite(home, `
+import { spawnSync } from 'node:child_process';
+const args = process.argv.slice(2);
+if (args[1] === 'info') {
+  console.log('{"uuid":"${PRODUCTION_ID}","name":"waitlist"}');
+  process.exit(0);
+}
+if (!args.includes('--remote')) throw new Error('production is remote only');
+const local = args.flatMap((arg) => (arg === '--remote' ? ['--local', '--persist-to', ${JSON.stringify(state)}] : [arg]));
+process.exitCode = spawnSync(${JSON.stringify(WRANGLER)}, local, { stdio: 'inherit' }).status ?? 1;
+`);
+  const env = {
+    CI: '1', WRANGLER_SEND_METRICS: 'false', HOME: WORK, XDG_CONFIG_HOME: path.join(WORK, '.config'),
+    MARKETING_PRODUCTION_D1_DATABASE_ID: PRODUCTION_ID, MARKETING_PREVIEW_D1_DATABASE_ID: PREVIEW_ID,
+  };
+  const config = renderProduction(site, 'tools', path.join(home, 'wrangler.production-tools.json'));
+  const migrations = renderProduction(site, 'migrations', path.join(home, 'wrangler.production-migrations.json'));
+  const shim = path.join(site, 'deploy', 'node_modules', '.bin', 'wrangler');
+  const remote = (args: string[]) => execFileSync(shim, [...args, '--remote'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } });
+  const query = (sql: string) => {
+    const output = remote(['d1', 'execute', 'waitlist', '--config', migrations, '--json', '--command', sql]);
+    return (JSON.parse(output.slice(output.indexOf('['))) as { results: Record<string, unknown>[] }[])[0]!.results;
+  };
+  const count = (table: string) => Number(query(`SELECT count(*) AS n FROM ${table}`)[0]!.n);
+
+  remote(['d1', 'migrations', 'apply', 'waitlist', '--config', migrations]);
+  check('givenProductionMigrationCommand_whenApplied_thenTheSchemaWithoutTheCaptureSink',
+    dumpRows(query('SELECT type, name, sql FROM sqlite_master') as { type: unknown; name: unknown; sql: unknown }[]) === readFileSync(path.join(SITE, 'worker', 'schema.snapshot.sql'), 'utf8'));
+  const keyDirectory = path.join(home, 'keys');
+  execFileSync(process.execPath, [path.join(site, 'tools', 'waitlist-keygen.ts'), '--environment', 'production', '--out', keyDirectory], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const keyFile = path.join(keyDirectory, 'keys.json');
+  const keys = JSON.parse(readFileSync(keyFile, 'utf8')) as Keys;
+
+  let printed = '';
+  const logs = path.join(home, 'logs');
+  /** One production tool; with `typed`, at a terminal and with --execute. */
+  const production = (name: string, args: string[], options: { typed?: string; input?: string } = {}) => {
+    const result = runTool({
+      // Wrangler's own log directory: the tools must leave it empty.
+      site, tool: name, env: { ...env, NODE_OPTIONS: `--import=${healthStub(home)}`, WAITLIST_MAINTENANCE: name === 'waitlist-restore.ts' ? 'on' : 'off', WRANGLER_LOG_PATH: logs },
+      args: [...args, ...(name === 'waitlist-d1-verify.ts' ? [] : ['--keys', keyFile]), '--config', config, '--environment', 'production', '--remote', ...(options.typed === undefined ? [] : ['--execute'])], ...options,
+    });
+    printed += result.stdout + result.stderr;
+    return result;
+  };
+  const verified = production('waitlist-d1-verify.ts', [], { typed: 'verify on production' });
+  check('givenApprovedVerification_whenRunOnProductionsD1_thenEveryCheckPasses', verified.status === 0 && verified.stdout.match(/"result":"PASS"/g)?.length === 4);
+  const [stays, leaves] = [`stays-${toHex(randomBytes(4))}@integration.test`, `leaves-${toHex(randomBytes(4))}@integration.test`] as [string, string];
+  for (const email of [stays, leaves]) query(await entrySql(keys, email));
+  const status = production('waitlist-status.ts', []);
+  check('givenProductionStatus_whenRunOnD1_thenCounts', status.stdout === '{"entry_confirmed":2,"suppressed_all":0}\n', status.stdout || status.stderr);
+  const leads = path.join(home, 'leads.csv');
+  const exported = production('waitlist-export.ts', ['--out', leads], { typed: 'export 2 on production' });
+  check('givenApprovedExport_whenRunOnD1_thenEveryAddressDecryptedIntoAPrivateFile', exported.status === 0 && [stays, leaves].every((email) => readFileSync(leads, 'utf8').includes(email)) && (statSync(leads).mode & 0o777) === 0o600);
+  const revoked = production('waitlist-revoke.ts', [], { typed: 'revoke 1 on production', input: stays });
+  check('givenApprovedRevocation_whenRunOnD1_thenOneEpochMoved', revoked.status === 0 && Number(query('SELECT sum(manage_epoch) AS n FROM waitlist_entry')[0]!.n) === 3);
+  const sent = production('waitlist-send.ts', ['--template', 'beta-update-t1-placeholder'], { typed: 'send 2 on production' });
+  check('givenApprovedSend_whenRunOnD1_thenQueued', sent.status === 0 && sent.stdout.includes('{"queued":2}') && count('email_outbox') === 2);
+
+  // The restore, with a copy of the local state as Time Travel's stand-in.
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  cpSync(state, `${state}-point`, { recursive: true });
+  const point = new Date().toISOString();
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  const dryRun = production('waitlist-erase.ts', [], { input: leaves });
+  check('givenDryRunOfAnErasure_whenRunOnD1_thenNothingErased', dryRun.stdout === '{"dryRun":true,"entriesToErase":1,"entriesUnreadable":0}\n' && count('waitlist_entry') === 2);
+  const erased = production('waitlist-erase.ts', [], { typed: 'erase 1 on production', input: leaves });
+  check('givenApprovedErasure_whenRunOnD1_thenEntryAndItsMailGone', erased.status === 0 && count('waitlist_entry') === 1 && count('email_outbox') === 1 && count('withdrawal_ledger') === 1);
+  const file = path.join(home, 'restore.json');
+  const ledger = production('waitlist-restore.ts', ['export', '--origin', PRODUCTION_ORIGIN, '--out', file], { typed: 'export 1 ledger rows on production' });
+  rmSync(state, { recursive: true, force: true });
+  cpSync(`${state}-point`, state, { recursive: true });
+  const back = count('waitlist_entry');
+  const applied = production('waitlist-restore.ts', ['apply', '--origin', PRODUCTION_ORIGIN, '--export', file, '--point', point], { typed: 'apply 1 ledger rows on production' });
+  check('givenRestoreBeforeAnErasure_whenAppliedOnProductionsD1_thenErasedAgainAndNoMailLeft', ledger.status === 0 && back === 2 && applied.status === 0 && count('waitlist_entry') === 1
+    && Number(query("SELECT count(*) AS n FROM email_outbox WHERE status IN ('pending', 'sending')")[0]!.n) === 0 && count('restore_lock') === 0, `back=${back} apply=${applied.status}`);
+  check('givenProductionTools_whenRunOnRealWrangler_thenNoLogFile', !existsSync(logs));
+  // The control: Wrangler does write there when the tools' setting is missing.
+  execFileSync(WRANGLER, ['d1', 'execute', 'waitlist', '--local', '--persist-to', state, '--config', config, '--json', '--command', 'SELECT 1'], { stdio: 'ignore', env: { ...process.env, ...env, WRANGLER_LOG_PATH: logs } });
+  check('givenWranglerWithoutTheSetting_whenRun_thenALogFile', existsSync(logs) && readdirSync(logs).length > 0);
+  const values = Object.values(keys).flatMap((value) => (typeof value === 'string' ? [value] : Object.values(value)));
+  check('givenProductionTools_whenTheirOutputScanned_thenNoAddressAndNoKey', !printed.includes('@') && values.every((value) => !printed.includes(value)));
+}
+
 async function main(): Promise<void> {
   if (!existsSync(path.join(SITE, 'dist', '_headers'))) throw new Error('build the site first (npm run build)');
   if (!existsSync(WRANGLER)) throw new Error('install marketing-site/deploy first (npm ci --ignore-scripts)');
@@ -518,6 +610,7 @@ async function main(): Promise<void> {
   check('givenWorkerLogLines_whenScanned_thenNoAddressTokenOrPath', own.length > 10 && own.every((line) => !line.includes('@') && !line.includes('u1.') && !line.includes('m1.') && !line.includes('/api/')), `lines=${own.length}`);
 
   await realMail(local);
+  await productionTools();
 }
 
 try {
