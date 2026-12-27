@@ -229,6 +229,43 @@ describe('real mail on production', () => {
   });
 });
 
+// ==================== THE COUNTRY LIST AND THE TEST COUNTRY (MW.8) ====================
+
+describe('the countries of new sign-ups', () => {
+  test('givenCommittedList_whenChecked_thenInTheConfigurationOfEveryEnvironment', async () => {
+    const listed = { countries: ['AU', 'BT', 'HK', 'IN', 'US'], unknownCountry: 'refuse' };
+    assert.deepEqual(checkVars(local.vars as unknown as Env).countries, listed);
+    assert.deepEqual((await buildConfig(production(), FINAL)).countries, listed);
+  });
+
+  test('givenAnotherList_whenChecked_thenNothingElseHasToChange', () => {
+    const facts = { ...FINAL, countryRules: { countries: ['LK', 'NP'], unknownCountry: 'accept' } };
+    assert.deepEqual(checkVars(local.vars as unknown as Env, facts).countries, facts.countryRules);
+  });
+
+  test('givenBrokenOrEmptyList_whenLoaded_thenTheWorkerRefusesToServe', async () => {
+    for (const countryRules of [{ countries: [], unknownCountry: 'refuse' }, { countries: ['UK'], unknownCountry: 'refuse' }, { countries: ['IN'] }, null, []]) {
+      assert.equal(await productionCode({}, { ...FINAL, countryRules }), 'invalid_waitlist_countries', JSON.stringify(countryRules));
+    }
+  });
+
+  test('givenTestCountryHeaderOnProduction_whenLoaded_thenRefusedWhateverItsValue', async () => {
+    for (const value of ['on', 'off', '', 'false']) assert.equal(await productionCode({ COUNTRY_TEST_HEADER: value }), 'country_test_header_on_production', value);
+    assert.equal((await buildConfig(production(), FINAL)).testCountryHeader, false);
+  });
+
+  test('givenTestCountryHeaderElsewhere_whenChecked_thenOnOrAbsentOnly', () => {
+    const preview = { ...local.vars, ENVIRONMENT: 'preview', SITE_ORIGIN: 'https://marketing-preview.example.workers.dev', CHALLENGE_VERIFIER: 'turnstile' };
+    for (const vars of [local.vars, preview]) {
+      const without: Record<string, string> = { ...vars };
+      delete without.COUNTRY_TEST_HEADER;
+      assert.equal(checkVars(without as unknown as Env).testCountryHeader, false);
+      assert.equal(checkVars({ ...without, COUNTRY_TEST_HEADER: 'on' } as unknown as Env).testCountryHeader, true);
+      assert.equal(code(() => checkVars({ ...without, COUNTRY_TEST_HEADER: 'yes' } as unknown as Env)), 'invalid_country_test_header');
+    }
+  });
+});
+
 describe('the provider outside production', () => {
   const localProvider = { ...local.vars, MAIL_TRANSPORT: 'resend', RESEND_API_KEY: `re_test_${'a'.repeat(24)}`, RESEND_BASE_URL: 'http://127.0.0.1:8790' };
 

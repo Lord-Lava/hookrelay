@@ -65,6 +65,7 @@
     "vars": {
       "ENVIRONMENT": "preview",
       "MAIL_TRANSPORT": "capture",
+      "COUNTRY_TEST_HEADER": "on",
       "SITE_ORIGIN": "${SITE_ORIGIN}",
       "EMAIL_HASH_KEY_ID": "prev-1",
       "EMAIL_ENC_KEY_ID": "prev-1",

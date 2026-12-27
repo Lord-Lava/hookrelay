@@ -28,7 +28,10 @@ paths:
         The answer is byte-identical for a new, pending, confirmed or unsubscribed address. A filled
         honeypot (company) is answered 202 and nothing is stored. mailDelayed is true while the global
         send budget was already spent by the complete hours before the current one (the same for every
-        address, and unchanged by any submission of the current hour).
+        address, and unchanged by any submission of the current hour). Only this route looks at the country
+        that the hosting platform reports for the request. One that is not on the published list answers
+        403 country-not-open, and an unreported one 403 country-unknown, before the body is read: nothing is
+        stored, and the answer is the same for every address. Every other route works from everywhere.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -54,7 +57,7 @@ paths:
           x-codes: [invalid-request, invalid-email, unknown-notice-version]
         '403':
           $ref: '#/components/responses/Problem'
-          x-codes: [challenge-failed, origin-rejected]
+          x-codes: [challenge-failed, country-not-open, country-unknown, origin-rejected]
         '409':
           $ref: '#/components/responses/Problem'
           x-codes: [idempotency-key-reused]

@@ -8,6 +8,7 @@
 // provider's credentials and the sender's name, postal address and reply address are all there.
 // Values are never logged; an invalid configuration is reported by a code only.
 import { siteOrigin as PRODUCTION_ORIGIN } from '../../src/config/site.ts';
+import { listedCountryRules, parseCountryRules, type CountryRules } from '../../src/config/waitlist-countries.ts';
 import { isTurnstileTestCredential } from './challenge.ts';
 import { aesKey, fromBase64Url, hmacKey } from './crypto.ts';
 import type { D1Database, Fetcher, RateLimit } from './platform.ts';
@@ -98,6 +99,10 @@ export interface Config {
   rateBucketKey: CryptoKey;
   retention: Retention;
   budgets: Budgets;
+  /** Whose sign-ups are taken (src/config/waitlist-countries.json). */
+  countries: CountryRules;
+  /** Whether a tester may name a country (src/country.ts); never on production. */
+  testCountryHeader: boolean;
 }
 
 export type MailTransportName = 'capture' | 'resend';
@@ -303,15 +308,17 @@ async function mailSettings(env: Env, environment: Environment, transport: MailT
   return { resend: { apiKey, baseUrl: RESEND_API }, providerEventsKey, senderIdentity };
 }
 
-/** What only the repository can change: the production origin and whether the final texts, accepted by the maintainer, are in. Tests pass their own. */
+/** What only the repository can change: the production origin, whether the final texts, accepted by the maintainer, are in, and the country list. Tests pass their own. */
 export interface ReleaseFacts {
   productionOrigin: string;
   placeholderLegal: boolean;
+  /** The committed list when absent. */
+  countryRules?: unknown;
 }
 const releaseFacts = (): ReleaseFacts => ({ productionOrigin: PRODUCTION_ORIGIN, placeholderLegal: placeholderLegalInUse() });
 
 /** Checks the vars alone (no key material): the part a test or a deploy check can run on a wrangler file. */
-export function checkVars(env: Env, facts: ReleaseFacts = releaseFacts()): { environment: Environment; siteOrigin: URL; retention: Retention; budgets: Budgets; transport: MailTransportName; verifier: 'turnstile' | 'stub' } {
+export function checkVars(env: Env, facts: ReleaseFacts = releaseFacts()): { environment: Environment; siteOrigin: URL; retention: Retention; budgets: Budgets; transport: MailTransportName; verifier: 'turnstile' | 'stub'; countries: CountryRules; testCountryHeader: boolean } {
   const name = text(env, 'ENVIRONMENT');
   if (name !== 'local' && name !== 'preview' && name !== 'production') throw new ConfigError('invalid_environment');
   const environment: Environment = name;
@@ -353,6 +360,17 @@ export function checkVars(env: Env, facts: ReleaseFacts = releaseFacts()): { env
     // src/config/brand.ts holds a reserved name until the site has its domain (MW-Q20).
     if (site.hostname.endsWith('.invalid')) throw new ConfigError('placeholder_origin_on_production');
   }
+
+  let countries: CountryRules;
+  try {
+    countries = parseCountryRules(facts.countryRules === undefined ? listedCountryRules : facts.countryRules);
+  } catch {
+    throw new ConfigError('invalid_waitlist_countries');
+  }
+  // On production nobody but Cloudflare says where a sign-up comes from, so even `off` is refused there.
+  const testCountry = env.COUNTRY_TEST_HEADER;
+  if (testCountry !== undefined && environment === 'production') throw new ConfigError('country_test_header_on_production');
+  if (testCountry !== undefined && testCountry !== 'on') throw new ConfigError('invalid_country_test_header');
 
   const days = (key: string, fallback: number) => positive(env, key, fallback) * DAY;
   const timeTravelMs = days('TIME_TRAVEL_WINDOW_DAYS', 7);
@@ -396,7 +414,7 @@ export function checkVars(env: Env, facts: ReleaseFacts = releaseFacts()): { env
   if (transport === 'resend' && (budgets.send24h > SEND_CEILING.hours24 || budgets.send31d > SEND_CEILING.days31)) throw new ConfigError('send_budget_over_ceiling');
   // Otherwise one visitor could use up everybody's confirmation mail for the day.
   if (environment === 'production' && budgets.prefixMailDay > budgets.send24h * PREFIX_SHARE) throw new ConfigError('network_mail_budget_too_large');
-  return { environment, siteOrigin: site, retention, budgets, transport, verifier };
+  return { environment, siteOrigin: site, retention, budgets, transport, verifier, countries, testCountryHeader: testCountry === 'on' };
 }
 
 /** Builds and checks the configuration; `facts` differ from the repository's own in tests only. */
@@ -440,6 +458,8 @@ export async function buildConfig(env: Env, facts: ReleaseFacts = releaseFacts()
     rateBucketKey: await hmacKey(bucket),
     retention: vars.retention,
     budgets: vars.budgets,
+    countries: vars.countries,
+    testCountryHeader: vars.testCountryHeader,
   };
 }
 

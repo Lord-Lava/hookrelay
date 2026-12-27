@@ -148,18 +148,22 @@ export class Harness {
     return response;
   }
 
-  request(path: string, init: { method?: string; body?: BodyInit | null; headers?: Record<string, string> } = {}): Request {
-    return new Request(`${ORIGIN}${path}`, {
+  /** `country` is what Cloudflare reports in request.cf.country: India by default, null for none at all. */
+  request(path: string, init: { method?: string; body?: BodyInit | null; headers?: Record<string, string>; country?: string | null } = {}): Request {
+    const request = new Request(`${ORIGIN}${path}`, {
       method: init.method ?? 'POST',
       body: init.body ?? null,
       headers: init.headers ?? {},
       ...(init.body instanceof ReadableStream ? { duplex: 'half' } : {}),
     } as RequestInit);
+    if (init.country !== null) Object.defineProperty(request, 'cf', { value: { country: init.country ?? 'IN' } });
+    return request;
   }
 
   /** A same-origin JSON POST, as the site's pages send it. */
-  async post(path: string, body: unknown, headers: Record<string, string> = {}): Promise<Response> {
+  async post(path: string, body: unknown, headers: Record<string, string> = {}, country?: string | null): Promise<Response> {
     return this.fetch(this.request(path, {
+      ...(country === undefined ? {} : { country }),
       body: typeof body === 'string' ? body : JSON.stringify(body),
       headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'Sec-Fetch-Site': 'same-origin', 'CF-Connecting-IP': '198.51.100.7', ...headers },
     }));
@@ -169,11 +173,11 @@ export class Harness {
     return { email, challengeToken: `stub-pass-${toBase64Url(randomBytes(9))}`, noticeVersion: 'n0-placeholder', formVersion: 'f1', ...extra };
   }
 
-  async submit(email: string, options: { key?: string; extra?: Record<string, unknown>; ip?: string } = {}): Promise<Response> {
+  async submit(email: string, options: { key?: string; extra?: Record<string, unknown>; ip?: string; country?: string | null } = {}): Promise<Response> {
     return this.post('/api/v1/waitlist', this.submission(email, options.extra), {
       'Idempotency-Key': options.key ?? crypto.randomUUID(),
       ...(options.ip === undefined ? {} : { 'CF-Connecting-IP': options.ip }),
-    });
+    }, options.country);
   }
 
   async cron(cron = '* * * * *'): Promise<void> {

@@ -72,6 +72,8 @@ const OPERATIONS: Operation[] = [
         () => h.submit('not-an-address'),
         () => h.submit('n@mail.example', { extra: { noticeVersion: 'n9' } }),
         () => h.submit('c@mail.example', { extra: { challengeToken: 'not-a-pass' } }),
+        () => h.submit('d@mail.example', { country: 'AQ' }),
+        () => h.submit('e@mail.example', { country: null }),
       ];
     },
   },

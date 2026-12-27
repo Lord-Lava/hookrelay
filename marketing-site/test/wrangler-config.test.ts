@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { configProblems, loadTemplate, renderConfig, type WranglerConfig } from '../scripts/wrangler-config.ts';
+import { checkVars, type Env } from '../worker/src/config.ts';
 import { DAILY_CRON } from '../worker/src/scheduled.ts';
 
 const SITE = path.resolve(import.meta.dirname, '..');
@@ -161,6 +162,16 @@ describe('preview and production are separate (MW-D24)', () => {
     // production build is refused for it as well.
     has(configProblems(config, 'production', { siteSitekey: '1x00000000000000000000AA' }), /the site's Turnstile sitekey is a Cloudflare test key/);
     assert.equal(configProblems(config, 'preview', { siteSitekey: '1x00000000000000000000AA' }).some((problem) => /sitekey/.test(problem)), false);
+  });
+
+  test('givenTestCountryHeader_whenRendered_thenOnThePreviewOnlyAndRefusedOnProduction', () => {
+    assert.equal(preview().vars.COUNTRY_TEST_HEADER, 'on');
+    const { config } = renderConfig(loadTemplate(), { environment: 'production', siteOrigin: 'https://final-domain.dev', databaseId: PRODUCTION_ID });
+    assert.equal('COUNTRY_TEST_HEADER' in config.vars, false);
+    // The Worker's own check, on a production origin that is not a placeholder.
+    const facts = { productionOrigin: 'https://final-domain.dev', placeholderLegal: false };
+    assert.doesNotThrow(() => checkVars(config.vars as unknown as Env, facts));
+    assert.throws(() => checkVars({ ...config.vars, COUNTRY_TEST_HEADER: 'on' } as unknown as Env, facts), /country_test_header_on_production/);
   });
 
   test('givenProductionTemplate_whenRendered_thenTheProviderTransportTheSendBudgetsAndNoMailBinding', () => {
