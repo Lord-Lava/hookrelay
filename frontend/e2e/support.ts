@@ -788,12 +788,14 @@ async function inCopy<T>(
   // The head can lose its <title> for a moment again after the caller's wait (a Server Action's answer,
   // seen in CI in Firefox after creating an endpoint), so the copy itself must hold one: it is taken again
   // until it does. A page that never gets a title fails here. A boolean, so no page text is printed.
+  // A copy of the dialogs alone needs none: its scan reads the contrast only, and a <title> that Next.js
+  // streamed into the body is gone with the rest of the body.
   let html = '';
   await expect
     .poll(
       async () => {
         html = await snapshotDocument(page, { dialogOnly: options.dialogOnly === true });
-        return /<title[^>]*>[^<]*\S[^<]*<\/title>/.test(html);
+        return options.dialogOnly === true || /<title[^>]*>[^<]*\S[^<]*<\/title>/.test(html);
       },
       { message: 'the copy of the page has a title' },
     )
