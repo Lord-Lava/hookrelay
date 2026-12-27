@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * Authenticates {@code X-Api-Key} values against {@code api_keys} (ADR-011, ADR-016). A key has the
@@ -45,10 +46,18 @@ public class ApiKeyAuthService {
    * waiter re-evaluates the predicate against the row version the first writer committed, finds it
    * inside the window and writes nothing. The {@code project_id} predicate keeps the write inside
    * the authenticated tenant.
+   *
+   * <p>The write commits asynchronously, like {@link ProjectRateLimiter}'s charge and for the same
+   * reason (defect R9.2-GD3-GD1-POOL): the row is released without waiting for the WAL flush, so
+   * requests of the key do not hold pooled connections behind a slow flush. A crash can lose the
+   * last write; the next request makes it again.
    */
   private static final String SAMPLED_LAST_USED_UPDATE =
       """
+      WITH asynchronous_commit AS MATERIALIZED (
+        SELECT set_config('synchronous_commit', 'off', true))
       UPDATE api_keys SET last_used_at = now()
+      FROM asynchronous_commit
       WHERE id = ? AND project_id = ? AND revoked_at IS NULL
         AND (last_used_at IS NULL OR last_used_at < now() - (? * interval '1 second'))
       """;
@@ -151,8 +160,14 @@ public class ApiKeyAuthService {
    * one hot row (audit M-13). The failure is counted and logged with the key id and exception class
    * only: the exception message can carry PostgreSQL's failing-row detail, which includes the key
    * hash.
+   *
+   * <p>Inside a caller's transaction the write is left out: it would make that transaction's commit
+   * asynchronous. Admission authenticates outside one.
    */
   private void recordUse(ApiKeyRecord record) {
+    if (TransactionSynchronizationManager.isActualTransactionActive()) {
+      return;
+    }
     try {
       jdbcTemplate.update(
           SAMPLED_LAST_USED_UPDATE, record.id(), record.identity().projectId(), samplingSeconds);

@@ -68,7 +68,7 @@ so the public listener has no `/livez` or `/readyz`). Remediation step R6.2 fixe
 
 | Probe (port 9090) | Components | 503 when | Consumer |
 |---|---|---|---|
-| `/actuator/health/readiness` | `readinessState`, `db` | the application refuses traffic (`OUT_OF_SERVICE`, also while a graceful shutdown drains) or PostgreSQL does not answer the pool's validation (`DOWN`) | load balancer, Caddy (R8.3), Compose smoke |
+| `/actuator/health/readiness` | `readinessState`, `db` | the application refuses traffic (`OUT_OF_SERVICE`, also while a graceful shutdown drains) or PostgreSQL does not answer a new session (`DOWN`) | load balancer, Caddy (R8.3), Compose smoke |
 | `/actuator/health/liveness` | `livenessState`, `ping` | the application reported itself `BROKEN` | the image `HEALTHCHECK` (R8.2; Compose `service_healthy`, `up --wait`, operators; [release-process.md](release-process.md#image-contract)) |
 | `/actuator/health` (aggregate) | `db`, `diskSpace`, `livenessState`, `ping`, `readinessState`, `ssl` | any component is down | operators |
 
@@ -79,13 +79,20 @@ so the public listener has no `/livez` or `/readyz`). Remediation step R6.2 fixe
   that builds up (R6.3 alerts on them).
 - `management.endpoint.health.validate-group-membership` is `true`: a group that names an
   indicator that does not exist fails startup.
-- Readiness consults PostgreSQL through the connection pool. A database that accepts TCP but never
-  answers (a frozen host, a network black hole) can hold a probe until the pool's
-  `validation-timeout` (3 s) or, for a connection used within the last 500 ms, until the probe's
-  own client timeout; probe consumers must set a timeout (Docker's `HEALTHCHECK --timeout`,
-  Caddy's health-check timeout) and treat it as a failure. `HealthGroupsIntegrationTest` measured
-  503 about 14 s after freezing PostgreSQL with a 10 s probe timeout (one probe held, the next
-  answered 503), and 200 again within a second of resuming it.
+- Readiness asks PostgreSQL on a session of its own, never through the connection pool
+  (`DatabaseHealthIndicator`, defect R9.2-GD3-GD1-POOL): a busy pool is not a lost database, and an
+  instance out of rotation answers nobody. Pool exhaustion shows in `hikaricp_connections_pending`
+  and `hikaricp_connections_timeout_total`. The login takes at most 2 s in total, below the edge's
+  3 s probe timeout, so a database that accepts TCP but never answers (a frozen host, a network
+  black hole) is reported before the edge gives up; a `loginTimeout`, `connectTimeout` or
+  `socketTimeout` in `SPRING_DATASOURCE_URL` would override that bound. Probe consumers must still
+  set a timeout and treat it as a failure. `HealthGroupsIntegrationTest` measured 503 about 2 s
+  after freezing PostgreSQL (about 14 s with the pooled check before), and 200 again within a second
+  of resuming it.
+- `db` stays `UP` when PostgreSQL refuses the probe's session because no connection slot is free
+  (SQLSTATE `53300`): it answered, and the pool's connections keep working. Every other refusal is
+  `DOWN`, also a password changed while the pool is still connected (`28P01`): the pool works until
+  it has to replace a connection.
 - Liveness never checks a dependency, so a database or broker outage never restarts containers.
 
 ## Catalogue
@@ -886,7 +893,11 @@ not depend on the host.
 - `HealthGroupsIntegrationTest` (real PostgreSQL, RabbitMQ address refusing connections): readiness
   200 with exactly `readinessState` and `db`, the aggregate 200 without `rabbit`, liveness 200 with
   `livenessState` and `ping` only, readiness 503 `OUT_OF_SERVICE` while refusing traffic, and 503
-  with PostgreSQL frozen (Docker pause) while liveness stays 200, recovering after the unpause.
+  with PostgreSQL frozen (Docker pause) while liveness stays 200, recovering after the unpause;
+  readiness 200 while every pooled connection is in use. `DatabaseHealthIndicatorTest`: `DOWN` for
+  a refused connection and, within the login timeout, for a server that never answers.
+  `DatabaseHealthIndicatorIntegrationTest`: `UP` without a free connection slot, `DOWN` after a
+  password change.
 - `RequestIdFilterIntegrationTest` and `RequestIdFilterTest`: the `X-Request-Id` contract (echo,
   replacement, 401 and 413). `StructuredLoggingIntegrationTest`: ECS JSON lines, the correlation
   fields on `Event accepted`, and no secret material. `DeliveryWorkerIntegrationTest`: the worker's

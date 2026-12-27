@@ -419,6 +419,62 @@ still registers it as the only controller advice. `Problems` stays in `common` a
 (`docs/testing.md`, "Import hygiene"). The `api` package may depend on feature exception types and
 on `common`; no feature package depends on it.
 
+**Amendment (staging game day 3, defect R9.2-GD3-GD1-POOL, 2026-12-27).** *Status:
+Accepted (maintainer, 2026-12-27).* Admission's two writes, the project's charge in
+`project_request_limits` and the sampled `api_keys.last_used_at`, commit asynchronously. This replaces the R5.3 amendment's "the project
+rate-limit UPSERT is unchanged".
+
+*Context.* Every request of a project writes the project's one limiter row, and once per sampling
+window its key's row. PostgreSQL keeps a row locked until the writer's commit has ended, and a
+synchronous commit ends only when its WAL is on disk. So requests of one project passed the row one
+flush at a time, and every waiting request held a pooled connection. While commits took 1.5 to 2.2 s
+on staging, the PostgreSQL log showed sessions waiting for the limiter row and the pool of 24
+connections ran out: requests of both tenants were answered 503.
+
+*Decision.* Each statement sets `synchronous_commit` to `off` for its own transaction, with
+`set_config('synchronous_commit', 'off', true)` in a materialized CTE. That is still one statement
+and one round trip, so the row is never locked across a round trip, as it would be with `SET LOCAL`
+in an explicit transaction. The setting ends with the transaction; the pooled connection and every
+other commit, the event's above all, stay synchronous. `ProjectRateLimiter.acquire` refuses to run
+inside a caller's transaction, whose commit it would make asynchronous; the `last_used_at` write is
+left out there.
+
+*The limit stays exact while the server runs.* The row lock, the visibility of the new count and the
+refusal do not depend on the flush, and a database failure is still a 503, never an admission. A
+server crash can lose the charges of about the last three `wal_writer_delay` (600 ms by default)
+plus the time a flush is stalled at that moment, so the project may send that many requests more in
+the window. No accepted event is among them: the event's commit is synchronous and later in the WAL,
+and the WAL is flushed in order, so an event that is durable has its charge on disk too. What can be
+lost is the charge of requests that stored nothing (reads, requests refused after admission,
+requests that the crash itself ended). A lost `last_used_at` is written again by the key's next
+request (https://www.postgresql.org/docs/18/wal-async-commit.html).
+
+*What it does not do.* The event's own transaction must wait for its flush, and holds a connection
+while it does. A sustained slowdown can therefore still empty the pool and give 503s to every
+tenant: at 20 requests per second, commits of 1.5 to 2.2 s need about 30 to 44 connections for the
+events alone, and the pool has 24. So this amendment does not show that game day criterion 1 passes;
+that needs a new run.
+
+*Why commits were slow.* In GD-1 the data disk was at its IOPS limit: Azure's metrics show 100 % of
+its IOPS consumed from 22:31Z to 22:34Z, 498 to 586 writes per second and a latency of 40 to 66 ms
+(1.2 to 1.6 ms idle), with CPU at 35 to 39 % and disk bandwidth at 12 to 18 %. The disk is an E6
+Standard SSD (up to 500 IOPS, 600 in bursts). In GD-3 the disk is the likely cause too, but the
+per-minute averages do not show it saturated in the minutes of the stalls. This amendment removes the
+wait for the admission writes' flushes; it does not lift the disk's limit.
+
+*Rejected.* A `lock_timeout` on the charge: it turns a wait into a 503 and removes no wait. A longer
+connection timeout or a larger pool alone: the row would still pass one request per flush. An
+in-memory counter: not shared by instances. `synchronous_commit = off` for the role or the pool: it
+would lose accepted events. *Not changed:* the replay quota and the console's request window have
+the same shape (`ReplayAdmissionLimiter`, `ConsoleRateLimiter`), at far lower rates; and
+`ConsoleActionLimiter` charges most actions inside the operation's transaction, which must stay
+synchronous.
+
+*Verification.* `AdmissionCommitStallIntegrationTest` stalls every synchronous commit of a real
+PostgreSQL server: three times as many concurrent requests of one project (and of one key) as the
+pool has connections are all answered, another tenant is served, exactly the limit is admitted, and
+both writes commit with `synchronous_commit = off` on a connection that keeps `on` (all red before).
+
 ## ADR-012: Delivery persistence foundation (Phase 3 Step 1)
 
 V8–V11 extend the existing delivery/attempt tables with explicit project ownership,
@@ -3292,6 +3348,55 @@ empty afterwards, the fencing WARN), `FanoutIntegrationTest` (the listener's MDC
 each message), `OutboxPublisherTest`, `SsrfSafeWebhookTransportTest`, `LogContextTest`, and
 `scripts/verify-compose.py` (the `X-Request-Id` of the 202, the readiness components on 9090 and
 plain-text lines under the local profile).
+
+### Amendment: readiness asks PostgreSQL, not the pool (staging game day 3, defect R9.2-GD3-GD1-POOL, 2026-12-27)
+
+*Status: Accepted (maintainer, 2026-12-27).* The group stays `readinessState,db` (D-11, X-17); what `db` checks
+changes.
+
+**Context.** Spring Boot's `db` indicator borrows a pooled connection. With all connections in use
+for longer than `connection-timeout` (2 s) it reports `DOWN` although PostgreSQL answers. Caddy
+routes only to a ready upstream and probes every 5 s (ADR-024), so one such probe makes the edge
+answer 503 to every request of every tenant until the next probe succeeds. In game day 3's GD-3, 115
+requests were answered 503. Four of them took 2 s, the pool's timeout, and the backend logged exactly
+four. The other 111 came back in 1 to 10 ms, within 4 s, and the backend logged none of them: the edge
+sent them. The failed probe itself was not recorded: the host's own samples, about 6 s apart, read
+readiness 200 just before and just after those answers.
+
+**Decision.** `config.DatabaseHealthIndicator` (bean `dbHealthIndicator`, which replaces Boot's)
+opens one session per probe with the pool's URL, credentials and driver properties, and closes it.
+A completed login is the check: the server has started a session and is ready for a query. The login
+takes at most 2 s in total, below Caddy's 3 s probe timeout (timeouts in the JDBC URL would override
+that, because pgjdbc lets the URL win). `db` is `DOWN` when PostgreSQL is stopped, starting,
+unreachable or silent, or refuses the login, and no longer when this instance is busy. Then the
+requests that find no connection get the backend's 503 and the others are served.
+
+One refusal is `UP`: SQLSTATE `53300`, no free connection slot (`max_connections`, or the limit of
+the role or the database). PostgreSQL answered, and the pool's connections keep working, so a probe
+that needs a new slot must not take the instance out of rotation. Its detail is fixed text, because
+the server's message can name the role. A password changed while the pool is still connected
+(`28P01`) is `DOWN`, although the pool works until it has to replace a connection: the configured
+credentials are wrong.
+
+**Consequences.** One short session per probe outside the pool (`application_name`
+`hookrelay-health`), counted against `max_connections` but not in the pool budget. A probe no longer
+adds to the pool's waiters or timeouts. A pool that stays exhausted, for example by a connection
+leak, no longer takes the instance out of rotation: `HookRelayDbPoolPending` and
+`HookRelayDbPoolTimeouts` report it. With several instances, a load balancer does not move traffic
+away from one whose pool is exhausted. A frozen database is reported after about 2 s instead of 14.
+
+**Rejected.** Treating a pool timeout as `UP`: a frozen database exhausts the pool too. Several
+failed probes before the edge gives up (`health_fails: 2`): two failures 5 s apart do not cover a
+shortage of 6 s like game day 3's, and Caddy would keep routing to a stopping backend for one more
+interval while its listener closes. Routing without the readiness check:
+rejected in ADR-024 already. A second pool for the probe: a permanent connection and a second
+configuration, to save one session every few seconds.
+
+**Verification.** `HealthGroupsIntegrationTest`: readiness 200 with every pooled connection borrowed
+(503 before), 503 with PostgreSQL frozen. `DatabaseHealthIndicatorIntegrationTest`: `UP` when the
+role's connection limit is reached (`DOWN` before the exception for `53300`), `DOWN` after a password
+change, each while the pool's own session works. `DatabaseHealthIndicatorTest`: `DOWN` for a refused
+connection and for a server that never answers, without starting the pool.
 
 ### Amendment: dashboards, alert rules, the Compose observability profile and runbooks (remediation step R6.3, 2026-12-02)
 
