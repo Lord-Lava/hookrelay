@@ -62,7 +62,8 @@ class ConfirmPage extends HTMLElement {
       useCase: value('useCase'),
       monthlyVolume: value('monthlyVolume'),
       receiverRegion: value('receiverRegion'),
-      designPartnerContact: (questions.elements.namedItem('designPartnerContact') as HTMLInputElement).checked,
+      // The box starts empty whatever the visitor chose on the form, so an empty box is no answer, never "no".
+      designPartnerContact: (questions.elements.namedItem('designPartnerContact') as HTMLInputElement).checked ? true : undefined,
     });
     const section = this.querySelector<HTMLElement>('[data-questions-section]')!;
     if (answer.status === 204) {

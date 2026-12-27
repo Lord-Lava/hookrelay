@@ -244,6 +244,20 @@ test.describe('the confirmation page', () => {
     expect(watched.violations).toEqual([]);
   });
 
+  test('givenDesignPartnerBoxLeftEmpty_whenAnswersSaved_thenTheRequestSaysNothingAboutTheChoice', async ({ page }) => {
+    const watched = await watch(page);
+    answer(page, '/api/v1/waitlist/confirmations', { status: 200, body: { status: 'confirmed', followUpToken: TOKEN, followUpExpiresAt: '2026-12-16T11:00:00.000Z' } });
+    answer(page, '/api/v1/waitlist/follow-up', { status: 204 });
+    await page.goto(`/confirm/#token=${TOKEN}`);
+    await page.locator('[data-confirm]').click();
+    await expect(page.locator('input[name="designPartnerContact"]')).not.toBeChecked();
+    await page.locator('#q-useCase').selectOption('exploring');
+    await page.getByRole('button', { name: 'Save answers' }).click();
+    await expect(page.locator('[data-state="saved"]')).toBeVisible();
+    // The page cannot know an earlier choice, so an empty box must not be sent as "no".
+    expect(JSON.parse(watched.api[1]!.postData()!)).toEqual({ followUpToken: TOKEN, formVersion: 'f1', useCase: 'exploring' });
+  });
+
   test('givenExpiredOrUsedLink_whenConfirmed_thenStateLinksToTheForm', async ({ page }) => {
     await watch(page);
     answer(page, '/api/v1/waitlist/confirmations', problem(410, 'link-expired'), { status: 200, body: { status: 'confirmed' } });

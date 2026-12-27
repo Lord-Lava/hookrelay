@@ -2,8 +2,9 @@
 
 The marketing website (MW.2 of the marketing website plan): Astro static output, TypeScript strict,
 plain CSS from one token file (`src/styles/tokens.css`, to be replaced by the registry's `brand/generated/tokens.css`),
-vanilla custom elements, no third-party request, and the CSP `script-src 'self'; style-src 'self';
-font-src 'self'` without hashes or `unsafe-*`. Every page is `noindex`. Nothing deploys it (MW.5).
+vanilla custom elements, no third-party request except Cloudflare Turnstile on `/early-access/` (once the
+visitor focuses the form), and the CSP `script-src 'self'; style-src 'self'; font-src 'self'` without hashes
+or `unsafe-*`; only `/early-access/` also allows Turnstile's origin. Every page is `noindex`. Nothing deploys it (MW.5).
 
 ## Routes
 
@@ -41,6 +42,9 @@ waitlist utility pages `/waitlist/check-email/`, `/confirm/` and `/manage/`, `/4
   shows contiguous lines of it, or is an allowlisted, labelled illustration (`data-illustrative`)
   with its exact lines; the copy button's text (`data-copy`) is checked on its own against the same
   file and the shown lines.
+- **What the pages load.** While a policy of `public/_headers` allows another host, `scripts/check-csp.ts`
+  fails on the usual wordings of "nothing loads from another server", unless the same sentence names that
+  host's owner as the exception (the privacy page does).
 - **Glyphs.** `scripts/check-glyphs.ts` fails when a page shows a character the self-hosted font
   subsets do not map (`tools/fonts/coverage.txt`).
 - **Publication scan.** `scripts/check-publication.ts` covers every COPY-4 category (internal paths,
@@ -316,6 +320,11 @@ account, login or API call. MW.5 adds the preview and production configuration a
 - **Copy.** Consent and notice texts are versioned in `legal/` and generated into
   `worker/src/legal.generated.ts` (`node scripts/gen-waitlist-legal.ts`, checked by `npm run gates`).
   The current texts are placeholders that MW.8 replaces.
+- **Design-partner choice.** The box on `/confirm/` always starts empty, because the page does not know an
+  earlier choice. A ticked box records the interest; an empty one changes nothing: the page leaves the
+  field out, and the Worker treats `false` like an absent field. The `follow_up_saved` consent event
+  records the purposes that hold after saving. When the form is sent again before the confirmation, the
+  latest form that queued a confirmation mail decides. No route withdraws only this choice yet.
 - **Challenge.** Turnstile sits behind a `ChallengeVerifier`; locally a stub verifier accepts
   `stub-pass-*` tokens and is refused in production. The challenge script loads only after the reader
   focuses the form, and only `/early-access/` has it in its CSP (`public/_headers`).
