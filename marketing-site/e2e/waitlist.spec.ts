@@ -413,6 +413,33 @@ test.describe('the manage page', () => {
     await expect(page.locator('[data-actions]')).toBeHidden();
   });
 
+  test('givenManageLink_whenDesignPartnerContactStoppedByKeyboardAt320Pixels_thenOnlyThatRequestAndTheOtherActionsStay', async ({ page }) => {
+    const watched = await watch(page);
+    await page.setViewportSize({ width: 320, height: 640 });
+    answer(page, '/api/v1/waitlist/design-partner-withdrawal', { status: 200, body: { status: 'design-partner-withdrawn' } });
+    await page.goto(`/manage/#token=${MANAGE}`);
+    await page.locator('[data-start="unsubscribe"]').focus();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('[data-start="partner"]')).toBeFocused();
+    await page.keyboard.press('Enter');
+    const ask = page.getByRole('group', { name: 'Stop design-partner contact' });
+    await expect(ask).toContainText('Take back this choice and delete your answers to the three optional questions? Nothing else changes.');
+    await expect(ask.locator('[data-yes]')).toBeFocused();
+    expect(watched.api).toEqual([]);
+    expect(await sidewaysScroll(page)).toBe(0);
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    await page.keyboard.press('Enter');
+    const done = page.locator('[data-state="partnerDone"]');
+    await expect(done).toBeFocused();
+    await expect(done).toHaveText('Your choice is taken back and your optional answers are deleted. Nothing else changed.');
+    expect(watched.api.map((request) => [new URL(request.url()).pathname, JSON.parse(request.postData()!)])).toEqual([['/api/v1/waitlist/design-partner-withdrawal', { manageToken: MANAGE }]]);
+    await expect(page.locator('[data-start="unsubscribe"]')).toBeVisible();
+    await expect(page.locator('[data-start="erase"]')).toBeVisible();
+    expect(await sidewaysScroll(page)).toBe(0);
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    expect(watched.violations).toEqual([]);
+  });
+
   test('givenInvalidLink_whenUsed_thenExplained', async ({ page }) => {
     await watch(page);
     answer(page, '/api/v1/waitlist/unsubscribe', problem(400, 'invalid-link'));

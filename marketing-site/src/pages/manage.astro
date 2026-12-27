@@ -1,6 +1,7 @@
 ---
 // /manage: the manage link's page (MW.4; plan 6.2, 6.4; ADR-042 decision 6; SEC-10, PRIV-3). A utility
-// page. The manage token is in the fragment; unsubscribe and erasure each ask for a confirmation.
+// page. The manage token is in the fragment; unsubscribe, the withdrawal of the design-partner choice and
+// erasure each ask for a confirmation. The page does not know whether the choice was ever made.
 import Base from '../layouts/Base.astro';
 import WaitlistStates from '../components/WaitlistStates.astro';
 import { routes } from '../config/site.ts';
@@ -10,6 +11,7 @@ import '../styles/waitlist.css';
 
 const actions = [
   { action: 'unsubscribe', start: m.unsubscribe, ask: m.unsubscribeAsk, yes: m.unsubscribeYes },
+  { action: 'partner', start: m.partner, ask: m.partnerAsk, yes: m.partnerYes },
   { action: 'erase', start: m.erase, ask: m.eraseAsk, yes: m.eraseYes },
 ];
 ---
@@ -19,12 +21,12 @@ const actions = [
     <header class="page-head">
       <h1 class="display-1 wl-title">{m.heading.text}</h1>
     </header>
-    <manage-page class="wl-stack wl-body" data-unsubscribe={waitlistApi.unsubscribe} data-erasure={waitlistApi.erasure}>
+    <manage-page class="wl-stack wl-body" data-unsubscribe={waitlistApi.unsubscribe} data-partner={waitlistApi.designPartnerWithdrawal} data-erase={waitlistApi.erasure}>
       <noscript><p class="wl-state wl-state--problem">{states.noScript.text} <a href={routes.privacy}>{states.privacyLink.text}</a></p></noscript>
       <div class="wl-stack" data-actions hidden>
         <p>{m.intro.text}</p>
         <div class="wl-actions">
-          {actions.map((item) => <button class={`button ${item.action === 'erase' ? 'button--secondary' : 'button--primary'}`} type="button" data-start={item.action}>{item.start.text}</button>)}
+          {actions.map((item) => <button class={`button ${item.action === 'unsubscribe' ? 'button--primary' : 'button--secondary'}`} type="button" data-start={item.action}>{item.start.text}</button>)}
         </div>
         {actions.map((item) => (
           <div class="wl-state wl-state--problem wl-stack" data-ask={item.action} role="group" aria-label={item.start.text} hidden>
@@ -38,6 +40,7 @@ const actions = [
       </div>
       <p class="wl-state wl-state--problem" data-state="noToken" tabindex="-1" hidden>{m.noToken.text}</p>
       <p class="wl-state" data-state="unsubscribed" tabindex="-1" hidden>{m.unsubscribed.text}</p>
+      <p class="wl-state" data-state="partnerDone" tabindex="-1" hidden>{m.partnerDone.text}</p>
       <p class="wl-state" data-state="erased" tabindex="-1" hidden>{m.erased.text}</p>
       <p class="wl-state wl-state--problem" data-state="invalid" tabindex="-1" hidden>{m.invalid.text}</p>
       <WaitlistStates />

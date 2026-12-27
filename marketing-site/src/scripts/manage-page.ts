@@ -1,7 +1,11 @@
 // <manage-page>: /manage (MW.4; plan 6.4, 11.4; ADR-042 decision 6; SEC-10). The manage token travels
-// in the link's fragment and is removed from the address bar as soon as it is read. Unsubscribe and
-// erasure each ask for a confirmation before the POST.
+// in the link's fragment and is removed from the address bar as soon as it is read. Unsubscribe, the
+// withdrawal of the design-partner choice and erasure each ask for a confirmation before the POST.
 import { failureState, postJson, showState, takeFragmentToken } from './waitlist-api.ts';
+
+/** Each action's state after success; its route is the attribute data-<action>. */
+const DONE = { unsubscribe: 'unsubscribed', partner: 'partnerDone', erase: 'erased' } as const;
+type Action = keyof typeof DONE;
 
 class ManagePage extends HTMLElement {
   connectedCallback(): void {
@@ -13,7 +17,7 @@ class ManagePage extends HTMLElement {
       return;
     }
     actions.hidden = false;
-    for (const action of ['unsubscribe', 'erase'] as const) {
+    for (const action of Object.keys(DONE) as Action[]) {
       const ask = this.querySelector<HTMLElement>(`[data-ask="${action}"]`)!;
       this.querySelector<HTMLButtonElement>(`[data-start="${action}"]`)!.addEventListener('click', () => {
         for (const other of this.querySelectorAll<HTMLElement>('[data-ask]')) other.hidden = other !== ask;
@@ -28,16 +32,16 @@ class ManagePage extends HTMLElement {
     }
   }
 
-  private async run(action: 'unsubscribe' | 'erase', token: string, ask: HTMLElement): Promise<void> {
+  private async run(action: Action, token: string, ask: HTMLElement): Promise<void> {
     const yes = ask.querySelector<HTMLButtonElement>('[data-yes]')!;
     if (yes.getAttribute('aria-disabled') === 'true') return;
     yes.setAttribute('aria-disabled', 'true');
-    const answer = await postJson((action === 'erase' ? this.dataset.erasure : this.dataset.unsubscribe) ?? '', { manageToken: token });
+    const answer = await postJson(this.dataset[action] ?? '', { manageToken: token });
     yes.setAttribute('aria-disabled', 'false');
     ask.hidden = true;
     if (answer.status === 200) {
       if (action === 'erase') this.querySelector<HTMLElement>('[data-actions]')!.hidden = true;
-      return showState(this, action === 'erase' ? 'erased' : 'unsubscribed');
+      return showState(this, DONE[action]);
     }
     if (answer.status === 400) {
       this.querySelector<HTMLElement>('[data-actions]')!.hidden = true;
