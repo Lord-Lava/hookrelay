@@ -63,7 +63,9 @@ export default defineConfig({
   projects: [
     { name: 'chromium', use: { ...devices['Desktop Chrome'] }, grepInvert: /ReaderTextSize/, testIgnore: /visual\.spec\.ts$/ },
     { name: 'firefox', use: { ...devices['Desktop Firefox'] }, grepInvert: /ReaderTextSize/, testIgnore: /visual\.spec\.ts$/ },
-    { name: 'webkit', use: { ...devices['Desktop Safari'] }, grepInvert: /ReaderTextSize/, testIgnore: /visual\.spec\.ts$/ },
+    // Twice the time: with three workers on a CI runner, WebKit takes seconds for one click on /playground/,
+    // and its longest test took 59.7 s in a passing run (5 to 17 s on a workstation).
+    { name: 'webkit', timeout: 120_000, use: { ...devices['Desktop Safari'] }, grepInvert: /ReaderTextSize/, testIgnore: /visual\.spec\.ts$/ },
     // A reader's own text size: Firefox with its default font size doubled (16 to 32 px), the
     // browser setting behind text enlargement (maintainer review F02). Only the large-text tests run.
     {
