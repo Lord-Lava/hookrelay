@@ -9,8 +9,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, test } from 'node:test';
-import { targetOf, verifyD1 } from '../tools/waitlist-d1-verify.ts';
-import { SITE, ToolError, WranglerD1 } from '../tools/waitlist/lib.ts';
+import { verifyD1 } from '../tools/waitlist-d1-verify.ts';
+import { SITE, targetOf, ToolError, WranglerD1 } from '../tools/waitlist/lib.ts';
 
 const ID = '0f1e2d3c-4b5a-4968-8776-655443322110';
 
@@ -83,14 +83,16 @@ describe('the remote target (MW.5 requirement 6)', () => {
   const preview = { vars: { ENVIRONMENT: 'preview' }, d1_databases: [{ binding: 'DB', database_name: 'waitlist-preview', database_id: ID }] };
 
   test('givenRemoteTargetOtherThanThePreviewDatabase_whenVerifyOpens_thenRefused', () => {
-    assert.equal(targetOf(write(preview), true, null, ID).remote, true);
+    const open = (config: unknown, remote: boolean, persistTo: string | null, id: string | undefined) => targetOf({ config: write(config), remote, persistTo }, { MARKETING_PREVIEW_D1_DATABASE_ID: id }).target;
+    assert.equal(open(preview, true, null, ID).remote, true);
     const production = { vars: { ENVIRONMENT: 'production' }, d1_databases: [{ binding: 'DB', database_name: 'waitlist', database_id: ID }] };
-    assert.throws(() => targetOf(write(production), true, null, ID), /only the preview database waitlist-preview/);
-    assert.throws(() => targetOf(write(preview), true, null, undefined), /MARKETING_PREVIEW_D1_DATABASE_ID/);
-    assert.throws(() => targetOf(write(preview), true, null, '00000000-0000-4000-8000-000000000001'), /not the preview database's/);
-    assert.throws(() => targetOf(write(preview), true, '/state', ID), /local database only/);
-    // A local database needs no such check (the integration suite runs it on workerd's D1).
-    assert.equal(targetOf(write(production), false, '/state', undefined).remote, false);
+    assert.throws(() => open(production, true, null, ID), /only the preview database waitlist-preview/);
+    assert.throws(() => open(preview, true, null, undefined), /MARKETING_PREVIEW_D1_DATABASE_ID/);
+    assert.throws(() => open(preview, true, null, '00000000-0000-4000-8000-000000000001'), /not the preview database's/);
+    assert.throws(() => open(preview, true, '/state', ID), /local database only/);
+    // A local database needs no such check (the integration suite runs it on workerd's D1), but production's configuration is never used locally.
+    assert.equal(open(preview, false, '/state', undefined).remote, false);
+    assert.throws(() => open(production, false, '/state', undefined), /needs --environment production --remote/);
   });
 
   test('givenRemoteFlagWithTheLocalConfig_whenToolRuns_thenRefusedBeforeAnyWranglerCall', () => {

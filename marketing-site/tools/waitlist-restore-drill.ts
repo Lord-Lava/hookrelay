@@ -20,7 +20,7 @@ import { CURRENT_FORM, CURRENT_NOTICE } from '../worker/src/legal.generated.ts';
 import { q } from '../worker/src/sql.ts';
 import { normaliseEmail } from '../worker/src/validate.ts';
 import { api, capturedMail, linksOf } from './waitlist/capture.ts';
-import { COMMON_OPTIONS, entriesOf, main, open, refuseInsideWorkTree, report, ToolError, type ToolContext } from './waitlist/lib.ts';
+import { COMMON_OPTIONS, entriesOf, main, open, optionsOf, refuseInsideWorkTree, report, ToolError, type ToolContext } from './waitlist/lib.ts';
 
 interface DrillState { addresses: [string, string] }
 
@@ -53,8 +53,7 @@ await main(async () => {
   if (values.keys === undefined || values.state === undefined || !['seed', 'withdraw', 'verify'].includes(command ?? '')) {
     throw new ToolError('usage: waitlist-restore-drill.ts seed|withdraw|verify --keys FILE --state FILE …');
   }
-  const tool = await open({ config: values.config, keys: values.keys, remote: values.remote, persistTo: values['persist-to'] ?? null });
-  if (tool.config.environment === 'production') throw new ToolError('the drill runs against the preview or a local Worker only');
+  const tool = await open({ ...optionsOf(values), previewOnly: 'the restore drill' });
 
   if (command === 'verify') {
     const [first, second] = readState(values.state).addresses;

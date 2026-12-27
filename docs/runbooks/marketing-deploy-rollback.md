@@ -120,6 +120,7 @@ workflow says so instead of trying.
 1. Prerequisites: the security.txt contact approved (MW-Q29, decision 168), the preview migrations
    applied, and the Worker's secrets set ([marketing-waitlist-secrets.md](marketing-waitlist-secrets.md));
    the first `wrangler secret put` creates a placeholder Worker that is not healthy, which is expected.
+   For production, follow the order of [marketing-waitlist-production.md](marketing-waitlist-production.md).
 2. Dispatch with `first_deployment` `preview` (MW.6: `production` with `production` true). The deploy
    job refuses the input when the Worker already serves a healthy version.
 3. If `deploy-preview` stops with `lacks the secrets`, the Worker exists now and fails closed (every

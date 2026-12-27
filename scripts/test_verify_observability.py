@@ -259,6 +259,29 @@ class RepositoryRulesTest(unittest.TestCase):
         # Then
         self.assertIn('README: marketing-waitlist-secrets.md is not linked and marked "written by MW.5"', problems)
 
+    def test_given_production_waitlist_runbook_when_checked_then_seven_sections_and_marked_not_done(self):
+        for name in observability.RUNBOOKS_ADDED_BY_MW6:
+            with self.subTest(runbook=name):
+                # Given
+                text = read(observability.RUNBOOK_DIR / name)
+
+                # When
+                problems = observability.runbook_problems(name, text)
+
+                # Then
+                self.assertEqual([], problems)
+                self.assertIn('NOT DONE', text)
+
+    def test_given_index_without_mw6_marker_on_the_production_runbook_when_cross_checked_then_problem(self):
+        # Given
+        readme = read(observability.RUNBOOK_DIR / 'README.md').replace('| no | written by MW.6', '| no | complete')
+
+        # When
+        problems = observability.index_problems(readme, repository_rules())
+
+        # Then
+        self.assertIn('README: marketing-waitlist-production.md is not linked and marked "written by MW.6"', problems)
+
     def test_given_index_without_a1_marker_on_a_keycloak_runbook_when_cross_checked_then_problem(self):
         # Given
         readme = read(observability.RUNBOOK_DIR / 'README.md').replace(
@@ -293,7 +316,7 @@ class RepositoryRulesTest(unittest.TestCase):
 
         # Then
         self.assertEqual([], problems)
-        self.assertEqual(31, len(observability.CANONICAL_RUNBOOKS))
+        self.assertEqual(32, len(observability.CANONICAL_RUNBOOKS))
 
     def test_given_runbook_directory_when_listed_then_holds_exactly_the_stubs_and_index(self):
         # Given

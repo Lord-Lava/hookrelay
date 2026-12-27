@@ -8,7 +8,7 @@
 // Allowed: a match that occurs verbatim in a released contract file (a documented example such as
 // the test-vector secret or receiver@example.com), IP literals in the documentation ranges (RFC 5737
 // and RFC 3849), and provider or region names on /privacy, which names its processors and locations
-// as counsel requires (PRIV-8). A host under the brand domain must be one of the public hosts of
+// as the privacy notice has to (PRIV-8). A host under the brand domain must be one of the public hosts of
 // src/config/site.ts (none yet). The internal path and identifier patterns are the docs-site's own
 // (docs-site/scripts/lib/internal-references.ts, imported read-only, plan 12.4) plus the marketing
 // plan's step and decision identifiers. The built tree is also scanned by Trivy's secret scanner

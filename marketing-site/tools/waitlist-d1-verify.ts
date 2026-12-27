@@ -1,18 +1,18 @@
 // The two D1 VERIFY items the maintainer's tools and the restore depend on (decision row 333; MW.4
-// maintainer notes, "D1 remote"), to run against the dedicated preview database before any other remote
-// use of the tools (MW.5 requirement 6: remote use is refused for any other database, tools/waitlist/lib.ts):
+// maintainer notes, "D1 remote"), to run against a remote database before any other remote use of the
+// tools on it (which databases: tools/waitlist/lib.ts):
 //   1. atomicity: one multi-statement `wrangler d1 execute --command` whose last statement fails leaves
 //      none of its earlier statements applied (the tools send each batch as one such command);
 //   2. changes(): `SELECT changes()` after each write in one command reports that write's row count, in
 //      the raw command and through the tools' own batch transport (tools/waitlist/lib.ts WranglerD1).
 // It works on a scratch table, verify_probe, that it creates and always drops; it never reads or writes a
 // waitlist table, needs no key ring and prints one JSON line per check (PASS or FAIL), nothing else.
-// Usage: node tools/waitlist-d1-verify.ts --config FILE [--remote | --persist-to DIR]
-//   --remote needs MARKETING_PREVIEW_D1_DATABASE_ID in the environment, equal to the configuration's id.
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
+// On production: --environment production --remote, first without and then with --execute (./waitlist/approval.ts).
+// Usage: node tools/waitlist-d1-verify.ts --config FILE [--environment NAME --remote] [--execute] [--persist-to DIR]
+//   --remote needs the database's id in the shell, equal to the configuration's (tools/waitlist/lib.ts).
 import { parseArgs } from 'node:util';
-import { main, remoteTargetProblem, ToolError, WranglerD1, type WranglerTarget } from './waitlist/lib.ts';
+import { approved, CHANGE_OPTIONS } from './waitlist/approval.ts';
+import { confirmDatabase, main, targetOf, ToolError, WranglerD1 } from './waitlist/lib.ts';
 
 export interface VerifyResult { check: string; result: 'PASS' | 'FAIL'; detail?: string }
 
@@ -59,24 +59,15 @@ export async function verifyD1(db: WranglerD1): Promise<VerifyResult[]> {
   return results;
 }
 
-/** The D1 target of a wrangler configuration, refused for remote use unless it is the preview database. */
-export function targetOf(configFile: string, remote: boolean, persistTo: string | null, expectedId: string | undefined): WranglerTarget {
-  const wrangler = JSON.parse(readFileSync(configFile, 'utf8')) as Parameters<typeof remoteTargetProblem>[0];
-  if (remote) {
-    const problem = remoteTargetProblem(wrangler, expectedId);
-    if (problem !== null) throw new ToolError(problem);
-    if (persistTo !== null) throw new ToolError('--persist-to is for a local database only');
-  }
-  const database = wrangler.d1_databases?.[0]?.database_name;
-  if (database === undefined) throw new ToolError('the wrangler configuration names no D1 database');
-  return { config: path.resolve(configFile), database, remote, persistTo };
-}
-
 if (import.meta.main) {
   await main(async () => {
-    const { values } = parseArgs({ options: { config: { type: 'string' }, remote: { type: 'boolean', default: false }, 'persist-to': { type: 'string' } } });
+    const { keys: _keys, ...options } = CHANGE_OPTIONS;
+    const { values } = parseArgs({ options: { ...options, config: { type: 'string' } } });
     if (values.config === undefined) throw new ToolError('--config FILE is required');
-    const db = new WranglerD1(targetOf(values.config, values.remote, values['persist-to'] ?? null, process.env.MARKETING_PREVIEW_D1_DATABASE_ID));
+    const { target, wrangler } = targetOf({ config: values.config, environment: values.environment, remote: values.remote, persistTo: values['persist-to'] ?? null });
+    const db = new WranglerD1(target);
+    confirmDatabase(db, wrangler);
+    if (!approved(values, 'verify', { scratchTable: PROBE })) return;
     const results = await verifyD1(db);
     for (const result of results) console.log(JSON.stringify(result));
     if (results.some((result) => result.result === 'FAIL')) {

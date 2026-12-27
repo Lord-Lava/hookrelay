@@ -431,9 +431,10 @@ test data only (`example.com` addresses), the capture transport and Cloudflare's
 A preview build (the deploy sets `MARKETING_SITE_ORIGIN`) shows the "Preview: working name, not for
 distribution" banner on every page (MW-D23).
 The production Worker does not exist yet: the build refuses a production configuration until the site has
-its own domain, its own Turnstile widget and the reviewed texts.
+its own domain, its own Turnstile widget and the final
+texts, accepted by the maintainer.
 Runbooks: `docs/runbooks/marketing-deploy-rollback.md`, `marketing-waitlist-secrets.md`,
-`marketing-waitlist-restore.md`.
+`marketing-waitlist-restore.md`, `marketing-waitlist-production.md`.
 
 - **Configuration.** `worker/wrangler.template.json` is the reviewed template; `scripts/wrangler-config.ts`
   renders one environment and refuses any key outside its allowlist, a preview bound to another
@@ -456,11 +457,17 @@ Runbooks: `docs/runbooks/marketing-deploy-rollback.md`, `marketing-waitlist-secr
   (a failed reconciliation keeps the Worker closed). No workflow job runs D1; the maintainer applies
   migrations (preview first) and production rolls back automatically only to a version that answered
   healthy against the applied schema just before the deploy.
-- **Maintainer tools.** `tools/waitlist-keygen.ts` writes the `prev-` key rings to 0600 files outside
+- **Maintainer tools.** `tools/waitlist-keygen.ts` writes the `prev-` or `prod-` key rings to 0600 files outside
   the work tree; `tools/waitlist-d1-verify.ts` checks the two D1 behaviours the tools depend on;
   `tools/waitlist-restore-drill.ts` seeds, withdraws and verifies the restore rehearsal's test data.
-  Remote use of every tool is refused for any database but `waitlist-preview` with the id in
+  With `--remote` alone, every tool is refused for any database but `waitlist-preview` with the id in
   `MARKETING_PREVIEW_D1_DATABASE_ID`.
+- **The tools on production (MW.6): built, closed.** `--environment production --remote` opens the database
+  `waitlist` with the id in `MARKETING_PRODUCTION_D1_DATABASE_ID` and `prod-` keys, once the site has its
+  domain, texts and widget; every remote use first asks Cloudflare which database the id is. Everything that changes or exports data is a dry run until `--execute` and a
+  phrase typed at the terminal (`tools/waitlist/approval.ts`). The round trip and the restore drill refuse
+  production. The tests run the tools in a copy of the site with a stand-in for Wrangler
+  (`test/production-site.ts`). Runbook: `docs/runbooks/marketing-waitlist-production.md`.
 
 ```sh
 node scripts/wrangler-config.ts --environment preview --out FILE --site-origin URL   # render (deploy form)

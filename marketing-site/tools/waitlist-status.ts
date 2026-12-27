@@ -1,14 +1,14 @@
 // Counts only (plan 11.9): entries by state, mail by state, ledger rows by kind, the funnel of the
-// last 30 days. Usage: node tools/waitlist-status.ts --keys FILE [--config worker/wrangler.local.json] [--remote] [--persist-to DIR]
+// last 30 days. It changes nothing, so production needs no approval, only --environment production --remote.
+// Usage: node tools/waitlist-status.ts --keys FILE [--config worker/wrangler.local.json] [--environment NAME --remote] [--persist-to DIR]
 import { parseArgs } from 'node:util';
 import { q } from '../worker/src/sql.ts';
-import { COMMON_OPTIONS, main, open, report, ToolError } from './waitlist/lib.ts';
+import { COMMON_OPTIONS, main, open, optionsOf, report, unreadableEntries } from './waitlist/lib.ts';
 import { dayOf } from '../worker/src/time.ts';
 
 await main(async () => {
   const { values } = parseArgs({ options: COMMON_OPTIONS });
-  if (values.keys === undefined) throw new ToolError('--keys FILE is required');
-  const tool = await open({ config: values.config, keys: values.keys, remote: values.remote, persistTo: values['persist-to'] ?? null });
+  const tool = await open(optionsOf(values));
   const counts: Record<string, number> = {};
   const groups: [string, string][] = [
     ['entry', 'SELECT status AS k, count(*) AS n FROM waitlist_entry GROUP BY status'],
@@ -23,5 +23,8 @@ await main(async () => {
   for (const row of (await q(tool.db, 'SELECT step AS k, sum(count) AS n FROM funnel_daily WHERE day >= :since GROUP BY step', { since }).all<{ k: string; n: number }>()).results) {
     counts[`funnel30d_${row.k}`] = Number(row.n);
   }
+  // The counts need no key, so wrong keys are said and not refused.
+  const { unreadable } = await unreadableEntries(tool);
+  if (unreadable > 0) counts.entries_unreadable = unreadable;
   report(counts);
 });

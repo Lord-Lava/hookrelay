@@ -159,19 +159,30 @@ export async function updateCapacity(db: D1Database, config: Config, now: number
   return Math.max(0, Math.min(days, month) - Number(row?.waiting));
 }
 
+/** A person who gets the update `:tv`: CONFIRMED, not suppressed, and without a mail of this version, whatever became of it. */
+const WITHOUT_UPDATE = `status = 'confirmed' AND suppressed = 0
+  AND NOT EXISTS (SELECT 1 FROM email_outbox o WHERE o.entry_id = waitlist_entry.id AND o.template_version = :tv)`;
+
+/** How far a mailing of `templateVersion` is: the people still without it, its mails on record and when the first was queued. */
+export async function updateRecipients(db: D1Database, templateVersion: string): Promise<{ missing: number; queued: number; firstQueuedAt: number | null }> {
+  const row = await q(db, `SELECT (SELECT count(*) FROM waitlist_entry WHERE ${WITHOUT_UPDATE}) AS missing, count(*) AS queued, min(created_at) AS first
+    FROM email_outbox WHERE template_version = :tv`, { tv: templateVersion }).first<{ missing: number; queued: number; first: number | null }>();
+  return { missing: Number(row?.missing), queued: Number(row?.queued), firstQueuedAt: row?.first ?? null };
+}
+
 /**
- * Queues one `beta_update` mail of `templateVersion` for every CONFIRMED entry that is not suppressed
- * (the maintainer's tools/waitlist-send.ts; never automated, plan MW-D31). The dispatcher's pre-send
- * re-check still applies to each row. Returns the number of rows queued.
+ * Queues one `beta_update` mail of `templateVersion` for every person who has none yet, so a mailing that
+ * stopped half way can be run again (the maintainer's tools/waitlist-send.ts; never automated, plan MW-D31).
+ * The dispatcher's pre-send re-check still applies to each row. Returns the number of rows queued.
  */
 export async function queueBetaUpdate(db: D1Database, templateVersion: string, now: number): Promise<number> {
-  const entries = await q(db, "SELECT id FROM waitlist_entry WHERE status = 'confirmed' AND suppressed = 0 ORDER BY id").all<{ id: string }>();
+  const entries = await q(db, `SELECT id FROM waitlist_entry WHERE ${WITHOUT_UPDATE} ORDER BY id`, { tv: templateVersion }).all<{ id: string }>();
   let queued = 0;
   for (let start = 0; start < entries.results.length; start += 50) {
     const statements = entries.results.slice(start, start + 50).map(({ id }) => q(db, `INSERT INTO email_outbox
         (id, entry_id, kind, template_version, status, attempts, next_attempt_at, give_up_at, created_at)
       SELECT :oid, id, 'beta_update', :tv, 'pending', 0, :now, :giveup, :now FROM waitlist_entry
-      WHERE id = :eid AND status = 'confirmed' AND suppressed = 0`, { oid: crypto.randomUUID(), eid: id, tv: templateVersion, now, giveup: now + MAIL_LIFE.beta_update }));
+      WHERE id = :eid AND ${WITHOUT_UPDATE}`, { oid: crypto.randomUUID(), eid: id, tv: templateVersion, now, giveup: now + MAIL_LIFE.beta_update }));
     for (const result of await db.batch(statements)) queued += result.meta.changes;
   }
   return queued;
