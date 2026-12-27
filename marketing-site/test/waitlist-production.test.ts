@@ -4,7 +4,7 @@
 // (production-site.ts) whose Wrangler is a stand-in over node:sqlite. Addresses are synthetic, keys fresh.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -47,6 +47,16 @@ const CONFIG = renderProduction(site, 'tools', path.join(base, 'wrangler.product
 
 const ring = (prefix: string) => ({ [`${prefix}-1`]: toBase64Url(randomBytes(32)) });
 const freshKeys = (prefix = 'prod'): Keys => ({ EMAIL_HASH_KEYS: ring(prefix), EMAIL_ENC_KEYS: ring(prefix), MANAGE_LINK_KEYS: ring(prefix), RATE_BUCKET_KEY: toBase64Url(randomBytes(32)) });
+
+/** A file's permissions and content, both read through the same open descriptor. */
+function modeAndText(file: string): { mode: number; text: string } {
+  const descriptor = openSync(file, 'r');
+  try {
+    return { mode: fstatSync(descriptor).mode & 0o777, text: readFileSync(descriptor, 'utf8') };
+  } finally {
+    closeSync(descriptor);
+  }
+}
 
 /** One production database with its own keys and directory. */
 class Production {
@@ -478,8 +488,8 @@ describe('an approved run on production', () => {
     const result = approve(p, 'waitlist-export.ts', ['--out', out], 'export 2 on production');
     assert.match(result.stdout, /\{"exported":2\}/);
     assert.match(result.stdout, /reminder: leads\.csv holds decrypted addresses: .*delete it as soon as it is used/);
-    assert.equal(statSync(out).mode & 0o777, 0o600);
-    const csv = readFileSync(out, 'utf8');
+    const { mode, text: csv } = modeAndText(out);
+    assert.equal(mode, 0o600);
     assert.ok(csv.includes(ANN) && csv.includes(BOB));
     const register = readFileSync(path.join(p.home, 'waitlist-exports.register.jsonl'), 'utf8');
     assert.ok(/"rows":2/.test(register) && !register.includes('@'));
