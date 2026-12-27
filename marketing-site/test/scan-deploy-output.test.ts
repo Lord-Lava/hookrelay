@@ -9,6 +9,7 @@ import path from 'node:path';
 import { describe, test } from 'node:test';
 import { pack } from '../../docs-site/scripts/lib/tar.ts';
 import { scanPaths, scanText } from '../scripts/scan-deploy-output.ts';
+import { publishedVectors } from '../src/content/vectors.ts';
 
 const UUID = '6f3c1d2e-8a4b-4c5d-9e6f-7a8b9c0d1e2f';
 /** An address outside the reserved test domains, built at run time so no such address is committed. */
@@ -84,5 +85,15 @@ describe('scan of deploy outputs (requirement 4)', () => {
       'npm warn deprecated glob@7.2.3', 'node_modules/@esbuild/linux-arm64', 'wrangler@4.173.1']) {
       assert.deepEqual(scanText('ok.log', text), [], text);
     }
+  });
+
+  test('givenPublishedSigningTestVectors_whenScanned_thenAllowedOnlyAsExactValues', () => {
+    const vectors = publishedVectors();
+    for (const vector of [vectors.k1Secret, vectors.k1LegacySecret, vectors.k2Secret, vectors.k2LegacySecret]) {
+      assert.deepEqual(scanText('playground/index.html', `<code>${vector}</code>`), []);
+      assert.deepEqual(scanText('playground/index.html', `<code>${vector}extra</code>`), [{ file: 'playground/index.html', category: 'event-signing-secret' }]);
+    }
+    const unknown = ['whsec', 'B'.repeat(32)].join('_');
+    assert.deepEqual(scanText('index.html', `${vectors.k1Secret} ${unknown}`), [{ file: 'index.html', category: 'event-signing-secret' }]);
   });
 });

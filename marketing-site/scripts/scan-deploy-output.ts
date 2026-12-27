@@ -12,6 +12,7 @@ import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync } 
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { readEntries } from '../../docs-site/scripts/lib/tar.ts';
+import { publishedVectors } from '../src/content/vectors.ts';
 
 export const RULES: readonly { category: string; pattern: RegExp }[] = [
   { category: 'manage-or-one-click-token', pattern: /\b[mu]1\.\d+\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.\d+\.[A-Za-z0-9_-]{16,}/ },
@@ -26,8 +27,20 @@ export const RULES: readonly { category: string; pattern: RegExp }[] = [
   { category: 'private-key', pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
   { category: 'turnstile-secret', pattern: /\b0x4[A-Za-z0-9_-]{31,}\b/ },
   { category: 'mail-provider-key', pattern: /\bre_[A-Za-z0-9]{6,}_?[A-Za-z0-9]{16,}\b/ },
-  { category: 'event-signing-secret', pattern: /\bwhsec_[A-Za-z0-9+/]{20,}/ },
 ];
+
+const CONTRACT_VECTORS = publishedVectors(readFileSync(path.resolve(import.meta.dirname, '..', 'contract', 'docs__receiving-webhooks.md'), 'utf8'));
+/** Public webhook-signing test vectors shown on / and /playground/ (docs/receiving-webhooks.md section 8). */
+const PUBLISHED_SIGNING_SECRETS: ReadonlySet<string> = new Set([
+  CONTRACT_VECTORS.k1Secret, CONTRACT_VECTORS.k1LegacySecret, CONTRACT_VECTORS.k2Secret, CONTRACT_VECTORS.k2LegacySecret,
+]);
+const EVENT_SIGNING_SECRET = /\bwhsec_[A-Za-z0-9+/=_-]{20,}/g;
+
+/** Whether `text` holds a `whsec_` signing secret other than the exact four published test vectors. */
+export function unexpectedSigningSecret(text: string, allowed: ReadonlySet<string> = PUBLISHED_SIGNING_SECRETS): boolean {
+  for (const match of text.matchAll(EVENT_SIGNING_SECRET)) if (!allowed.has(match[0])) return true;
+  return false;
+}
 
 /** Domains an address may name in a deploy output: the reserved test domains and GitHub's noreply addresses. */
 const ALLOWED_MAIL_DOMAIN = /(?:^|\.)(?:example\.(?:com|net|org)|example|test|invalid|localhost|noreply\.github\.com)$/i;
@@ -50,6 +63,7 @@ export interface Finding { file: string; category: string }
 export function scanText(name: string, text: string, sentinels: readonly string[] = []): Finding[] {
   const findings: Finding[] = [];
   for (const rule of RULES) if (rule.pattern.test(text)) findings.push({ file: name, category: rule.category });
+  if (unexpectedSigningSecret(text)) findings.push({ file: name, category: 'event-signing-secret' });
   if (emailOutsideTestDomains(text)) findings.push({ file: name, category: 'email-address' });
   for (const sentinel of sentinels) if (sentinel.length >= 8 && text.includes(sentinel)) findings.push({ file: name, category: 'sentinel' });
   return findings;
