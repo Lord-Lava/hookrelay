@@ -103,7 +103,8 @@ nothing to apply.
 ### Restore from Time Travel (plan 11.9)
 
 1. **Maintenance mode** (the value is not secret): `printf on | "$wrangler" secret put MAINTENANCE_MODE
-   --name marketing-preview`. Wait until the health answer shows `"maintenance":true`.
+   --name marketing-preview`. Wait until the health answer shows `"maintenance":true`. The change took a
+   few seconds to reach every Cloudflare location in the rehearsal, so ask several times.
 2. **Export the withdrawal ledger** (hash-only) and choose the restore point (within Time Travel's
    window, 7 days on Workers Free; after the latest migration; after `EMAIL_HASH_KEY_SINCE`):
 
@@ -164,7 +165,10 @@ node tools/waitlist-restore-drill.ts withdraw --keys "$keys" --config "$private/
   --origin "$PREVIEW_ORIGIN" --state "$state"
 ```
 
-`seed` prints the earliest and `withdraw` the latest restore point; choose one between them. Then run
+Wait at least two minutes between `seed` and `withdraw`: in the rehearsal of 2026-12-27, restore points
+behaved as if they were about a minute apart, and a restore between two commands 2 seconds apart went
+back to before `seed`. `seed` prints the earliest and `withdraw` the latest restore point; choose one
+between them, close to the latest. Then run
 "Restore from Time Travel" steps 1 to 3, and before step 4:
 
 ```shell
