@@ -28,8 +28,8 @@ FORBIDDEN_WRITE = re.compile(r'\b(UPDATE|DELETE\s+FROM|INSERT\s+INTO)\s+(deliver
 # The canonical set of docs/runbooks/README.md: 21 (R6.3, completed by R8.6) + 2 (R8.4) + 2 (step A.1,
 # Keycloak) + 1 (R8.4b, the unlock after a boot) + 1 (E5, transactional email) + 1 (step DD.5, the
 # developer documentation's deploy) + 3 (step MW.5, the marketing site's deploy, secrets and restore)
-# + 1 (step MW.6, the waitlist on production).
-CANONICAL_COUNT = 32
+# + 1 (step MW.6, the waitlist on production) + 1 (step MW.8, the end of the waitlist).
+CANONICAL_COUNT = 33
 
 
 def headings(text):
