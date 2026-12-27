@@ -149,6 +149,24 @@ describe('follow-up', () => {
     assert.equal((await h.post('/api/v1/waitlist/follow-up', body)).status, 410, 'single use');
   });
 
+  // The confirmation page's box always starts empty, so an unticked box says nothing about an earlier
+  // choice: false and an absent field both keep it, and the consent event records what still holds.
+  for (const [earlier, posted, kept] of [[true, false, true], [true, undefined, true], [true, true, true], [false, false, false], [false, undefined, false], [false, true, true]] as const) {
+    test(`givenDesignPartnerChoice_${earlier}_whenAnswersPostedWith_${posted}_thenChoiceAndConsentAre_${kept}`, async () => {
+      const h = new Harness();
+      await h.submit('partner@mail.example', { extra: { designPartnerContact: earlier } });
+      const { followUpToken } = await h.confirmLatest();
+      h.clock.advance(60_000);
+      const response = await h.post('/api/v1/waitlist/follow-up', { followUpToken, formVersion: 'f1', useCase: 'exploring', designPartnerContact: posted });
+      assert.equal(response.status, 204);
+      assert.equal(h.entry()!.design_partner_contact, kept ? 1 : 0);
+      const purposes = (value: boolean) => (value ? 'waitlist+design_partner' : 'waitlist');
+      assert.deepEqual(h.db.rows('consent_event').map((event) => [event.kind, event.purposes]), [
+        ['submitted', purposes(earlier)], ['confirmation_sent', purposes(earlier)], ['confirmed', purposes(earlier)], ['follow_up_saved', purposes(kept)],
+      ]);
+    });
+  }
+
   test('givenUnconfirmedEntry_whenFollowUpPosted_thenRejectedAndNothingStored', async () => {
     const h = new Harness();
     await pendingEntry(h);
