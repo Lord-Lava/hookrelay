@@ -114,11 +114,11 @@ INLINE_STEPS = {
 }
 SCRIPT_SHA256 = {
     ('deploy-preview', 5): '36d84f0eaa245fed7244bb99e5c69afe31a498b9e0a60d4b9602c4122d1c9570',
-    ('deploy-preview', 6): '20888f192a27c0f767e1e49984ebab2ec55ea86d8962d91ed2ac185c80430604',
+    ('deploy-preview', 6): 'e5cea9c22aa16dd49f1612f707a95a3f0fbaa42d6ab95e47b9ab317b275b59a8',
     ('deploy-preview', 7): '2bee875d173911726a7e7b0c52885339126b71a100c84691af73dd5742c3047e',
     ('deploy-production', 5): 'd5a5506f63635637a495c9c391dc4796acb714e50ab061eb959329b11b51aeff',
-    ('deploy-production', 6): '3cac4d7e116dd3ad258f5c814fc4c00f22914e74de02e379512c3815898c7e73',
-    ('deploy-production', 7): '59a6ac65e3028f067affe348b7a4f544b1d36d39974f760d2958c6ba6252f277',
+    ('deploy-production', 6): 'f4067be078bc4803d9e5ec7cfec9519f104a56699cfa8f55d73513f8c74d84fd',
+    ('deploy-production', 7): '7e0d83cf8acb7987e4a47212cf0b6336441a6dc270c8df61eecd0c21b5db3ac9',
     ('rollback-production', 4): '10b05783107a47c6fc04e4fc19c9d90a6000845fe304be18faee0b8343d56498',
 }
 DEPLOY_JOB_KEYS = {'needs', 'if', 'runs-on', 'timeout-minutes', 'environment', 'permissions', 'steps', 'outputs'}
@@ -535,7 +535,8 @@ def rendered(environment):
 
 
 PREVIEW_SECRETS = ('CAPTURE_KEYS', 'EMAIL_ENC_KEYS', 'EMAIL_HASH_KEYS', 'MANAGE_LINK_KEYS', 'RATE_BUCKET_KEY', 'TURNSTILE_SECRET')
-PRODUCTION_SECRETS = ('EMAIL_ENC_KEYS', 'EMAIL_HASH_KEYS', 'MANAGE_LINK_KEYS', 'RATE_BUCKET_KEY', 'TURNSTILE_SECRET')
+MAIL_SECRETS = ('MAIL_POSTAL_ADDRESS', 'MAIL_REPLY_TO', 'MAIL_SENDER_NAME', 'PROVIDER_EVENTS_KEY', 'RESEND_API_KEY')
+PRODUCTION_SECRETS = ('EMAIL_ENC_KEYS', 'EMAIL_HASH_KEYS', 'MANAGE_LINK_KEYS', 'RATE_BUCKET_KEY', *MAIL_SECRETS, 'TURNSTILE_SECRET')
 
 
 class DeployIsolationTest(unittest.TestCase):
@@ -865,7 +866,8 @@ class DeployIsolationTest(unittest.TestCase):
         cases = {
             'it holds CAPTURE_KEYS, the preview-only capture ring': PRODUCTION_SECRETS + ('CAPTURE_KEYS',),
             'it lacks the secrets TURNSTILE_SECRET': PRODUCTION_SECRETS[:-1],
-            'it holds secrets outside the reviewed list: RESEND_API_KEY': PRODUCTION_SECRETS + ('RESEND_API_KEY',),
+            'it holds secrets outside the reviewed list: SENDGRID_API_KEY': PRODUCTION_SECRETS + ('SENDGRID_API_KEY',),
+            **{f'it lacks the secrets {name}': tuple(secret for secret in PRODUCTION_SECRETS if secret != name) for name in MAIL_SECRETS},
         }
         for fragment, secrets in cases.items():
             with self.subTest(fragment):
@@ -876,7 +878,7 @@ class DeployIsolationTest(unittest.TestCase):
 
     def test_givenMailProviderOrMissingSecretOnThePreview_whenDeploying_thenRefusedBeforeAnyDeploy(self):
         cases = {
-            'it holds secrets the preview may not hold: RESEND_API_KEY': PREVIEW_SECRETS + ('RESEND_API_KEY',),
+            **{f'it holds secrets the preview may not hold: {name}': PREVIEW_SECRETS + (name,) for name in MAIL_SECRETS},
             'it lacks the secrets CAPTURE_KEYS': PREVIEW_SECRETS[1:],
         }
         for fragment, secrets in cases.items():
@@ -1003,7 +1005,10 @@ class DeployIsolationTest(unittest.TestCase):
             'a prod- key version': lambda c: c['vars'].update(EMAIL_ENC_KEY_ID='prod-1'),
             'no capture ring': lambda c: c['vars'].pop('CAPTURE_KEY_ID'),
             'another origin': lambda c: c['vars'].update(SITE_ORIGIN='https://marketing-preview.other.workers.dev'),
-            'another transport': lambda c: c['vars'].update(MAIL_TRANSPORT='cloudflare'),
+            'the provider transport': lambda c: c['vars'].update(MAIL_TRANSPORT='resend'),
+            'a mail binding': lambda c: c.update(send_email=[{'name': 'MAIL'}]),
+            'the provider key in vars': lambda c: c['vars'].update(RESEND_API_KEY='placeholder-not-a-secret'),
+            'no events limit': lambda c: c['ratelimits'].pop(),
             'a missing cron': lambda c: c['triggers'].update(crons=['* * * * *']),
         }
         for name, change in preview_cases.items():
@@ -1020,6 +1025,12 @@ class DeployIsolationTest(unittest.TestCase):
             'a Turnstile test sitekey': lambda c: c['vars'].update(TURNSTILE_SITEKEY='1x00000000000000000000AA'),
             'a Turnstile test secret in vars': lambda c: c['vars'].update(X='2x0000000000000000000000000000000AA'),
             'the preview database name': lambda c: c['d1_databases'][0].update(database_name='waitlist-preview'),
+            'the capture transport': lambda c: c['vars'].update(MAIL_TRANSPORT='capture'),
+            'the challenge stub': lambda c: c['vars'].update(CHALLENGE_VERIFIER='stub'),
+            'a placeholder origin': lambda c: c['vars'].update(SITE_ORIGIN='https://marketing-site.invalid'),
+            'a mail binding': lambda c: c.update(send_email=[{'name': 'MAIL'}]),
+            'another provider address': lambda c: c['vars'].update(RESEND_BASE_URL='https://elsewhere.example'),
+            **{f'{name} in vars': (lambda c, name=name: c['vars'].update({name: 'placeholder-not-a-secret'})) for name in MAIL_SECRETS},
         }
         for name, change in production_cases.items():
             with self.subTest(environment='production', case=name):

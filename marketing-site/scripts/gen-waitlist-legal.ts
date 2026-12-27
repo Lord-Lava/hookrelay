@@ -2,7 +2,7 @@
 // Reads legal/notices.json and the archived texts it names, fails when a consent sentence or a mail
 // template no longer hashes to its registered value (so an edit forces a new version), checks the
 // templates' shape (only the known placeholders; no remote resource, image, script or tracking link,
-// plan PRIV-6), and writes worker/src/legal.generated.ts, the Worker's copy of the registry.
+// plan PRIV-6; the sender's name and postal address in both parts), and writes worker/src/legal.generated.ts, the Worker's copy of the registry.
 // With --check it writes nothing and fails when the committed module differs; with --dist it also
 // checks that the built waitlist form shows exactly the current consent sentence.
 // Usage (from marketing-site/): node scripts/gen-waitlist-legal.ts [--check] [--dist dist]
@@ -46,7 +46,7 @@ export interface ParsedTemplate {
 }
 
 const VERSION = /^[a-z0-9][a-z0-9-]{0,31}$/;
-const TOKENS = new Set(['{productName}', '{confirmUrl}', '{manageUrl}']);
+const TOKENS = new Set(['{productName}', '{confirmUrl}', '{manageUrl}', '{senderName}', '{postalAddress}']);
 const PURPOSES = new Set(['waitlist', 'waitlist+design_partner']);
 
 export function sha256Hex(text: string): string {
@@ -83,6 +83,12 @@ export function templateProblems(kind: Template['kind'], parsed: ParsedTemplate)
   return problems;
 }
 
+/** Every part of a mail names who sends it and where that sender can be reached by post (MW.6). */
+export function identityProblems(parsed: ParsedTemplate): string[] {
+  return (['text', 'html'] as const).flatMap((part) => ['{senderName}', '{postalAddress}']
+    .filter((token) => !parsed[part].includes(token)).map((token) => `no ${token} in the ${part} part`));
+}
+
 export function legalProblems(registry: Registry, read: (relative: string) => string | null): string[] {
   const problems: string[] = [];
   const versions = new Set<string>();
@@ -112,7 +118,10 @@ export function legalProblems(registry: Registry, read: (relative: string) => st
     }
     if (sha256Hex(text) !== template.sha256) problems.push(`template ${template.version}: ${template.file} no longer hashes to its registered sha256; an edited template needs a new template version`);
     try {
-      for (const problem of templateProblems(template.kind, parseTemplate(text))) problems.push(`template ${template.version}: ${problem}`);
+      const parsed = parseTemplate(text);
+      // A placeholder that is no longer current keeps its archived text; nothing renders it for real mail.
+      const identity = !template.placeholder || Object.values(registry.currentTemplates).includes(template.version);
+      for (const problem of [...templateProblems(template.kind, parsed), ...(identity ? identityProblems(parsed) : [])]) problems.push(`template ${template.version}: ${problem}`);
     } catch (error) {
       problems.push(`template ${template.version}: ${(error as Error).message}`);
     }

@@ -2,10 +2,10 @@
 // and link revocation (ADR-042 decisions 6, 7 and 10; plan 11.9). Each is one atomic batch whose
 // first statement stamps the entry with the request's id only when the presented epoch is accepted;
 // every later statement is guarded on that stamp, and the pre-state decides the branch in SQL.
-import type { Config } from './config.ts';
+import { DAY, MAIL_LIFE, type Config } from './config.ts';
 import type { D1Database, D1Result } from './platform.ts';
 import { q, type Params } from './sql.ts';
-import { addMonths, dayOf } from './time.ts';
+import { addMonths, budgetParams, dayOf, sentSql } from './time.ts';
 
 /**
  * The epochs an entry accepts: its `manage_epoch`, and, only while it is a pending re-join (PENDING
@@ -101,14 +101,37 @@ export async function eraseEntry(db: D1Database, config: Config, input: { id: st
 /**
  * The maintainer's revocation of an entry's links, on the recipient's request (decision 6): the epoch
  * moves past every epoch its links have carried, by 2 for a pending re-join (whose mail carries
- * manage_epoch + 1) and otherwise by 1. A pending confirmation token stays valid.
+ * manage_epoch + 1) and otherwise by 1. A pending confirmation token stays valid. A queued mail whose
+ * earlier attempt may have been delivered gets a new idempotency key with the new epoch, so its next
+ * attempt can be a second mail and counts against the send budget again: the marker of the first one goes.
  */
 export async function revokeLinks(db: D1Database, _config: Config, entryId: string, now: number): Promise<boolean> {
-  const result = await q(db, `UPDATE waitlist_entry SET
-      manage_epoch = manage_epoch + CASE WHEN status = 'pending' AND unsubscribed_at IS NOT NULL THEN 2 ELSE 1 END,
-      updated_at = max(:now, updated_at)
-    WHERE id = :id`, { id: entryId, now }).run();
-  return result.meta.changes === 1;
+  const [result] = await db.batch([
+    q(db, `UPDATE waitlist_entry SET
+        manage_epoch = manage_epoch + CASE WHEN status = 'pending' AND unsubscribed_at IS NOT NULL THEN 2 ELSE 1 END,
+        updated_at = max(:now, updated_at)
+      WHERE id = :id`, { id: entryId, now }),
+    q(db, `UPDATE email_outbox SET last_error_code = NULL
+      WHERE entry_id = :id AND status = 'pending' AND last_error_code IN ('timeout', 'provider_unavailable')`, { id: entryId }),
+  ]);
+  return result!.meta.changes === 1;
+}
+
+/** The days one mailing may take: each update waits for its share of the send budget. */
+export const UPDATE_DAYS = MAIL_LIFE.beta_update / DAY;
+
+/**
+ * The most updates that the send budget has room for in UPDATE_DAYS: without the updates that already wait
+ * and without what the last 31 days used. Confirmation mail of new sign-ups in those days uses the same
+ * budget first, so it is an upper bound: a mailing near it can end with updates given up.
+ */
+export async function updateCapacity(db: D1Database, config: Config, now: number): Promise<number> {
+  const share = 1 - config.budgets.confirmReservedShare;
+  const row = await q(db, `SELECT ${sentSql('global_send_day', ':sendb', ':g31')} AS used,
+    (SELECT count(*) FROM email_outbox WHERE kind = 'beta_update' AND status IN ('pending', 'sending')) AS waiting`, await budgetParams(config, now)).first<{ used: number; waiting: number }>();
+  const days = Math.floor(config.budgets.send24h * share) * UPDATE_DAYS;
+  const month = Math.floor(config.budgets.send31d * share) - Number(row?.used);
+  return Math.max(0, Math.min(days, month) - Number(row?.waiting));
 }
 
 /**
@@ -123,7 +146,7 @@ export async function queueBetaUpdate(db: D1Database, templateVersion: string, n
     const statements = entries.results.slice(start, start + 50).map(({ id }) => q(db, `INSERT INTO email_outbox
         (id, entry_id, kind, template_version, status, attempts, next_attempt_at, give_up_at, created_at)
       SELECT :oid, id, 'beta_update', :tv, 'pending', 0, :now, :giveup, :now FROM waitlist_entry
-      WHERE id = :eid AND status = 'confirmed' AND suppressed = 0`, { oid: crypto.randomUUID(), eid: id, tv: templateVersion, now, giveup: now + 23 * 3_600_000 }));
+      WHERE id = :eid AND status = 'confirmed' AND suppressed = 0`, { oid: crypto.randomUUID(), eid: id, tv: templateVersion, now, giveup: now + MAIL_LIFE.beta_update }));
     for (const result of await db.batch(statements)) queued += result.meta.changes;
   }
   return queued;

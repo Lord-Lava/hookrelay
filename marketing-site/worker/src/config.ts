@@ -3,13 +3,17 @@
 // configuration check refuses to serve on anything it cannot prove safe: an unknown environment, a
 // capture transport or a challenge stub on the production origin (MW.4 criterion 5), key versions
 // whose prefix is not the environment's (MW-D24), a ledger period shorter than the D1 Time Travel
-// window plus one day (ADR-042 decision 10), or a retention period over its ceiling (MW-Q15).
+// window plus one day (ADR-042 decision 10), or a retention period over its ceiling (MW-Q15). Real mail
+// (MW.6) runs on production only, and production stays closed until its domain, its reviewed texts, the
+// provider's credentials and the sender's name, postal address and reply address are all there.
 // Values are never logged; an invalid configuration is reported by a code only.
 import { siteOrigin as PRODUCTION_ORIGIN } from '../../src/config/site.ts';
 import { isTurnstileTestCredential } from './challenge.ts';
 import { aesKey, fromBase64Url, hmacKey } from './crypto.ts';
 import type { D1Database, Fetcher, RateLimit } from './platform.ts';
 import { CURRENT_NOTICE, CURRENT_TEMPLATES, NOTICES, TEMPLATES } from './legal.generated.ts';
+import { isResendTestKey, isWebhookTestSecret, RESEND_API, RESEND_KEY, webhookSecretBytes } from './resend-credentials.ts';
+import { normaliseEmail } from './validate.ts';
 
 export const DAY = 86_400_000;
 export const HOUR = 3_600_000;
@@ -24,6 +28,7 @@ export interface Env {
   RL_FOLLOW_UP: RateLimit;
   RL_MANAGE: RateLimit;
   RL_ONE_CLICK: RateLimit;
+  RL_PROVIDER_EVENTS: RateLimit;
   [name: string]: unknown;
 }
 
@@ -66,12 +71,24 @@ export interface Budgets {
   confirmReservedShare: number;
 }
 
+/** Who sends the mail, as every template states it (production: secrets without a default). */
+export interface SenderIdentity {
+  name: string;
+  postalAddress: string;
+  replyTo: string | null;
+}
+
 export interface Config {
   environment: Environment;
   siteOrigin: string;
   siteHost: string;
   maintenance: boolean;
-  mailTransport: 'capture';
+  mailTransport: MailTransportName;
+  /** The mail provider's API, with the resend transport only. */
+  resend: { apiKey: string; baseUrl: string } | null;
+  /** The key of the provider's event signatures, with the resend transport only. */
+  providerEventsKey: CryptoKey | null;
+  senderIdentity: SenderIdentity;
   challengeVerifier: 'turnstile' | 'stub';
   turnstileSecret: string | null;
   emailHashKeys: KeyRing<CryptoKey>;
@@ -82,6 +99,8 @@ export interface Config {
   retention: Retention;
   budgets: Budgets;
 }
+
+export type MailTransportName = 'capture' | 'resend';
 
 export class ConfigError extends Error {
   readonly code: string;
@@ -161,13 +180,35 @@ export function placeholderLegalInUse(): boolean {
     || Object.values(CURRENT_TEMPLATES).some((version) => TEMPLATES[version]?.placeholder !== false);
 }
 
-/** Names of mail-provider credentials and settings, refused outside production. */
-const MAIL_PROVIDER_NAME = /^(?:(?:RESEND|SES|AWS|SENDGRID|POSTMARK|MAILGUN|MAIL_PROVIDER)_|PROVIDER_EVENTS_KEY$)/;
+/** Names of mail-provider credentials and settings and of the real sender's identity, refused outside production. */
+const MAIL_PROVIDER_NAME = /^(?:(?:RESEND|SES|AWS|SENDGRID|POSTMARK|MAILGUN|MAIL_PROVIDER)_|PROVIDER_EVENTS_KEY$|MAIL_(?:SENDER_NAME|POSTAL_ADDRESS|REPLY_TO)$)/;
+/** What a local Worker may set with the resend transport: a fake provider on loopback, with test values. */
+const LOCAL_PROVIDER_NAMES: ReadonlySet<string> = new Set(['RESEND_API_KEY', 'RESEND_BASE_URL', 'PROVIDER_EVENTS_KEY']);
+const LOOPBACK_URL = /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/;
+/** The identity in the mail of the preview and local Workers, which never reaches a real person. */
+const TEST_IDENTITY: SenderIdentity = { name: 'a test Worker', postalAddress: 'no postal address (test mail)', replyTo: null };
+
+/**
+ * The most a configuration may set for real mail (ADR-042, amendment of 2026-12-27). The free plan
+ * takes 100 mails a UTC day and 3,000 a month for the whole account. The product's own mail may share
+ * it: its backends may use 60 a day and 1,500 in 31 days, and its identity and alert mail needs room too.
+ * In the day after an outage of the provider twice the daily budget can leave (src/outbox.ts), and that
+ * still fits beside the backends.
+ */
+export const SEND_CEILING = { hours24: 20, days31: 1000 } as const;
+/**
+ * How long a queued mail may wait for its first call to the provider. A confirmation link lives 48 hours
+ * from the submission, so its reader keeps at least 12; an update waits for as many days of the budget as
+ * one mailing may need (src/ops.ts updateCapacity).
+ */
+export const MAIL_LIFE = { confirm: 36 * HOUR, beta_update: 14 * DAY } as const;
+/** One network (an IPv4 /24 or an IPv6 /48) may use at most this share of the daily budget on production. */
+const PREFIX_SHARE = 0.25;
 /**
  * The Worker's own bindings (Env above). They are skipped by the mail-binding check below: workerd's
  * Fetcher (ASSETS) is an RPC stub on which any property, `send` included, reads as a function.
  */
-const OWN_BINDINGS: ReadonlySet<string> = new Set(['DB', 'ASSETS', 'RL_SUBMIT', 'RL_CONFIRM', 'RL_FOLLOW_UP', 'RL_MANAGE', 'RL_ONE_CLICK']);
+const OWN_BINDINGS: ReadonlySet<string> = new Set(['DB', 'ASSETS', 'RL_SUBMIT', 'RL_CONFIRM', 'RL_FOLLOW_UP', 'RL_MANAGE', 'RL_ONE_CLICK', 'RL_PROVIDER_EVENTS']);
 
 const KEY_RINGS = ['EMAIL_HASH_KEYS', 'EMAIL_ENC_KEYS', 'MANAGE_LINK_KEYS', 'CAPTURE_KEYS'] as const;
 const KEY_IDS = ['EMAIL_HASH_KEY_ID', 'EMAIL_ENC_KEY_ID', 'MANAGE_LINK_KEY_ID', 'CAPTURE_KEY_ID'] as const;
@@ -207,13 +248,69 @@ export function productionCredentialProblems(env: Readonly<Record<string, unknow
   return problems;
 }
 
+/**
+ * Text of one line without markup, long enough to be a real value. Control characters and those that turn
+ * the reading direction are refused; the joiners that some scripts need inside a name are not.
+ */
+function isIdentityText(value: string, min: number, max: number): boolean {
+  return value.length >= min && value.length <= max && value.trim() === value && !/[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069<>{}]/u.test(value);
+}
+/** Words of a value that somebody still has to replace. */
+const UNFINISHED = /\b(?:placeholder|example|todo|tbd|test|changeme|lorem|xxx+)\b/i;
+/** A reserved name (RFC 2606, RFC 6761), where no mailbox can exist. */
+const RESERVED_DOMAIN = /[@.](?:example(?:\.(?:com|net|org))?|test|invalid|localhost)$/i;
+
+/**
+ * What real mail still lacks on production (MW.6): the provider's API key, the key of its event
+ * signatures, and the sender's name, postal address and reply address. All are Worker secrets, so
+ * nothing personal is committed, and none has a default. The codes name the setting, never its value.
+ */
+export function productionMailProblems(env: Readonly<Record<string, unknown>>): string[] {
+  const problems: string[] = [];
+  const check = (name: string, isTest: (value: string) => boolean, isValid: (value: string) => boolean) => {
+    const value = env[name];
+    const label = name.toLowerCase();
+    if (typeof value !== 'string' || value === '') problems.push(`missing_${label}`);
+    else if (isTest(value)) problems.push(`${label}_is_a_test_value`);
+    else if (!isValid(value)) problems.push(`invalid_${label}`);
+  };
+  check('RESEND_API_KEY', isResendTestKey, (value) => RESEND_KEY.test(value));
+  check('PROVIDER_EVENTS_KEY', isWebhookTestSecret, (value) => webhookSecretBytes(value) !== null);
+  check('MAIL_SENDER_NAME', (value) => UNFINISHED.test(value), (value) => isIdentityText(value, 2, 100));
+  check('MAIL_POSTAL_ADDRESS', (value) => UNFINISHED.test(value), (value) => isIdentityText(value, 15, 300));
+  check('MAIL_REPLY_TO', (value) => RESERVED_DOMAIN.test(value), (value) => {
+    const normalised = normaliseEmail(value);
+    return normalised.ok && normalised.address === value;
+  });
+  return problems;
+}
+
+/** The mail settings of a checked environment: production's from its secrets, or the test values of the others. */
+async function mailSettings(env: Env, environment: Environment, transport: MailTransportName): Promise<Pick<Config, 'resend' | 'providerEventsKey' | 'senderIdentity'>> {
+  if (transport === 'capture') return { resend: null, providerEventsKey: null, senderIdentity: TEST_IDENTITY };
+  const apiKey = text(env, 'RESEND_API_KEY');
+  const secret = webhookSecretBytes(text(env, 'PROVIDER_EVENTS_KEY') ?? '');
+  if (apiKey === null || secret === null) throw new ConfigError('missing_mail_provider_credentials');
+  const providerEventsKey = await hmacKey(secret);
+  if (environment === 'local') return { resend: { apiKey, baseUrl: text(env, 'RESEND_BASE_URL')! }, providerEventsKey, senderIdentity: TEST_IDENTITY };
+  const senderIdentity = { name: text(env, 'MAIL_SENDER_NAME')!, postalAddress: text(env, 'MAIL_POSTAL_ADDRESS')!, replyTo: text(env, 'MAIL_REPLY_TO') };
+  return { resend: { apiKey, baseUrl: RESEND_API }, providerEventsKey, senderIdentity };
+}
+
+/** What only the repository can change: the production origin and whether the reviewed texts are in. Tests pass their own. */
+export interface ReleaseFacts {
+  productionOrigin: string;
+  placeholderLegal: boolean;
+}
+const releaseFacts = (): ReleaseFacts => ({ productionOrigin: PRODUCTION_ORIGIN, placeholderLegal: placeholderLegalInUse() });
+
 /** Checks the vars alone (no key material): the part a test or a deploy check can run on a wrangler file. */
-export function checkVars(env: Env): { environment: Environment; siteOrigin: URL; retention: Retention; budgets: Budgets; transport: 'capture'; verifier: 'turnstile' | 'stub' } {
+export function checkVars(env: Env, facts: ReleaseFacts = releaseFacts()): { environment: Environment; siteOrigin: URL; retention: Retention; budgets: Budgets; transport: MailTransportName; verifier: 'turnstile' | 'stub' } {
   const name = text(env, 'ENVIRONMENT');
   if (name !== 'local' && name !== 'preview' && name !== 'production') throw new ConfigError('invalid_environment');
   const environment: Environment = name;
   const site = origin(text(env, 'SITE_ORIGIN'), environment);
-  const productionOrigin = site.origin === PRODUCTION_ORIGIN;
+  const productionOrigin = site.origin === facts.productionOrigin;
   if (environment === 'production' && !productionOrigin) throw new ConfigError('production_origin_mismatch');
   if (environment !== 'production' && productionOrigin) throw new ConfigError('production_origin_outside_production');
   const verifier = text(env, 'CHALLENGE_VERIFIER');
@@ -221,22 +318,35 @@ export function checkVars(env: Env): { environment: Environment; siteOrigin: URL
   // The challenge stub runs only locally (ADR-042 exception A: tests and wrangler dev); the preview
   // runs Turnstile with Cloudflare's test keys (SEC-2) and production with the real ones.
   if (verifier === 'stub' && environment !== 'local') throw new ConfigError('challenge_stub_outside_local');
-  // No mail provider outside production (MW-D23; MW.5 requirement 5): the preview and local Workers
-  // have the capture transport only, so a provider binding (any other binding with a send method, such
-  // as a send_email binding) or a provider credential in their configuration is refused, never ignored.
-  if (environment !== 'production') {
-    for (const [key, value] of Object.entries(env)) {
-      if (!OWN_BINDINGS.has(key) && typeof value === 'object' && value !== null && typeof (value as { send?: unknown }).send === 'function') {
-        throw new ConfigError('mail_binding_outside_production');
-      }
-      if (MAIL_PROVIDER_NAME.test(key)) throw new ConfigError('mail_provider_outside_production');
+  const transport = text(env, 'MAIL_TRANSPORT');
+  if (transport !== 'capture' && transport !== 'resend') throw new ConfigError('unknown_mail_transport');
+  // No mail provider outside production (MW-D23; MW.5 requirement 5): a provider credential or setting in
+  // the configuration of the preview or a local Worker is refused, never ignored. The one exception is a
+  // local Worker with the resend transport, for the integration suite: it talks to a fake provider on
+  // loopback only, and its key must be a test key. A mail binding (any other binding with a send method,
+  // such as a send_email binding) is refused everywhere, because the one provider is an HTTPS API.
+  const localProvider = environment === 'local' && transport === 'resend';
+  for (const [key, value] of Object.entries(env)) {
+    if (!OWN_BINDINGS.has(key) && typeof value === 'object' && value !== null && typeof (value as { send?: unknown }).send === 'function') {
+      throw new ConfigError(environment === 'production' ? 'mail_binding_on_production' : 'mail_binding_outside_production');
+    }
+    if (environment !== 'production' && MAIL_PROVIDER_NAME.test(key) && !(localProvider && LOCAL_PROVIDER_NAMES.has(key))) {
+      throw new ConfigError('mail_provider_outside_production');
     }
   }
-  const transport = text(env, 'MAIL_TRANSPORT');
-  // MW.4 has only the capture transport (ADR-042 decision 9); it never runs on the production origin
-  // (MW.4 criterion 5). MW.6 adds the chosen provider's transport for production.
-  if (transport !== 'capture') throw new ConfigError('unknown_mail_transport');
-  if (environment === 'production' || productionOrigin) throw new ConfigError('capture_transport_on_production');
+  if (transport === 'capture' && environment === 'production') throw new ConfigError('capture_transport_on_production');
+  if (transport === 'resend' && environment === 'preview') throw new ConfigError('mail_provider_outside_production');
+  if (localProvider) {
+    if (!LOOPBACK_URL.test(text(env, 'RESEND_BASE_URL') ?? '')) throw new ConfigError('mail_provider_not_on_loopback');
+    const key = text(env, 'RESEND_API_KEY');
+    if (key !== null && !isResendTestKey(key)) throw new ConfigError('real_mail_provider_key_outside_production');
+  }
+  if (environment === 'production') {
+    // The provider's address is fixed in the code: no setting can send the key or a mail anywhere else.
+    if (env.RESEND_BASE_URL !== undefined) throw new ConfigError('mail_provider_url_on_production');
+    // src/config/brand.ts holds a reserved name until the site has its domain (MW-Q20).
+    if (site.hostname.endsWith('.invalid')) throw new ConfigError('placeholder_origin_on_production');
+  }
 
   const days = (key: string, fallback: number) => positive(env, key, fallback) * DAY;
   const timeTravelMs = days('TIME_TRAVEL_WINDOW_DAYS', 7);
@@ -272,31 +382,36 @@ export function checkVars(env: Env): { environment: Environment; siteOrigin: URL
     prefixMailDay: positive(env, 'BUDGET_PREFIX_MAIL_DAY', 30),
     globalSubmitHour: positive(env, 'BUDGET_GLOBAL_SUBMIT_HOUR', 600),
     ipManageHour: positive(env, 'BUDGET_IP_MANAGE_HOUR', 60),
-    // 80 % of the provider's daily limit over a rolling 24 hours; the monthly allowance over 31 days.
-    send24h: Math.floor(positive(env, 'PROVIDER_DAILY_LIMIT', 100) * 0.8),
-    send31d: positive(env, 'BUDGET_SEND_31_DAYS', 3000),
+    // Rolling 24 hours and rolling 31 days, far below the free plan's shared limits (SEND_CEILING).
+    send24h: positive(env, 'BUDGET_SEND_24_HOURS', 20),
+    send31d: positive(env, 'BUDGET_SEND_31_DAYS', 500),
     confirmReservedShare: share / 100,
   };
+  if (transport === 'resend' && (budgets.send24h > SEND_CEILING.hours24 || budgets.send31d > SEND_CEILING.days31)) throw new ConfigError('send_budget_over_ceiling');
+  // Otherwise one visitor could use up everybody's confirmation mail for the day.
+  if (environment === 'production' && budgets.prefixMailDay > budgets.send24h * PREFIX_SHARE) throw new ConfigError('network_mail_budget_too_large');
   return { environment, siteOrigin: site, retention, budgets, transport, verifier };
 }
 
-async function build(env: Env): Promise<Config> {
+/** Builds and checks the configuration; `facts` differ from the repository's own in tests only. */
+export async function buildConfig(env: Env, facts: ReleaseFacts = releaseFacts()): Promise<Config> {
   if (text(env, 'ENVIRONMENT') === 'production') {
     const problems = productionCredentialProblems(env);
     if (problems.length > 0) throw new ConfigError(problems[0]!);
   }
-  const vars = checkVars(env);
-  // No real sign-up before the reviewed texts (MW-Q27): production refuses placeholder notices and
-  // templates. Unreachable while checkVars refuses production; it stays when MW.6 adds a transport.
-  if (vars.environment === 'production' && placeholderLegalInUse()) throw new ConfigError('placeholder_legal_on_production');
+  const vars = checkVars(env, facts);
+  if (vars.environment === 'production') {
+    // No real sign-up before the reviewed texts (MW-Q27): production refuses placeholder notices and templates.
+    if (facts.placeholderLegal) throw new ConfigError('placeholder_legal_on_production');
+    const problems = productionMailProblems(env);
+    if (problems.length > 0) throw new ConfigError(problems[0]!);
+  }
   const prefix = PREFIX[vars.environment];
   const hashRing = parseRing(text(env, 'EMAIL_HASH_KEYS'), text(env, 'EMAIL_HASH_KEY_ID'), prefix, 'email_hash_keys');
   const encRing = parseRing(text(env, 'EMAIL_ENC_KEYS'), text(env, 'EMAIL_ENC_KEY_ID'), prefix, 'email_enc_keys');
   const linkRing = parseRing(text(env, 'MANAGE_LINK_KEYS'), text(env, 'MANAGE_LINK_KEY_ID'), prefix, 'manage_link_keys');
-  // Every environment of MW.4 runs the capture transport, so every one needs the capture ring. MW.6,
-  // which adds the provider transport, makes it optional; production already refuses it
-  // (productionCredentialProblems, plan 11.10).
-  const captureRing = parseRing(text(env, 'CAPTURE_KEYS'), text(env, 'CAPTURE_KEY_ID'), prefix, 'capture_keys');
+  // The capture ring comes with the capture transport only; production refuses it (productionCredentialProblems).
+  const captureRing = vars.transport === 'capture' ? parseRing(text(env, 'CAPTURE_KEYS'), text(env, 'CAPTURE_KEY_ID'), prefix, 'capture_keys') : null;
   const bucket = fromBase64Url(text(env, 'RATE_BUCKET_KEY') ?? '');
   if (bucket === null || bucket.length !== 32) throw new ConfigError('invalid_rate_bucket_key');
   const turnstileSecret = text(env, 'TURNSTILE_SECRET');
@@ -309,12 +424,13 @@ async function build(env: Env): Promise<Config> {
     siteHost: vars.siteOrigin.hostname,
     maintenance: maintenance === 'on',
     mailTransport: vars.transport,
+    ...await mailSettings(env, vars.environment, vars.transport),
     challengeVerifier: vars.verifier,
     turnstileSecret,
     emailHashKeys: await importRing(hashRing, hmacKey),
     emailEncKeys: await importRing(encRing, aesKey),
     manageLinkKeys: await importRing(linkRing, hmacKey),
-    captureKeys: await importRing(captureRing, aesKey),
+    captureKeys: captureRing === null ? null : await importRing(captureRing, aesKey),
     rateBucketKey: await hmacKey(bucket),
     retention: vars.retention,
     budgets: vars.budgets,
@@ -327,7 +443,7 @@ const cache = new WeakMap<object, Promise<Config>>();
 export function loadConfig(env: Env): Promise<Config> {
   let config = cache.get(env);
   if (config === undefined) {
-    config = build(env);
+    config = buildConfig(env);
     cache.set(env, config);
   }
   return config;

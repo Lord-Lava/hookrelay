@@ -3,9 +3,9 @@ name: Marketing deploy
 # 15; ADR-042; runbook docs/runbooks/marketing-deploy-rollback.md). Only the maintainer starts it, by
 # dispatching it on main. Every run deploys the preview Worker marketing-preview on workers.dev (its own
 # D1 database, test data, the capture transport); with the input production it then deploys the same
-# artefact to the production Worker, which MW.6 creates: until then the build refuses a production
-# configuration, so the production jobs are tested against fixtures only
-# (scripts/test_deploy_isolation.py).
+# artefact to the production Worker, which does not exist yet: until the site has its domain, its own
+# Turnstile widget and the reviewed texts, the build refuses a production configuration, so the production
+# jobs are tested against fixtures only (scripts/test_deploy_isolation.py).
 #
 # Jobs, in order:
 #   guard               checks the inputs and the repository variable MARKETING_PREVIEW_ORIGIN (read only
@@ -39,7 +39,7 @@ on:
   workflow_dispatch:
     inputs:
       production:
-        description: 'Also deploy production after the preview passes (refused until MW.6 creates the production Worker)'
+        description: 'Also deploy production after the preview passes (refused until the site has its domain, widget and reviewed texts)'
         required: false
         type: boolean
         default: false
@@ -240,14 +240,14 @@ jobs:
               and .directory == "site" and .binding == "ASSETS")
             and (.d1_databases | type == "array" and length == 1) and (.d1_databases[0] | (keys - ["binding", "database_name", "database_id", "migrations_dir"]) == []
               and .binding == "DB" and .database_name == "waitlist-preview" and .database_id == "${D1_DATABASE_ID}")
-            and ([.ratelimits[]? | .name] == ["RL_SUBMIT", "RL_CONFIRM", "RL_FOLLOW_UP", "RL_MANAGE", "RL_ONE_CLICK"])
+            and ([.ratelimits[]? | .name] == ["RL_SUBMIT", "RL_CONFIRM", "RL_FOLLOW_UP", "RL_MANAGE", "RL_ONE_CLICK", "RL_PROVIDER_EVENTS"])
             and all(.ratelimits[]; (keys - ["name", "namespace_id", "simple"]) == [] and (.simple | type == "object" and keys == ["limit", "period"]))
             and (.triggers | type == "object" and keys == ["crons"] and .crons == ["* * * * *", "17 3 * * *"])
             and (.observability | type == "object" and (keys - ["enabled", "head_sampling_rate", "logs", "traces"]) == []
               and (.logs | type == "object" and (keys - ["enabled", "invocation_logs", "persist"]) == [] and .invocation_logs == false)
               and ((.traces // {}) | type == "object" and (keys - ["enabled"]) == []))
             and (.vars | type == "object" and all(.[]; type == "string")
-              and ([keys[] | select(test("^(EMAIL_HASH_KEYS|EMAIL_ENC_KEYS|MANAGE_LINK_KEYS|CAPTURE_KEYS|RATE_BUCKET_KEY|TURNSTILE_SECRET|MAINTENANCE_MODE|PROVIDER_EVENTS_KEY)$"))] | length) == 0)
+              and ([keys[] | select(test("^(EMAIL_HASH_KEYS|EMAIL_ENC_KEYS|MANAGE_LINK_KEYS|CAPTURE_KEYS|RATE_BUCKET_KEY|TURNSTILE_SECRET|MAINTENANCE_MODE|PROVIDER_EVENTS_KEY|RESEND_.*|MAIL_SENDER_NAME|MAIL_POSTAL_ADDRESS|MAIL_REPLY_TO)$"))] | length) == 0)
             and .vars.ENVIRONMENT == "preview" and .vars.SITE_ORIGIN == $origin and .vars.MAIL_TRANSPORT == "capture" and .vars.CHALLENGE_VERIFIER == "turnstile"
             and (.vars | has("CAPTURE_KEY_ID"))
             and ([.vars | to_entries[] | select(.key | endswith("_KEY_ID")) | .value | select(startswith("prev-") | not)] | length) == 0' \
@@ -468,8 +468,8 @@ jobs:
           # are in this step's header; the masks hide them from every later line.
           echo "::add-mask::$D1_DATABASE_ID"
           echo "::add-mask::$PREVIEW_D1_DATABASE_ID"
-          # The reviewed configuration only: every key on an allowlist (MW.6 adds its mail binding here) and
-          # every value that matters pinned; no Turnstile test key and no preview key version.
+          # The reviewed configuration only: every key on an allowlist (no mail binding: the mail provider is an
+          # HTTPS API) and every value that matters pinned; no Turnstile test key and no preview key version.
           # shellcheck disable=SC2016 # ${D1_DATABASE_ID} is the template's literal placeholder
           HOME=/nonexistent jq -e '
             (keys - ["name", "main", "compatibility_date", "workers_dev", "preview_urls", "no_bundle", "find_additional_modules", "upload_source_maps",
@@ -481,15 +481,16 @@ jobs:
               and .directory == "site" and .binding == "ASSETS")
             and (.d1_databases | type == "array" and length == 1) and (.d1_databases[0] | (keys - ["binding", "database_name", "database_id", "migrations_dir"]) == []
               and .binding == "DB" and .database_name == "waitlist" and .database_id == "${D1_DATABASE_ID}")
-            and ([.ratelimits[]? | .name] == ["RL_SUBMIT", "RL_CONFIRM", "RL_FOLLOW_UP", "RL_MANAGE", "RL_ONE_CLICK"])
+            and ([.ratelimits[]? | .name] == ["RL_SUBMIT", "RL_CONFIRM", "RL_FOLLOW_UP", "RL_MANAGE", "RL_ONE_CLICK", "RL_PROVIDER_EVENTS"])
             and all(.ratelimits[]; (keys - ["name", "namespace_id", "simple"]) == [] and (.simple | type == "object" and keys == ["limit", "period"]))
             and (.triggers | type == "object" and keys == ["crons"] and .crons == ["* * * * *", "17 3 * * *"])
             and (.observability | type == "object" and (keys - ["enabled", "head_sampling_rate", "logs", "traces"]) == []
               and (.logs | type == "object" and (keys - ["enabled", "invocation_logs", "persist"]) == [] and .invocation_logs == false)
               and ((.traces // {}) | type == "object" and (keys - ["enabled"]) == []))
             and (.vars | type == "object" and all(.[]; type == "string")
-              and ([keys[] | select(test("^(EMAIL_HASH_KEYS|EMAIL_ENC_KEYS|MANAGE_LINK_KEYS|CAPTURE_KEYS|RATE_BUCKET_KEY|TURNSTILE_SECRET|MAINTENANCE_MODE|PROVIDER_EVENTS_KEY)$"))] | length) == 0)
-            and .vars.ENVIRONMENT == "production" and (.vars.SITE_ORIGIN | test("^https://[a-z0-9.-]+$")) and (.vars | has("CAPTURE_KEY_ID") | not)
+              and ([keys[] | select(test("^(EMAIL_HASH_KEYS|EMAIL_ENC_KEYS|MANAGE_LINK_KEYS|CAPTURE_KEYS|RATE_BUCKET_KEY|TURNSTILE_SECRET|MAINTENANCE_MODE|PROVIDER_EVENTS_KEY|RESEND_.*|MAIL_SENDER_NAME|MAIL_POSTAL_ADDRESS|MAIL_REPLY_TO)$"))] | length) == 0)
+            and .vars.ENVIRONMENT == "production" and .vars.MAIL_TRANSPORT == "resend" and .vars.CHALLENGE_VERIFIER == "turnstile"
+            and (.vars.SITE_ORIGIN | test("^https://[a-z0-9.-]+$") and (endswith(".invalid") | not)) and (.vars | has("CAPTURE_KEY_ID") | not)
             and ([.vars | to_entries[] | select(.key | endswith("_KEY_ID")) | .value | select(startswith("prod-") | not)] | length) == 0
             and ([.vars[] | select(test("^[123]x0{20}(AA|AB|BB|FF)$|^[123]x0{31}AA$"))] | length) == 0' \
             "$worker/wrangler.production.json" > /dev/null || fail 'the production configuration is not the reviewed one'
@@ -511,7 +512,10 @@ jobs:
           wrangler="$GITHUB_WORKSPACE/marketing-site/deploy/node_modules/.bin/wrangler"
           uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
           # The secrets production needs, and the only other one it may hold; never the preview's CAPTURE_KEYS.
-          required=(EMAIL_ENC_KEYS EMAIL_HASH_KEYS MANAGE_LINK_KEYS RATE_BUCKET_KEY TURNSTILE_SECRET)
+          # The mail provider's key, the key of its event signatures and the sender's name, postal address and
+          # reply address are secrets too, so that nothing personal is in the repository or the artefact.
+          required=(EMAIL_ENC_KEYS EMAIL_HASH_KEYS MAIL_POSTAL_ADDRESS MAIL_REPLY_TO MAIL_SENDER_NAME MANAGE_LINK_KEYS PROVIDER_EVENTS_KEY
+            RATE_BUCKET_KEY RESEND_API_KEY TURNSTILE_SECRET)
           allowed=("${required[@]}" MAINTENANCE_MODE)
           errors=$(mktemp)
           output=$(mktemp)

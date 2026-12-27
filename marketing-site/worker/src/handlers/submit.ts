@@ -8,7 +8,7 @@
 // the global send budget of the complete hours before the current one (`mailDelayed`, src/time.ts),
 // which is the same for every address and which no submission of the current hour can change.
 import type { RequestContext } from '../app.ts';
-import { DAY, HOUR, PREVIEW_DOMAIN, TEST_DOMAINS } from '../config.ts';
+import { DAY, HOUR, MAIL_LIFE, PREVIEW_DOMAIN, TEST_DOMAINS } from '../config.ts';
 import { encrypt, equalBytes, utf8 } from '../crypto.ts';
 import { decodeUtf8, fields, HttpError, json, parseStrictJson, problem } from '../http.ts';
 import { CURRENT_TEMPLATES, FORMS, NOTICES } from '../legal.generated.ts';
@@ -35,9 +35,8 @@ const SPEC = {
   company: { type: 'string', required: false },
 } as const;
 
-/** The token's lifetime, and the outbox row's give-up (inside a 24-hour provider idempotency window). */
+/** The token's lifetime. */
 const TOKEN_MS = 48 * HOUR;
-const GIVE_UP_MS = 23 * HOUR;
 
 function accepted(mailDelayed: boolean): Response {
   return json(202, { status: 'check-your-inbox', mailDelayed });
@@ -185,7 +184,7 @@ export async function submit(rc: RequestContext, body: Uint8Array): Promise<Resp
     pb: await prefixBucket(config, rc.ip), prefixcap: budgets.prefixMailDay,
     ppurge: now + retention.pendingMs,
     th: token.hash, texp: now + TOKEN_MS,
-    oid: outboxId, tv: CURRENT_TEMPLATES.confirm, giveup: now + GIVE_UP_MS,
+    oid: outboxId, tv: CURRENT_TEMPLATES.confirm, giveup: now + MAIL_LIFE.confirm,
     pct: await encrypt(encKey, utf8(JSON.stringify({ token: token.raw })), `email_outbox.params|${outboxId}`), pkv: encVersion,
     nv: noticeVersion, nsha: hexToBytes(notice.sha256), fv: formVersion, purposes: designPartner ? 'waitlist+design_partner' : 'waitlist',
     day: dayOf(now),

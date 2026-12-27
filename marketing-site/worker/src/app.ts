@@ -12,6 +12,7 @@ import { HttpError, mediaType, problem, readCapped } from './http.ts';
 import { logLine, type Logger } from './log.ts';
 import type { MailTransport } from './mail.ts';
 import { captureTransport } from './mail.ts';
+import { resendTransport } from './resend.ts';
 import type { ExecutionContext, RateLimit, ScheduledController } from './platform.ts';
 import { randomBytes, toHex } from './crypto.ts';
 import { limiterKey } from './subjects.ts';
@@ -65,7 +66,7 @@ interface Route {
   handler: Handler;
 }
 
-/** The exact route table; MW.6 adds the provider-events route when its provider needs a push. */
+/** The exact route table. */
 export const ROUTES: readonly Route[] = [
   { name: 'waitlist.submit', pattern: /^\/api\/v1\/waitlist$/, method: 'POST', body: 'json', limiter: 'RL_SUBMIT', handler: submit },
   { name: 'waitlist.confirm', pattern: /^\/api\/v1\/waitlist\/confirmations$/, method: 'POST', body: 'json', limiter: 'RL_CONFIRM', handler: confirm },
@@ -101,7 +102,8 @@ function verifierFor(config: Config, deps: Deps): ChallengeVerifier {
 }
 
 function transportFor(config: Config, env: Env, deps: Deps): MailTransport {
-  return deps.transport ?? captureTransport(env.DB, config, deps.now);
+  if (deps.transport !== undefined) return deps.transport;
+  return config.resend === null ? captureTransport(env.DB, config, deps.now) : resendTransport(config.resend, deps.fetcher ?? fetch, deps.now);
 }
 
 export function createWorker(deps: Deps) {
@@ -197,7 +199,7 @@ export function createWorker(deps: Deps) {
         logLine(deps.logger, { route: 'cron', outcome: 'error', code: 'cron:error', durationMs: deps.now() - started });
         return;
       }
-      const outcome = counts.kind === 'maintenance' || counts.kind === 'schema' ? 'skipped' : (counts.values.error ?? 0) > 0 ? 'error' : 'ok';
+      const outcome = counts.kind === 'maintenance' || counts.kind === 'schema' ? 'skipped' : (counts.values.error ?? 0) > 0 || (counts.values.held_credentials ?? 0) > 0 ? 'error' : 'ok';
       logLine(deps.logger, { route: `cron:${counts.kind}`, outcome, durationMs: deps.now() - started, counts: counts.values });
     },
   };

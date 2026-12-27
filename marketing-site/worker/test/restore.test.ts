@@ -49,7 +49,7 @@ describe('withdrawals survive a restore', () => {
     await h.submit('restore@mail.example');
     await h.cron();
     await h.confirmLatest();
-    await queueBetaUpdate(h.db, 'beta-update-t0-placeholder', h.clock.now);
+    await queueBetaUpdate(h.db, 'beta-update-t1-placeholder', h.clock.now);
     await restoreAround(h, async () => {
       await h.post('/api/v1/waitlist/unsubscribe', { manageToken: await h.link('manage') });
     });

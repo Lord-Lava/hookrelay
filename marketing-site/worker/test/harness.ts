@@ -66,11 +66,12 @@ export interface HarnessOptions {
   env?: Record<string, unknown>;
   verifier?: ChallengeVerifier;
   transport?: MailTransport;
+  fetcher?: typeof fetch;
   preview?: boolean;
   migrate?: boolean;
   /** Hold new mail in the outbox until h.cron() (tests of queued mail). */
   hold?: boolean;
-  limits?: Partial<Record<'RL_SUBMIT' | 'RL_CONFIRM' | 'RL_FOLLOW_UP' | 'RL_MANAGE' | 'RL_ONE_CLICK', number>>;
+  limits?: Partial<Record<'RL_SUBMIT' | 'RL_CONFIRM' | 'RL_FOLLOW_UP' | 'RL_MANAGE' | 'RL_ONE_CLICK' | 'RL_PROVIDER_EVENTS', number>>;
 }
 
 export class Harness {
@@ -92,7 +93,7 @@ export class Harness {
     this.captureKey = key();
     this.encKey = key();
     this.hold = options.hold === true;
-    const limits = { RL_SUBMIT: 10, RL_CONFIRM: 30, RL_FOLLOW_UP: 10, RL_MANAGE: 10, RL_ONE_CLICK: 30, ...options.limits };
+    const limits = { RL_SUBMIT: 10, RL_CONFIRM: 30, RL_FOLLOW_UP: 10, RL_MANAGE: 10, RL_ONE_CLICK: 30, RL_PROVIDER_EVENTS: 60, ...options.limits };
     this.env = {
       DB: this.db,
       RL_SUBMIT: fakeLimiter(this.clock, limits.RL_SUBMIT),
@@ -100,6 +101,7 @@ export class Harness {
       RL_FOLLOW_UP: fakeLimiter(this.clock, limits.RL_FOLLOW_UP),
       RL_MANAGE: fakeLimiter(this.clock, limits.RL_MANAGE),
       RL_ONE_CLICK: fakeLimiter(this.clock, limits.RL_ONE_CLICK),
+      RL_PROVIDER_EVENTS: fakeLimiter(this.clock, limits.RL_PROVIDER_EVENTS),
       ENVIRONMENT: 'local',
       SITE_ORIGIN: ORIGIN,
       MAIL_TRANSPORT: 'capture',
@@ -120,6 +122,7 @@ export class Harness {
       logger: (line) => this.logs.push(line),
       ...(options.verifier === undefined ? {} : { verifier: options.verifier }),
       ...(options.transport === undefined ? {} : { transport: options.transport }),
+      ...(options.fetcher === undefined ? {} : { fetcher: options.fetcher }),
       dispatchAfterResponse: !this.hold,
     };
     this.worker = createWorker(this.deps);

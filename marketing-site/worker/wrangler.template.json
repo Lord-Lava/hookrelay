@@ -1,5 +1,5 @@
 {
-  "$comment": "The reviewed template of the deployed wrangler.json (MW.5; plan 15 MW.5, MW-D23 to MW-D25). scripts/wrangler-config.ts renders one environment of it, refuses any key outside its allowlist and any value outside its rules, and writes the file the deploy jobs pass to wrangler deploy. Two placeholders only: ${SITE_ORIGIN} (the preview's workers.dev origin, from the repository variable MARKETING_PREVIEW_ORIGIN; production's is src/config/site.ts) and ${D1_DATABASE_ID} (filled in the deploy job from the marketing-prod environment, or on the maintainer's machine; never committed). No account id is written: Wrangler reads it from CLOUDFLARE_ACCOUNT_ID.",
+  "$comment": "The reviewed template of the deployed wrangler.json (MW.5; plan 15 MW.5, MW-D23 to MW-D25). scripts/wrangler-config.ts renders one environment of it, refuses any key outside its allowlist and any value outside its rules, and writes the file the deploy jobs pass to wrangler deploy. Two placeholders only: ${SITE_ORIGIN} (the preview's workers.dev origin, from the repository variable MARKETING_PREVIEW_ORIGIN; production's is src/config/site.ts) and ${D1_DATABASE_ID} (filled in the deploy job from the marketing-prod environment, or on the maintainer's machine; never committed). The mail provider's key, the key of its event signatures and the sender's name, postal address and reply address are Worker secrets, never vars. No account id is written: Wrangler reads it from CLOUDFLARE_ACCOUNT_ID.",
   "common": {
     "compatibility_date": "2026-12-01",
     "main": "worker/index.js",
@@ -20,7 +20,8 @@
       { "name": "RL_CONFIRM", "namespace_id": "1002", "simple": { "limit": 30, "period": 60 } },
       { "name": "RL_FOLLOW_UP", "namespace_id": "1003", "simple": { "limit": 10, "period": 60 } },
       { "name": "RL_MANAGE", "namespace_id": "1004", "simple": { "limit": 10, "period": 60 } },
-      { "name": "RL_ONE_CLICK", "namespace_id": "1005", "simple": { "limit": 30, "period": 60 } }
+      { "name": "RL_ONE_CLICK", "namespace_id": "1005", "simple": { "limit": 30, "period": 60 } },
+      { "name": "RL_PROVIDER_EVENTS", "namespace_id": "1006", "simple": { "limit": 60, "period": 60 } }
     ],
     "triggers": { "crons": ["* * * * *", "17 3 * * *"] },
     "observability": {
@@ -30,7 +31,6 @@
       "traces": { "enabled": false }
     },
     "vars": {
-      "MAIL_TRANSPORT": "capture",
       "CHALLENGE_VERIFIER": "turnstile",
       "TIME_TRAVEL_WINDOW_DAYS": "7",
       "RETENTION_PENDING_DAYS": "7",
@@ -50,8 +50,8 @@
       "BUDGET_PREFIX_MAIL_DAY": "30",
       "BUDGET_GLOBAL_SUBMIT_HOUR": "600",
       "BUDGET_IP_MANAGE_HOUR": "60",
-      "PROVIDER_DAILY_LIMIT": "100",
-      "BUDGET_SEND_31_DAYS": "3000",
+      "BUDGET_SEND_24_HOURS": "20",
+      "BUDGET_SEND_31_DAYS": "500",
       "SEND_CONFIRM_RESERVED_PERCENT": "25"
     }
   },
@@ -64,6 +64,7 @@
     ],
     "vars": {
       "ENVIRONMENT": "preview",
+      "MAIL_TRANSPORT": "capture",
       "SITE_ORIGIN": "${SITE_ORIGIN}",
       "EMAIL_HASH_KEY_ID": "prev-1",
       "EMAIL_ENC_KEY_ID": "prev-1",
@@ -81,6 +82,8 @@
     ],
     "vars": {
       "ENVIRONMENT": "production",
+      "MAIL_TRANSPORT": "resend",
+      "BUDGET_PREFIX_MAIL_DAY": "5",
       "SITE_ORIGIN": "${SITE_ORIGIN}",
       "EMAIL_HASH_KEY_ID": "prod-1",
       "EMAIL_ENC_KEY_ID": "prod-1",

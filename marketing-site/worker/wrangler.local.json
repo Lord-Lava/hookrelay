@@ -61,6 +61,14 @@
         "limit": 30,
         "period": 60
       }
+    },
+    {
+      "name": "RL_PROVIDER_EVENTS",
+      "namespace_id": "1006",
+      "simple": {
+        "limit": 60,
+        "period": 60
+      }
     }
   ],
   "triggers": {
@@ -100,8 +108,8 @@
     "BUDGET_PREFIX_MAIL_DAY": "30",
     "BUDGET_GLOBAL_SUBMIT_HOUR": "600",
     "BUDGET_IP_MANAGE_HOUR": "60",
-    "PROVIDER_DAILY_LIMIT": "100",
-    "BUDGET_SEND_31_DAYS": "3000",
+    "BUDGET_SEND_24_HOURS": "20",
+    "BUDGET_SEND_31_DAYS": "500",
     "SEND_CONFIRM_RESERVED_PERCENT": "25"
   }
 }

@@ -4,19 +4,40 @@
 // transaction open (AGENTS.md rule 9), the outbox id with the rendered epoch as the provider's
 // idempotency key, and a timeout shorter than the lease. The outcome write is fenced on the lease
 // token, so a dispatcher whose lease expired records nothing. Delivery is at least once.
+//
+// When the provider refuses every mail (its rate, its quota, our credentials), the refused row waits
+// for the provider's Retry-After, and no other row is sent while it waits (the hold below). The next row
+// after that time is the probe. A refusal therefore costs one call, not one call per queued mail; when the
+// waiting row is withdrawn or reaches its own end first, the next row makes one more call and waits.
+//
+// A queued mail waits up to MAIL_LIFE for its first call. The provider keeps an idempotency key for 24
+// hours, so the lease of the first attempt shortens the time left to 23 hours, before the call is made; a
+// deferral by our budget and a refusal of every mail, after which the mail has certainly not left, give the
+// full time back. Every other end of a first attempt, a crash or a database error before the call included,
+// keeps the 23 hours: a mail may then be given up early, but never sent twice.
 import type { RequestContext } from './app.ts';
 import type { Config } from './config.ts';
-import { HOUR, MINUTE } from './config.ts';
+import { HOUR, MAIL_LIFE, MINUTE } from './config.ts';
 import { decrypt, fromBase64Url, randomBytes, sha256 } from './crypto.ts';
-import { render, sender, type MailTransport, type SendResult } from './mail.ts';
-import type { D1Database } from './platform.ts';
+import { render, sender, type HoldReason, type MailTransport, type SendResult } from './mail.ts';
+import type { D1Database, D1PreparedStatement } from './platform.ts';
 import { bytes, int, q, type Params } from './sql.ts';
 import { budgetParams, dayOf, dayStart, hourStart, sentSql } from './time.ts';
 import { mintLink } from './tokens.ts';
 
-/** The lease, and the provider call's timeout, which must end before the lease does. */
+/**
+ * The lease, and the provider call's timeout, which must end before the lease does and, with the
+ * database calls around it, inside the 30 seconds that Cloudflare gives waitUntil after a response.
+ */
 export const LEASE_MS = 60_000;
-export const SEND_TIMEOUT_MS = 20_000;
+export const SEND_TIMEOUT_MS = 10_000;
+/**
+ * The rows of one cron pass, far more in an hour than the send budget allows in a day. The Workers free
+ * plan gives an invocation 10 ms of CPU, 50 requests to other services and 1,000 D1 queries; a row costs
+ * one request, about ten queries and under 1 ms of CPU (measured in Node.js). A pass that Cloudflare stops
+ * half way loses nothing: its leased row is tried again with the same idempotency key.
+ */
+export const PASS_LIMIT = 5;
 /** Backoff after attempt n (1-based): 30 s, 2 min, 10 min, 30 min, then hourly; each ±50 % jitter. */
 const BACKOFF = [30_000, 2 * MINUTE, 10 * MINUTE, 30 * MINUTE, HOUR];
 
@@ -25,7 +46,13 @@ export function backoff(attempt: number, random: () => number = Math.random): nu
   return Math.round(base * (0.5 + random()));
 }
 
-export type DispatchOutcome = 'sent' | 'cancelled' | 'deferred' | 'retry' | 'failed' | 'skipped';
+export type DispatchOutcome = 'sent' | 'cancelled' | 'deferred' | 'retry' | 'failed' | 'skipped' | `held_${HoldReason}`;
+
+/** The provider refused a mail for the whole account, and the time it asked us to wait has not passed. */
+const HOLD = `EXISTS (SELECT 1 FROM email_outbox h WHERE h.status = 'pending' AND h.last_error_code = 'rate_limited' AND h.next_attempt_at > :now)`;
+
+/** From the first call that may have reached the provider to the last one: inside its 24-hour key window. */
+const GIVE_UP_MS = 23 * HOUR;
 
 export interface DispatchDeps {
   db: D1Database;
@@ -41,9 +68,13 @@ const TERMINAL_WIPE = 'params_ciphertext = NULL, params_key_version = NULL, leas
 const FENCE = "id = :id AND status = 'sending' AND lease_token = :lt";
 const FENCE_O = "o.id = :id AND o.status = 'sending' AND o.lease_token = :lt";
 
+function finishing(d: DispatchDeps, id: string, lease: Uint8Array, status: 'cancelled' | 'failed', code: string): D1PreparedStatement {
+  return q(d.db, `UPDATE email_outbox SET status = :status, completed_at = :now, last_error_code = :code, ${TERMINAL_WIPE} WHERE ${FENCE}`,
+    { status, code, now: d.now(), id, lt: lease });
+}
+
 async function finish(d: DispatchDeps, id: string, lease: Uint8Array, status: 'cancelled' | 'failed', code: string): Promise<void> {
-  await q(d.db, `UPDATE email_outbox SET status = :status, completed_at = :now, last_error_code = :code, ${TERMINAL_WIPE} WHERE ${FENCE}`,
-    { status, code, now: d.now(), id, lt: lease }).run();
+  await finishing(d, id, lease, status, code).run();
 }
 
 /**
@@ -71,7 +102,9 @@ interface Leased {
   params_ciphertext: unknown;
   params_key_version: unknown;
   give_up_at: unknown;
+  created_at: unknown;
   attempts: unknown;
+  last_error_code: unknown;
   entry_id: string;
   status: string;
   suppressed: unknown;
@@ -96,10 +129,11 @@ class Unsendable extends Error {}
 export async function dispatchRow(d: DispatchDeps, id: string): Promise<DispatchOutcome> {
   const lease = randomBytes(16);
   const started = d.now();
-  const leased = await q(d.db, `UPDATE email_outbox SET status = 'sending', lease_until = :lu, lease_token = :lt, attempts = attempts + 1
+  const leased = await q(d.db, `UPDATE email_outbox SET status = 'sending', lease_until = :lu, lease_token = :lt, attempts = attempts + 1,
+      give_up_at = CASE WHEN attempts = 0 THEN min(give_up_at, :window) ELSE give_up_at END
     WHERE id = :id AND attempts < 40 AND give_up_at > :now
-      AND ((status = 'pending' AND next_attempt_at <= :now) OR (status = 'sending' AND lease_until <= :now))`,
-  { id, lt: lease, now: started, lu: started + LEASE_MS }).run();
+      AND ((status = 'pending' AND next_attempt_at <= :now) OR (status = 'sending' AND lease_until <= :now)) AND NOT ${HOLD}`,
+  { id, lt: lease, now: started, window: started + GIVE_UP_MS, lu: started + LEASE_MS }).run();
   if (leased.meta.changes !== 1) return 'skipped';
   try {
     return await dispatchLeased(d, id, lease);
@@ -135,7 +169,7 @@ async function dispatchLeased(d: DispatchDeps, id: string, lease: Uint8Array): P
   // The pre-send re-check: the entry, its state, its live token and the withdrawal ledger.
   const ledger = (kind: string, applies: string) => `(SELECT count(*) FROM withdrawal_ledger l WHERE l.email_hash = e.email_hash
     AND l.email_hash_version = e.email_hash_version AND l.kind = '${kind}'${applies})`;
-  const row = await q(d.db, `SELECT o.kind, o.template_version, o.params_ciphertext, o.params_key_version, o.give_up_at, o.attempts, o.entry_id,
+  const row = await q(d.db, `SELECT o.kind, o.template_version, o.params_ciphertext, o.params_key_version, o.give_up_at, o.created_at, o.attempts, o.last_error_code, o.entry_id,
       e.status, e.suppressed, e.manage_epoch, e.unsubscribed_at, e.email_ciphertext, e.email_key_version,
       ${ledger('suppressed', '')} AS ledger_suppressed,
       ${ledger('erased', ' AND l.recorded_at > e.created_at')} AS ledger_erased,
@@ -199,20 +233,26 @@ async function dispatchLeased(d: DispatchDeps, id: string, lease: Uint8Array): P
       confirmUrl: confirmToken === null ? null : `${origin}/confirm/#token=${confirmToken}`,
       manageUrl: `${origin}/manage/#token=${await mintLink(d.config, 'manage', row.entry_id, epoch)}`,
       oneClickUrl: `${origin}/api/v1/waitlist/unsubscribe/${await mintLink(d.config, 'unsubscribe', row.entry_id, epoch)}`,
-    });
+    }, d.config.senderIdentity);
   } catch {
     throw new Unsendable('template not renderable');
   }
 
-  // The send budget, counted at send time; a share is reserved for confirmation mail.
+  // The send budget, counted at send time; a share is reserved for confirmation mail. It counts mails that
+  // may have left, not calls: an attempt after an unknown outcome repeats the same idempotency key, so the
+  // provider sends at most one mail for both and the first attempt's count stands (a revocation, which
+  // changes the key, clears the marker: src/ops.ts). Counting each call would let an outage of the provider
+  // use up the day's budget without a single mail. The price: a mail that left on a late retry is counted at
+  // its first attempt, so in the day after an outage up to twice the budget can leave (SEND_CEILING).
   const now = d.now();
+  const counted = Number(row.attempts) > 1 && (row.last_error_code === 'timeout' || row.last_error_code === 'provider_unavailable');
   const share = row.kind === 'confirm' ? 1 : 1 - d.config.budgets.confirmReservedShare;
   const budget: Params = {
     ...(await budgetParams(d.config, now)),
     lim24: Math.floor(d.config.budgets.send24h * share), lim31: Math.floor(d.config.budgets.send31d * share),
     hw: hourStart(now), dw: dayStart(now), lt: lease, sexp: dayStart(now) + d.config.retention.sendCounterMs,
   };
-  const taken = await d.db.batch([
+  const taken = counted ? null : await d.db.batch([
     q(d.db, `INSERT INTO rate_counter (scope, bucket, window_start, count, last_request, expires_at)
       SELECT 'global_send_hour', :sendb, :hw, 1, :lt, :sexp
       WHERE ${sentSql('global_send_hour', ':sendb', ':g24')} < :lim24 AND ${sentSql('global_send_day', ':sendb', ':g31')} < :lim31
@@ -222,12 +262,16 @@ async function dispatchLeased(d: DispatchDeps, id: string, lease: Uint8Array): P
       WHERE EXISTS (SELECT 1 FROM rate_counter WHERE scope = 'global_send_hour' AND bucket = :sendb AND window_start = :hw AND last_request = :lt)
       ON CONFLICT (scope, bucket, window_start) DO UPDATE SET count = count + 1, last_request = excluded.last_request`, budget),
   ]);
-  if (taken[0]!.meta.changes !== 1) {
+  // The end of a mail that this attempt did not send: its full time again, unless an earlier call may have
+  // delivered it.
+  const giveup = Number(row.attempts) > 1 ? Number(row.give_up_at) : Number(row.created_at) + MAIL_LIFE[row.kind];
+  if (taken !== null && taken[0]!.meta.changes !== 1) {
     // Exhausted: the row waits for the next hour bucket (the earliest the window can free); the
-    // attempt is not counted, and the 23-hour give-up still applies.
+    // attempt is not counted. A count leaves the window 24 hours after it was taken, so with 23 hours only
+    // every mail queued in the hour that used the budget up would fail just before its turn.
     await q(d.db, `UPDATE email_outbox SET status = 'pending', lease_until = NULL, lease_token = NULL, attempts = attempts - 1,
-        next_attempt_at = :next, last_error_code = 'budget_exhausted' WHERE ${FENCE}`,
-    { id, lt: lease, next: hourStart(now) + HOUR + Math.floor((d.random ?? Math.random)() * MINUTE) }).run();
+        next_attempt_at = :next, give_up_at = :giveup, last_error_code = 'budget_exhausted' WHERE ${FENCE}`,
+    { id, lt: lease, giveup, next: hourStart(now) + HOUR + Math.floor((d.random ?? Math.random)() * MINUTE) }).run();
     return 'deferred';
   }
 
@@ -242,7 +286,7 @@ async function dispatchLeased(d: DispatchDeps, id: string, lease: Uint8Array): P
   let result: SendResult;
   try {
     result = await Promise.race([
-      d.transport.send({ outboxId: id, kind: row.kind, to, from: sender(), ...rendered, idempotencyKey: `${id}.${epoch}` }, controller.signal),
+      d.transport.send({ outboxId: id, kind: row.kind, to, from: sender(), replyTo: d.config.senderIdentity.replyTo, ...rendered, idempotencyKey: `${id}.${epoch}` }, controller.signal),
       timeout,
     ]);
   } catch {
@@ -253,7 +297,7 @@ async function dispatchLeased(d: DispatchDeps, id: string, lease: Uint8Array): P
 
   const done = d.now();
   if (result.ok) {
-    const params: Params = { id, lt: lease, now: done, mid: result.messageId.slice(0, 128), tv: row.template_version, day: dayOf(done) };
+    const params: Params = { id, lt: lease, now: done, mid: result.messageId?.slice(0, 128) ?? null, tv: row.template_version, day: dayOf(done) };
     await d.db.batch([
       q(d.db, `INSERT INTO consent_event (entry_id, kind, notice_version, notice_sha256, form_version, purposes, channel, template_version, provider_message_id, occurred_at)
         SELECT s.entry_id, 'confirmation_sent', s.notice_version, s.notice_sha256, s.form_version, s.purposes, 'system', :tv, :mid, :now
@@ -267,11 +311,25 @@ async function dispatchLeased(d: DispatchDeps, id: string, lease: Uint8Array): P
     ]);
     return 'sent';
   }
+  // The provider said that it did not send this mail: the count of this attempt goes back, in the same
+  // transaction as the outcome and fenced on the same lease.
+  const refund = taken === null ? [] : (['global_send_hour', 'global_send_day'] as const).map((scope) => q(d.db, `UPDATE rate_counter SET count = count - 1
+    WHERE scope = '${scope}' AND bucket = :sendb AND window_start = :w AND count > 0 AND EXISTS (SELECT 1 FROM email_outbox WHERE ${FENCE})`,
+  { sendb: budget.sendb!, w: scope === 'global_send_hour' ? hourStart(now) : dayStart(now), id, lt: lease }));
   if (result.code === 'rejected_permanent') {
-    await finish(d, id, lease, 'failed', 'rejected_permanent');
+    await d.db.batch([...refund, finishing(d, id, lease, 'failed', 'rejected_permanent')]);
     return 'failed';
   }
-  const next = done + backoff(Number(row.attempts), d.random);
+  const jitter = Math.floor((d.random ?? Math.random)() * 5000);
+  if (result.code === 'rate_limited') {
+    // As in a budget deferral the attempt is not counted, because nothing was sent. The row stays pending
+    // also when it cannot outlive the wait: failing it here would end the hold and burn the next mail.
+    const until = Math.min(done + Math.max(result.retryAfterMs, 1000) + jitter, giveup);
+    await d.db.batch([...refund, q(d.db, `UPDATE email_outbox SET status = 'pending', lease_until = NULL, lease_token = NULL, attempts = attempts - 1,
+      next_attempt_at = :until, give_up_at = :giveup, last_error_code = 'rate_limited' WHERE ${FENCE}`, { id, lt: lease, until, giveup })]);
+    return `held_${result.reason}`;
+  }
+  const next = Math.max(done + backoff(Number(row.attempts), d.random), result.retryAfterMs === undefined ? 0 : done + result.retryAfterMs + jitter);
   if (next >= Number(row.give_up_at)) {
     await finish(d, id, lease, 'failed', result.code);
     return 'failed';
@@ -287,8 +345,11 @@ export function dispatchSoon(rc: RequestContext, id: string): void {
   rc.ctx.waitUntil(dispatchRow({ db: rc.env.DB, config: rc.config, transport: rc.transport, now: rc.deps.now }, id).catch(() => 'failed'));
 }
 
-/** The cron's pass: finish rows past their give-up, then dispatch due rows and expired leases, confirmation mail first. */
-export async function dispatchDue(d: DispatchDeps, limit = 25): Promise<Record<string, number>> {
+/**
+ * The cron's pass: finish rows past their give-up, then dispatch due rows and expired leases,
+ * confirmation mail first. A refusal that holds every mail ends the pass.
+ */
+export async function dispatchDue(d: DispatchDeps, limit = PASS_LIMIT): Promise<Record<string, number>> {
   const now = d.now();
   const givenUp = await q(d.db, `UPDATE email_outbox SET status = 'failed', completed_at = :now, last_error_code = coalesce(last_error_code, 'timeout'), ${TERMINAL_WIPE}
     WHERE give_up_at <= :now AND (status = 'pending' OR (status = 'sending' AND lease_until <= :now))`, { now }).run();
@@ -300,6 +361,7 @@ export async function dispatchDue(d: DispatchDeps, limit = 25): Promise<Record<s
     // One row's failure (even of its lease write) never stops the pass for the rows behind it.
     const outcome = await dispatchRow(d, id).catch((): 'error' => 'error');
     counts[outcome] = (counts[outcome] ?? 0) + 1;
+    if (outcome.startsWith('held_')) break;
   }
   return counts;
 }
