@@ -1,0 +1,5 @@
+{
+  "$comment": "The one list of the countries and regions whose people may sign up for the waitlist (ISO 3166-1 alpha-2). The form's page shows it, and the waitlist Worker checks each new sign-up against it (worker/src/country.ts). src/config/waitlist-countries.ts refuses a broken list, in the build and in the Worker's configuration check. unknownCountry says what happens when Cloudflare reports no country (or the Tor network): refuse or accept. To change the list, edit this file only, then rewrite the visual baselines of /early-access/. The maintainer decides each country.",
+  "countries": ["AU", "BT", "HK", "IN", "US"],
+  "unknownCountry": "refuse"
+}
