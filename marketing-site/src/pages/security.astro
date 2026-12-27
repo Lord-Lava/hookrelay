@@ -1,7 +1,9 @@
 ---
-// /security: the released controls in plain words (plan 6.3), each statement a published claim.
+// /security: the released controls in plain words (plan 6.3), each statement a published
+// claim, then how to report a vulnerability, as SECURITY.md says (MW-Q29, decision 490).
 import Base from '../layouts/Base.astro';
 import ClaimList from '../components/ClaimList.astro';
+import { external } from '../config/site.ts';
 import { securityPage as s } from '../content/pages.ts';
 ---
 
@@ -20,7 +22,10 @@ import { securityPage as s } from '../content/pages.ts';
       ))}
       <section class="sec-page__section" id="reporting" aria-labelledby="reporting-heading">
         <h2 id="reporting-heading">{s.reportTitle.text}</h2>
-        <p class="prose">{s.report.text}</p>
+        <div class="prose">
+          {s.report.map((paragraph) => <p>{paragraph.text}</p>)}
+          <p><a href={external.securityReport}>{s.reportLink.text}</a></p>
+        </div>
       </section>
     </div>
   </div>

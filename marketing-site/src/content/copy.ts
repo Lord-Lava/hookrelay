@@ -8,7 +8,7 @@
 // - programme: a statement about the private beta, from programme-statements.json, where every
 //   entry names the maintainer decision that approved it (decision MW-Q32), never a claim.
 // - site: a statement about this website itself (for example that the preview form is disabled),
-//   proved by the site's own tests.
+//   proved by the site's own tests, or how to report a vulnerability, as SECURITY.md says.
 // - interface: labels, captions and figure annotations that state no fact.
 // Claims rendered verbatim through ClaimText are listed by id with `claim(id)`.
 import { claimText } from './claims.ts';

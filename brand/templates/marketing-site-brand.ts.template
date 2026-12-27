@@ -20,6 +20,11 @@ export const brand = {
   provisional: @@PROVISIONAL@@,
   /** The product's registrable domain, which the marketing site is never served on (plan SEC-15). */
   domain: @@DOMAIN@@,
+  /** The public repository, whose private reporting form the security page links to (src/config/site.ts). */
+  github: {
+    owner: @@GITHUB_OWNER@@,
+    repository: @@GITHUB_REPOSITORY@@,
+  },
 } as const;
 
 /**

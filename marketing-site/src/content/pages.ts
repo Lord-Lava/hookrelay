@@ -57,7 +57,7 @@ export const securityPage = {
     'tenant-isolation', 'api-key-hash-only', 'endpoint-url-rules'),
   title: ui('Security'),
   heading: positioning('Security, described plainly.', 'tenant-isolation', 'api-key-hash-only', 'endpoint-url-rules'),
-  lead: site('This page describes the controls in the released product in plain words. Each statement is the published wording of the delivery contract.'),
+  lead: site('This page describes the controls in the released product in plain words. Each statement about a control is the published wording of the delivery contract.'),
   sections: [
     { id: 'isolation', title: ui('Tenant isolation'), claims: [claim('tenant-isolation')] },
     { id: 'api-keys', title: ui('API keys'), claims: [claim('api-key-hash-only'), claim('api-key-revocation')] },
@@ -67,7 +67,12 @@ export const securityPage = {
     { id: 'limits', title: ui('Limits and quotas'), claims: [claim('request-body-limit'), claim('project-request-quota'), claim('replay-quota'), claim('edge-limits')] },
   ],
   reportTitle: ui('Reporting a vulnerability'),
-  report: site('The vulnerability-reporting route is not published on this site yet.'),
+  report: [
+    site('Report a vulnerability privately, through GitHub’s private vulnerability reporting form. Do not open a public issue or pull request for it.'),
+    site('Include the affected version or commit, the steps to reproduce and the impact you expect. Do not include real customer data or live credentials.'),
+    site('You must be signed in to GitHub to use the form.'),
+  ],
+  reportLink: ui('Open the private reporting form on GitHub'),
 };
 
 export const earlyAccess = {

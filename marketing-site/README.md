@@ -15,7 +15,7 @@ waitlist utility pages `/waitlist/check-email/`, `/confirm/` and `/manage/`, `/4
 
 ## Rules
 
-- **Brand.** The product name, wordmark text, domain, site origin and indexing flag live in
+- **Brand.** The product name, wordmark text, domain, repository, site origin and indexing flag live in
   `src/config/brand.ts` only, which `scripts/build-brand.py` generates from `brand/brand.json`
   (`brand/README.md`); `src/config/site.ts` re-exports it and holds the routes and links; the mark is the one SVG `src/assets/brand/mark.svg`,
   and the favicon is built from it. Both are provisional.
@@ -70,8 +70,13 @@ waitlist utility pages `/waitlist/check-email/`, `/confirm/` and `/manage/`, `/4
 - **Deployment.** Local builds and CI use the placeholder origin `https://marketing-site.invalid`.
   Any preview or production deployment (MW.5) must run `npm run check:deployment` before it uploads
   `dist/`. That gate fails on a placeholder or reserved origin or contact, and while
-  `securityTxt.contactApproved` in `src/config/site.ts` is false. The maintainer sets it once the
-  reporting route is decided (decisions 168 and 173).
+  `securityTxt.contactApproved` in `src/config/site.ts` is false (decisions 168 and 173). It is true
+  since the maintainer decided the reporting route (below).
+- **Security reports** (MW-Q29, decision 490). `/security/#reporting` says how to report a
+  vulnerability, as `SECURITY.md` does, and links to the repository's private vulnerability reporting
+  form. The address comes from the brand registry (`external.securityReport` in `src/config/site.ts`)
+  and is the only link that leaves the site: `scripts/check-links.ts` allows exactly the addresses of
+  `external`. The Contact of `security.txt` is that section, so the file names no other host.
 - **llms.txt** (decision MW-Q30; the llms.txt proposal v2.1 of llmstxt.org). `scripts/llms-txt.ts`
   generates the index after `astro build`: the H1 is the product name, the summary the home page's
   description, and the file lists are the primary navigation and the private-beta pages

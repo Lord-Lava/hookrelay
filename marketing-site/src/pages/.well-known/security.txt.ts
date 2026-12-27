@@ -1,7 +1,7 @@
 // /.well-known/security.txt (RFC 9116, plan 6.2). Every field comes from src/config/site.ts; the
-// contact is a placeholder route until the reporting route is decided (a preview build names the
-// preview's origin: src/config/deployment.ts), and scripts/check-metadata.ts
-// checks the fields and the expiry window.
+// contact is the security page's reporting section (MW-Q29, decision 490; a preview build names the
+// preview's origin: src/config/deployment.ts), and scripts/check-metadata.ts checks the fields and
+// the expiry window.
 import { metadataOrigin, securityContact } from '../../config/deployment.ts';
 import { securityTxt } from '../../config/site.ts';
 

@@ -1,5 +1,5 @@
 // scripts/check-links.ts: every internal link and fragment of the built pages resolves; no link
-// leaves the site.
+// leaves the site except to a decided address.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { linkProblems, llmsLinkProblems } from '../scripts/check-links.ts';
@@ -21,6 +21,14 @@ test('givenMissingPageOrFragment_whenChecked_thenEachReported', () => {
 
 test('givenExternalLink_whenChecked_thenReported', () => {
   assert.deepEqual(linkProblems({ '/index.html': '<a href="https://example.com/">x</a>' }, []), ['/index.html: external link https://example.com/']);
+});
+
+test('givenDecidedExternalLink_whenChecked_thenOnlyThatExactAddressPasses', () => {
+  const form = 'https://example.com/report/new';
+  assert.deepEqual(linkProblems({ '/index.html': `<a href="${form}">x</a>` }, [], [form]), []);
+  for (const other of ['https://example.com/', `${form}?title=x`, `${form}/`, 'http://example.com/report/new', '//example.com/report/new']) {
+    assert.deepEqual(linkProblems({ '/index.html': `<a href="${other}">x</a>` }, [], [form]), [`/index.html: external link ${other}`]);
+  }
 });
 
 // ==================== LLMS.TXT (DECISION MW-Q30) ====================

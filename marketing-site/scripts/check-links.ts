@@ -1,5 +1,6 @@
 // Every internal link (<a href>) and fragment of the built pages resolves, and no link leaves the
-// site (plan COPY-4 and 6.2: no external link until its decision lands). Also checks that every
+// site except to exactly an address of `external` in src/config/site.ts (plan COPY-4 and 6.2: an
+// external link only once its decision lands). Also checks that every
 // same-origin <link href> and <script src> names a built file, and, when the build publishes an
 // llms.txt (scripts/llms-txt.ts, decision MW-Q30), that every link it lists is on the site's origin
 // and resolves the same way.
@@ -20,14 +21,14 @@ function pageFile(pathname: string, pages: Record<string, string>, files: Set<st
   return null;
 }
 
-export function linkProblems(pages: Record<string, string>, otherFiles: readonly string[]): string[] {
+export function linkProblems(pages: Record<string, string>, otherFiles: readonly string[], externalLinks: readonly string[] = []): string[] {
   const files = new Set([...Object.keys(pages), ...otherFiles]);
   const problems: string[] = [];
   for (const [page, html] of Object.entries(pages)) {
     for (const match of html.matchAll(/<a\b[^>]*\bhref="([^"]*)"/gi)) {
       const href = match[1] ?? '';
       if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith('//')) {
-        problems.push(`${page}: external link ${href}`);
+        if (!externalLinks.includes(href)) problems.push(`${page}: external link ${href}`);
         continue;
       }
       const [pathname = '', fragment] = href.split('#');
@@ -69,6 +70,8 @@ if (import.meta.main) {
   const root = path.resolve(values.dist);
   const index = path.join(root, 'llms.txt');
   const { metadataOrigin: siteOrigin } = await import('../src/config/deployment.ts');
-  process.exitCode = report('check-links', [...linkProblems(distPages(root), distFiles(root)),
+  const { external } = await import('../src/config/site.ts');
+  const externalLinks = Object.values(external).filter((link) => link !== null);
+  process.exitCode = report('check-links', [...linkProblems(distPages(root), distFiles(root), externalLinks),
     ...(existsSync(index) ? llmsLinkProblems(readFileSync(index, 'utf8'), distPages(root), distFiles(root), siteOrigin) : [])]);
 }

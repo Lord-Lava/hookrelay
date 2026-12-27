@@ -39,7 +39,7 @@ job, so an edited output, or a registry change without its outputs, fails the pu
 |---|---|
 | `docs-site/src/brand.ts` | The documentation site's only brand module (D-DD29). Same exports as before the registry: `brand`, `origins`, `repositoryLinks`, `contacts`, `wireContract`, `applyBrandTokens`, `applyBrand`. The `wireContract` values come from `frozen-identifiers.json`. |
 | `frontend/src/lib/brand.ts` | The dashboard's only brand module: titles, the sidebar and public-shell wordmark, copy, the audit log's system actor and the third-party notices heading. |
-| `marketing-site/src/config/brand.ts` | The marketing site's only brand module: `brand` (`productName`, `wordmark`, `provisional`, `domain`), `indexing` and `siteOrigin`. `src/config/site.ts` re-exports it to the pages, the scripts and the waitlist Worker. |
+| `marketing-site/src/config/brand.ts` | The marketing site's only brand module: `brand` (`productName`, `wordmark`, `provisional`, `domain`, `github`), `indexing` and `siteOrigin`. `src/config/site.ts` re-exports it to the pages, the scripts and the waitlist Worker. |
 | `backend/src/main/java/com/hookrelay/common/Brand.java` | `PRODUCT_NAME`: the webhook `User-Agent` (`<name>-Webhooks/1`), the email provider client's `User-Agent` and the default email product and sender name. The build refuses a `productName` that is not an RFC 9110 token (a name with a space), since it is the product token of both `User-Agent`s. |
 | `config/keycloak/hookrelay-realm.local.json` | The local realm: the beta template rendered by `render()` of `deploy/keycloak/bin/render-realm.py` with the registry's name, `http://localhost:3001` and `verifyEmail` false. |
 | `brand/generated/tokens.css`, `brand/generated/tokens.json`, `brand/generated/contrast.md` | The design tokens and their contrast record (below). |
@@ -65,7 +65,7 @@ Values that live outside the generated files are **asserted** equal to the regis
 | `marketing.description` | The marketing site's default description where a page has none (meta, Open Graph, JSON-LD) | Asserted equal to the home page's description (`marketing-site/test/brand.test.ts`); every other page has its own |
 | `indexing.docs`, `indexing.marketing` | Whether each site may be indexed. Both `false` until the naming decision; each is flipped once, in its own reviewed change (DD.6; MW-D22 at MW.9) | `indexing.docs` is asserted equal to `docs-site/src/launch.ts`, so the DD.6 change flips both (`launch.ts` itself is left untouched here: the docs deploy guard accepts a launch erratum only as that file's one-line change against the release tag); `indexing.marketing` is the `indexing` export of `marketing-site/src/config/brand.ts` |
 | `senders.fromName`, `senders.subdomain` | Every sender's display name; the first label of every sending domain (`notify.<domain>` in production, `notify.<environment>.<domain>` on the beta and staging hosts) | Asserted (above); Keycloak's SMTP sender name |
-| `contacts.supportMailbox`, `github.*` | The support address's local part on the domain; the public repository | `docs-site/src/brand.ts` |
+| `contacts.supportMailbox`, `github.*` | The support address's local part on the domain; the public repository | `docs-site/src/brand.ts`; `github.*` also `marketing-site/src/config/brand.ts`, for the link to the repository's private vulnerability reporting form |
 
 Open Graph and JSON-LD need no fields of their own: the site name and the organisation name are
 `productName`, the URL is the site's origin and the description is the site's description.

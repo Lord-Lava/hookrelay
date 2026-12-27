@@ -184,8 +184,13 @@ test('givenRealContactNotYetApproved_whenCheckedForDeployment_thenFails', () => 
   assert.deepEqual(deploymentProblems(realOrigin, realContact, false), ['the security.txt contact is not approved yet (MW-Q29): set securityTxt.contactApproved after the decision']);
 });
 
-test('givenCommittedSiteConfig_whenCheckedForDeployment_thenFailsUntilTheFinalOriginAndContactAreSet', () => {
-  assert.equal(deploymentProblems(siteOrigin, siteSecurityTxt.contact, siteSecurityTxt.contactApproved).length, 3);
+test('givenCommittedSiteConfig_whenCheckedForDeployment_thenOnlyThePlaceholderOriginFails', () => {
+  // The contact is a page of the site, so it is a placeholder for as long as the origin is.
+  const problems = deploymentProblems(siteOrigin, siteSecurityTxt.contact, siteSecurityTxt.contactApproved);
+  assert.equal(problems.length, 2);
+  assert.equal(problems.every((problem) => problem.includes('is a placeholder')), true);
+  const contact = `${realOrigin}${siteSecurityTxt.contact.slice(siteOrigin.length)}`;
+  assert.deepEqual(deploymentProblems(realOrigin, contact, siteSecurityTxt.contactApproved), []);
 });
 
 // ==================== MW.5: THE PREVIEW ORIGIN AT BUILD TIME (decision 173) ====================
