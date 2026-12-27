@@ -132,6 +132,8 @@ def marketing_brand_module(brand):
         'WORDMARK': ts_string(brand['wordmark']['text']),
         'PROVISIONAL': json.dumps(brand['provisional']),
         'DOMAIN': ts_string(brand['domain']),
+        'GITHUB_OWNER': ts_string(brand['github']['owner']),
+        'GITHUB_REPOSITORY': ts_string(brand['github']['repository']),
         'INDEXING_MARKETING': json.dumps(brand['indexing']['marketing']),
         'SITE_ORIGIN': ts_string(brand['marketing']['origin']),
     })

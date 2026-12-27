@@ -25,7 +25,7 @@ import { brand } from '../src/config/site.ts';
 import { codeBlocks } from './lib/text.ts';
 import { report } from './lib/dist.ts';
 
-export const SENTINEL = { productName: 'Sentinelbrand', wordmark: 'Sentinelbrand', domain: 'sentinel-brand.example' };
+export const SENTINEL = { productName: 'Sentinelbrand', wordmark: 'Sentinelbrand', domain: 'sentinel-brand.example', repository: 'sentinel-repository' };
 
 const SITE = path.resolve(import.meta.dirname, '..');
 const SKIPPED = new Set(['node_modules', 'dist', 'build', '.astro', 'test-results']);
@@ -39,7 +39,8 @@ export function rewriteBrand(source: string): string {
   const block = source.slice(start, end)
     .replace(`productName: '${brand.productName}'`, `productName: '${SENTINEL.productName}'`)
     .replace(`wordmark: '${brand.wordmark}'`, `wordmark: '${SENTINEL.wordmark}'`)
-    .replace(`domain: '${brand.domain}'`, `domain: '${SENTINEL.domain}'`);
+    .replace(`domain: '${brand.domain}'`, `domain: '${SENTINEL.domain}'`)
+    .replace(`repository: '${brand.github.repository}'`, `repository: '${SENTINEL.repository}'`);
   return source.slice(0, start) + block + source.slice(end);
 }
 

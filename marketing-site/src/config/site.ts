@@ -1,8 +1,8 @@
 // The site's configuration: routes, navigation, links and metadata. The brand-bearing values (the
-// product name, the wordmark text, the product's domain, the site's origin and the indexing flag) come
-// from ./brand.ts, which scripts/build-brand.py generates from the shared brand registry
-// (brand/brand.json), and are re-exported here. A rebrand changes the registry (and, for the mark, the
-// one SVG asset src/assets/brand/mark.svg) and nothing in this file.
+// product name, the wordmark text, the product's domain, the repository, the site's origin and the
+// indexing flag) come from ./brand.ts, which scripts/build-brand.py generates from the shared brand
+// registry (brand/brand.json), and are re-exported here. A rebrand changes the registry (and, for the
+// mark, the one SVG asset src/assets/brand/mark.svg) and nothing in this file.
 import { brand, indexing, siteOrigin } from './brand.ts';
 
 export { brand, indexing, siteOrigin };
@@ -45,28 +45,30 @@ export const calls = {
 } as const;
 
 /**
- * External links. Developer documentation is linked only once it is published (plan 6.2, DD.6);
- * the security-report route follows MW-Q29. Until then the site links to nothing outside itself.
+ * External links: the only addresses outside the site that a page may link to (scripts/check-links.ts
+ * fails on any other). Security reports go through the private vulnerability reporting form of the
+ * repository (MW-Q29, decision 490), which the security page links to. Developer documentation is
+ * linked only once it is published (plan 6.2, DD.6).
  */
 export const external = {
   docs: null,
-  securityReport: null,
+  securityReport: `https://github.com/${brand.github.owner}/${brand.github.repository}/security/advisories/new`,
 } as const;
 
 /**
- * /.well-known/security.txt (RFC 9116). The contact is a placeholder route (the security page's
- * reporting section) until the maintainer decides the reporting route (MW-Q29). The build fails
+ * /.well-known/security.txt (RFC 9116). The contact is the security page's reporting
+ * section, which says how to report and links to the form (external.securityReport). The build fails
  * once `expires` has passed or when it lies more than a year after `reviewed`, and warns within 30
  * days of expiry (scripts/check-metadata.ts), so the file is reviewed at least once a year without a
  * required check starting to fail on a calendar date while the file is still valid.
  */
 export const securityTxt = {
   contact: `${siteOrigin}${routes.security}#reporting`,
-  /** Set only once the maintainer has approved the reporting route (MW-Q29); deployments need it. */
-  contactApproved: false,
+  /** The maintainer approved the reporting route (MW-Q29, decision 490); deployments need it. */
+  contactApproved: true,
   /** The date the file was last reviewed; Expires may lie at most a year after it. */
-  reviewed: '2026-12-15',
-  expires: '2027-06-15T00:00:00.000Z',
+  reviewed: '2026-12-27',
+  expires: '2027-06-27T00:00:00.000Z',
   preferredLanguages: 'en',
 } as const;
 

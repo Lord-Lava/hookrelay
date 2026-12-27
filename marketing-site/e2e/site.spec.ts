@@ -6,6 +6,8 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { external } from '../src/config/site.ts';
+import { securityPage } from '../src/content/pages.ts';
 
 const PAGES = ['/', '/how-it-works/', '/playground/', '/security/', '/early-access/', '/design-partners/', '/faq/', '/privacy/', '/terms/', '/404.html',
   '/waitlist/check-email/', '/confirm/', '/manage/'];
@@ -584,6 +586,35 @@ test.describe('copy and figures', () => {
     expect(await page.locator('#waitlist noscript').textContent()).toContain('This form needs JavaScript.');
     await page.locator('form button').click({ force: true });
     expect(watched.foreign).toEqual([]);
+  });
+
+  // MW-Q29 (decision 490): vulnerabilities are reported through the repository's private form.
+  test('givenSecurityPage_whenReportingSectionOpened_thenItLinksToThePrivateFormAndRequestsNothingFromIt', async ({ page }) => {
+    const watched = await watch(page);
+    await page.goto('/security/#reporting', { waitUntil: 'networkidle' });
+    const section = page.locator('#reporting');
+    await expect(section).toBeInViewport();
+    for (const paragraph of securityPage.report) await expect(section.getByText(paragraph.text, { exact: true })).toBeVisible();
+    // Never followed here: only its address is checked. No other link of the page leaves the site.
+    await expect(section.getByRole('link', { name: securityPage.reportLink.text, exact: true })).toHaveAttribute('href', external.securityReport);
+    await expect(page.locator('a[href*="//"]')).toHaveCount(1);
+    expect(watched.foreign).toEqual([]);
+  });
+
+  test('givenSecurityPageOnAWideScreen_whenLaidOut_thenEverySectionsContentFillsTheWideColumnBesideItsHeading', async ({ page }) => {
+    // A squeezed list neither overflows nor clips, so the layout detector above does not see it.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/security/');
+    const sections = await page.locator('.sec-page__section').evaluateAll((elements) => elements.map((section) => {
+      const [whole, heading, content] = [section, section.firstElementChild!, section.lastElementChild!].map((element) => element.getBoundingClientRect());
+      return { id: section.id, share: content!.width / whole!.width, beside: content!.left >= heading!.right && content!.top < heading!.bottom };
+    }));
+    expect(sections.map((section) => section.id)).toEqual([...securityPage.sections.map((section) => section.id), 'reporting']);
+    for (const { id, share, beside } of sections) {
+      expect(beside, `${id}: beside its heading`).toBe(true);
+      // The reporting text keeps its reading measure inside the column, so it is only wider than a third.
+      expect(share, `${id}: share of the section's width`).toBeGreaterThan(id === 'reporting' ? 1 / 3 : 1 / 2);
+    }
   });
 
   // MW-Q28 (maintainer decision of 2026-12-16): the approved wording, exactly, wherever the plan's

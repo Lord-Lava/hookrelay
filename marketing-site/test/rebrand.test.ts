@@ -11,6 +11,7 @@ test('givenBrandModule_whenRewritten_thenOnlyTheBrandObjectTakesTheSentinelValue
   assert.notEqual(rewritten, source);
   assert.equal(rewritten.includes(`productName: '${SENTINEL.productName}'`), true);
   assert.equal(rewritten.includes(`domain: '${SENTINEL.domain}'`), true);
+  assert.equal(rewritten.includes(`repository: '${SENTINEL.repository}'`), true);
   assert.equal(rewritten.slice(rewritten.indexOf('} as const;')), source.slice(source.indexOf('} as const;')));
 });
 

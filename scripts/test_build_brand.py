@@ -183,6 +183,8 @@ class BuildBrandTest(unittest.TestCase):
         self.assertIn(f"  productName: '{BRAND['productName']}',", module)
         self.assertIn(f"  wordmark: '{BRAND['wordmark']['text']}',", module)
         self.assertIn(f"  domain: '{BRAND['domain']}',", module)
+        self.assertIn(f"    owner: '{BRAND['github']['owner']}',", module)
+        self.assertIn(f"    repository: '{BRAND['github']['repository']}',", module)
         self.assertIn(f"export const siteOrigin = '{BRAND['marketing']['origin']}';", module)
 
     def test_givenMarketingFlags_whenGenerated_thenTypeScriptBooleansFollowTheRegistry(self):
@@ -685,6 +687,14 @@ class BuildBrandTest(unittest.TestCase):
         self.assertEqual(build_brand.SENTINEL['marketingOrigin'], sentinel['marketing']['origin'])
         self.assertEqual(BRAND['indexing'], sentinel['indexing'])
         self.assertEqual([], brand_registry.registry_problems(sentinel))
+
+    def test_givenSentinelBrand_whenMarketingModuleBuilt_thenRepositoryReplaced(self):
+        # When
+        module = build_brand.marketing_brand_module(build_brand.sentinel_brand(BRAND))
+
+        # Then
+        self.assertIn(f"    repository: '{build_brand.SENTINEL['repository']}',", module)
+        self.assertNotIn(f"'{BRAND['github']['repository']}'", module)
 
     def test_givenRegistryFieldTheSentinelMisses_whenRehearsed_thenFails(self):
         # Given: a brand value the sentinel swap does not know about

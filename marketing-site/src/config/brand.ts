@@ -20,6 +20,11 @@ export const brand = {
   provisional: true,
   /** The product's registrable domain, which the marketing site is never served on (plan SEC-15). */
   domain: 'hook-relay.dev',
+  /** The public repository, whose private reporting form the security page links to (src/config/site.ts). */
+  github: {
+    owner: 'Lord-Lava',
+    repository: 'hookrelay',
+  },
 } as const;
 
 /**
