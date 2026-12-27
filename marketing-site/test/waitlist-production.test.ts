@@ -48,7 +48,7 @@ const CONFIG = renderProduction(site, 'tools', path.join(base, 'wrangler.product
 const ring = (prefix: string) => ({ [`${prefix}-1`]: toBase64Url(randomBytes(32)) });
 const freshKeys = (prefix = 'prod'): Keys => ({ EMAIL_HASH_KEYS: ring(prefix), EMAIL_ENC_KEYS: ring(prefix), MANAGE_LINK_KEYS: ring(prefix), RATE_BUCKET_KEY: toBase64Url(randomBytes(32)) });
 
-/** A file's permissions and content, both read through the same open descriptor. */
+/** A file's permissions and content, both read through one descriptor, so that they belong to the same file. */
 function modeAndText(file: string): { mode: number; text: string } {
   const descriptor = openSync(file, 'r');
   try {
