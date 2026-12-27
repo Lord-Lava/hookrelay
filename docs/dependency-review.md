@@ -3005,3 +3005,32 @@ is a small step.
   it uploads. **Not verified:** a real deploy with the scope of the current token. Check it on the preview
   first.
 - **Pin:** the version is only in the two deploy projects; both workflows install from these locks.
+
+### Verification (2026-12-27, macOS arm64)
+
+The locks were resolved and the trees installed with npm 11.21.3 against `https://registry.npmjs.org/`. An offline
+`npm ci --ignore-scripts` also passes in the pinned Node.js 26.15.0 image. Builds, tests and the Worker suite ran
+without network in the repository's pinned images, on linux/arm64 except where noted.
+
+| Check | Result |
+|---|---|
+| `npm ls --all`, all four projects | exit 0 |
+| `npm audit signatures` (linux/arm64, glibc) | every installed package verified: docs-site 593 (204 with attestations), marketing site 430 (178), each deploy project 45 (25) |
+| `frontend/scripts/audit-gate.mjs` | exit 0 in all four: no HIGH or CRITICAL. 5 moderate entries in docs-site and 3 in the marketing site, all from `css-what` 7.0.0 through `svgo` and the same as before; 0 in the deploy projects |
+| GitHub advisory API, every changed or added package version | no advisory |
+| docs-site: lint, 373 unit tests, type check, build, gates, rebrand test, internal links | pass |
+| Marketing site: lint, 717 unit tests, type check, build, gates, rebrand rehearsal | pass |
+| End-to-end tests | docs-site: 216 passed in Chromium and 216 in Firefox. Marketing site, with WebKit: 827 passed, 44 skipped, as before this change |
+| Visual regression (linux/amd64, emulated) | 87 passed; no baseline changed |
+| Lighthouse | every page of both sites passes the unchanged limits |
+| Waitlist Worker integration suite | 54 checks and the 10 steps of the round trip pass |
+| `wrangler deploy --dry-run` with each deploy tree | exit 0; the bundle is byte-identical to the one of 4.173.1 |
+| Lock-file inventories and secret scans of both builds (Trivy) | pass; no secret found |
+| Script tests, `scripts/test_*.py` (2,052) | the same 45 failures and errors in the test container before and after, all in `test_deploy_isolation` and `test_docs_deploy_steps`, which use `jq`, and the container has none; both modules (54 tests) pass on macOS |
+
+**Built output, before and after.** The marketing site is byte-identical. In docs-site, one script changed (the
+prefetch fix above, 6 bytes more, so its file name too), and with it the script's name and the Astro version in the
+`generator` tag of every page and in the third-party notices. The headers and the CSP hashes are the same.
+
+Not verified here: a real deploy to Cloudflare, and linux/x64 other than the dependency-tree check and the visual
+suite. CI covers linux/x64.
