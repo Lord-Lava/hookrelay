@@ -204,7 +204,7 @@ describe('unsubscribe and erasure', () => {
     assert.equal(h.db.count('withdrawal_ledger', "kind = 'unsubscribed'"), 1);
     assert.equal(h.db.count('email_outbox', "status = 'cancelled' AND params_ciphertext IS NULL"), 1);
     assert.equal(h.db.count('confirmation_token', 'superseded_at IS NOT NULL'), 1);
-    assert.equal(Number(h.entry()!.purge_after) <= h.clock.now + 30 * DAY, true);
+    assert.equal(Number(h.entry()!.purge_after) <= h.clock.now + DAY, true);
   });
 
   test('givenRepeatedUnsubscribe_whenProcessed_thenOnlyLedgerRowExpiryExtended', async () => {

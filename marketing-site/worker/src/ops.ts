@@ -56,13 +56,25 @@ export const UNSUBSCRIBE_BATCH = [
   /* 8 read back */ 'SELECT status FROM waitlist_entry WHERE id = :id AND last_request = :req',
 ];
 
-export async function unsubscribeEntry(db: D1Database, config: Config, input: { id: string; epoch: number; req: Uint8Array; now: number; channel: UnsubscribeChannel }): Promise<boolean> {
+/**
+ * What became of a withdrawal: done, refused (the entry does not accept the link's epoch), or gone. An
+ * UNSUBSCRIBED entry is deleted after a day, but its links stay in the mails: a link that proves itself and
+ * whose entry no longer exists has nothing left to end. The entry's id is all it holds, so nobody can tell
+ * whether its person has joined again since, under another id.
+ */
+export type Withdrawal = 'done' | 'refused' | 'gone';
+
+async function refusedOrGone(db: D1Database, id: string): Promise<Withdrawal> {
+  return (await q(db, 'SELECT 1 AS found FROM waitlist_entry WHERE id = :id', { id }).first()) === null ? 'gone' : 'refused';
+}
+
+export async function unsubscribeEntry(db: D1Database, config: Config, input: { id: string; epoch: number; req: Uint8Array; now: number; channel: UnsubscribeChannel }): Promise<Withdrawal> {
   const params: Params = {
     id: input.id, ep: input.epoch, req: input.req, now: input.now, channel: input.channel, day: dayOf(input.now),
     lexp: input.now + config.retention.ledgerWithdrawalMs, upurge: input.now + config.retention.unsubscribedMs,
   };
   const results = await db.batch(UNSUBSCRIBE_BATCH.map((statement) => q(db, statement, params)));
-  return results[8]!.results.length === 1;
+  return results[8]!.results.length === 1 ? 'done' : refusedOrGone(db, input.id);
 }
 
 /**
@@ -78,11 +90,10 @@ export const WITHDRAW_CHOICE_BATCH = [
   /* 4 read back */ 'SELECT 1 AS done FROM waitlist_entry WHERE id = :id AND last_request = :req',
 ];
 
-/** Returns false when no entry accepts the link. */
-export async function withdrawChoice(db: D1Database, input: { id: string; epoch: number; req: Uint8Array; now: number }): Promise<boolean> {
+export async function withdrawChoice(db: D1Database, input: { id: string; epoch: number; req: Uint8Array; now: number }): Promise<Withdrawal> {
   const params: Params = { id: input.id, ep: input.epoch, req: input.req, now: input.now, channel: 'email_link' };
   const results = await db.batch(WITHDRAW_CHOICE_BATCH.map((statement) => q(db, statement, params)));
-  return results[4]!.results.length === 1;
+  return results[4]!.results.length === 1 ? 'done' : refusedOrGone(db, input.id);
 }
 
 /**
@@ -194,8 +205,9 @@ export async function updateRecipients(db: D1Database, templateVersion: string):
 }
 
 /**
- * Queues one `beta_update` mail of `templateVersion` for every person who has none yet, so a mailing that
+ * Queues one `beta_update` mail of `templateVersion` for every entry that has none yet, so a mailing that
  * stopped half way can be run again (the maintainer's tools/waitlist-send.ts; never automated, plan MW-D31).
+ * Somebody who left and joined again is a new recipient: the record went with the old entry or at the re-join.
  * The dispatcher's pre-send re-check still applies to each row. Returns the number of rows queued.
  */
 export async function queueBetaUpdate(db: D1Database, templateVersion: string, now: number): Promise<number> {

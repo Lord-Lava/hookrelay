@@ -6817,7 +6817,7 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
   |---|---|
   | PENDING entry and its token | 7 days after the last token was issued |
   | CONFIRMED entry, answers and consent events | 12 months after the last confirmation or follow-up answer |
-  | UNSUBSCRIBED entry | 30 days |
+  | UNSUBSCRIBED entry | 1 day (30 days until the maintainer's decision of 2026-12-27; the amendment of step MW.8 says what follows) |
   | Outbox parameters | wiped at the terminal state; metadata 30 days |
   | Idempotency records and rate counters | 24 hours, at most 48 |
   | Ledger rows `erased` and `unsubscribed` | the D1 Time Travel window plus one day after the latest withdrawal of the address |
@@ -6839,7 +6839,7 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
   launch; that review does not block MW.4.
 - **Consent proof (MW-Q16).** The hash-only ledger only: no pseudonymised proof of consent or
   withdrawal outlives the entry (an erasure removes it at once; an UNSUBSCRIBED entry's goes with
-  the entry after its 30 days, or at a re-join, decision 7); only the hash-only ledger remains,
+  the entry after its period, or at a re-join, decision 7); only the hash-only ledger remains,
   until the maintainer decides otherwise. A consent record holds the notice version and the hash of the
   exact consent sentence, the form version, the purposes (the design-partner purpose only when its
   checkbox was ticked, at that step or an earlier one), and the times of `submitted`,
@@ -7208,7 +7208,8 @@ configuration is refused while the site's domain, texts or Turnstile widget are 
    revocation a flag skips the Worker's answer, not the lock, and the typed phrase then says that no restore
    is running. The lock exists only from `apply` on, so between the export and `apply` only that statement
    protects.
-7. *One mail per person and template.* A mailing queues only for people without a mail of that version, so one
+7. *One mail per entry and template.* Somebody who left and joined again is a new entry without a record, a
+   day after an unsubscribe already, and gets the same template again. A mailing queues only for entries without a mail of that version, so one
    that stopped half way can be run again. The record is the outbox, kept 30 days (MW-Q15): the tool refuses
    a template whose first mail is 15 days old, and can only warn once no record is left.
 8. *No logs of answers.* Wrangler writes every answer to a log file unless `WRANGLER_WRITE_LOGS=false`; the

@@ -409,7 +409,8 @@ test.describe('the manage page', () => {
     expect(watched.api).toEqual([]);
     await page.locator('[data-start="erase"]').click();
     await page.locator('[data-ask="erase"] [data-yes]').click();
-    await expect(page.locator('[data-state="erased"]')).toBeVisible();
+    await expect(page.locator('[data-state="erased"]')).toBeFocused();
+    await expect(page.locator('[data-state="erased"]')).toContainText('a coded “do not email” record stays for up to about a year');
     await expect(page.locator('[data-actions]')).toBeHidden();
   });
 
@@ -438,6 +439,18 @@ test.describe('the manage page', () => {
     expect(await sidewaysScroll(page)).toBe(0);
     expect(await seriousAxeViolations(page)).toEqual([]);
     expect(watched.violations).toEqual([]);
+  });
+
+  test('givenLinkOfADeletedSignUp_whenUnsubscribing_thenSaidCalmlyAndNoActionIsLeft', async ({ page }) => {
+    await watch(page);
+    answer(page, '/api/v1/waitlist/unsubscribe', { status: 200, body: { status: 'already-deleted' } });
+    await page.goto(`/manage/#token=${MANAGE}`);
+    await page.locator('[data-start="unsubscribe"]').click();
+    await page.locator('[data-ask="unsubscribe"] [data-yes]').click();
+    await expect(page.locator('[data-state="gone"]')).toBeFocused();
+    await expect(page.locator('[data-state="gone"]')).toContainText('This entry is deleted already and gets no email.');
+    await expect(page.locator('[data-actions]')).toBeHidden();
+    await expect(page.locator('[data-state="invalid"]')).toBeHidden();
   });
 
   test('givenInvalidLink_whenUsed_thenExplained', async ({ page }) => {

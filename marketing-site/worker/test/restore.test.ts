@@ -123,6 +123,7 @@ describe('withdrawals survive a restore', () => {
     const h = new Harness();
     await h.submit('restore@mail.example');
     const restoredPurge = Number(h.entry()!.purge_after);
+    h.clock.advance(6 * DAY + 12 * HOUR); // half a day before the pending entry's own end
     await restoreAround(h, async () => {
       await h.post('/api/v1/waitlist/unsubscribe', { manageToken: await h.link('manage') });
     });
@@ -130,7 +131,7 @@ describe('withdrawals survive a restore', () => {
     assert.equal(Number(h.entry()!.purge_after), restoredPurge, 'a pending entry keeps its earlier end');
   });
 
-  test('givenConfirmedEntryUnsubscribedAfterRestorePoint_whenRestoreCompletes_thenPurgedThirtyDaysAfterTheUnsubscribe', async () => {
+  test('givenConfirmedEntryUnsubscribedAfterRestorePoint_whenRestoreCompletes_thenPurgedOneDayAfterTheUnsubscribe', async () => {
     const h = new Harness();
     await confirmed(h);
     let unsubscribedAt = 0;
@@ -139,7 +140,7 @@ describe('withdrawals survive a restore', () => {
       unsubscribedAt = h.clock.now;
     });
     assert.equal(h.entry()!.status, 'unsubscribed');
-    assert.equal(Number(h.entry()!.purge_after), unsubscribedAt + 30 * DAY, 'the twelve months end at the unsubscribe plus 30 days');
+    assert.equal(Number(h.entry()!.purge_after), unsubscribedAt + DAY, 'the twelve months end one day after the unsubscribe');
   });
 
   test('givenRepeatedUnsubscribe_whenRestoreReappliesRow_thenPurgeAfterCountedFromFirstUnsubscribe', async () => {
@@ -149,11 +150,11 @@ describe('withdrawals survive a restore', () => {
     await restoreAround(h, async () => {
       await h.post('/api/v1/waitlist/unsubscribe', { manageToken: await h.link('manage') });
       first = h.clock.now;
-      h.clock.advance(2 * DAY);
+      h.clock.advance(6 * HOUR);
       await h.post('/api/v1/waitlist/unsubscribe', { manageToken: await h.link('manage') });
     });
     assert.equal(Number(h.entry()!.unsubscribed_at), first);
-    assert.equal(Number(h.entry()!.purge_after), first + 30 * DAY);
+    assert.equal(Number(h.entry()!.purge_after), first + DAY);
   });
 
   test('givenRestoreLeavesUnsubscribedEntryWithoutRow_whenStepFourRuns_thenRowWrittenAtUnsubscribedAt', async () => {

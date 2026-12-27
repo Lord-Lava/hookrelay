@@ -350,6 +350,22 @@ describe('pre-send re-check', () => {
     assert.equal((await h.captured()).length, 2, 'the ledger row predates the new entry, so it does not apply');
   });
 
+  test('givenPersonWhoLeftAndJoinedAgain_whenTheSameTemplateIsQueued_thenANewRecipient', async () => {
+    const h = new Harness();
+    const template = 'beta-update-t1-placeholder';
+    await h.submit('again@mail.example');
+    await h.confirmLatest();
+    assert.equal(await queueBetaUpdate(h.db, template, h.clock.now), 1);
+    assert.equal(await queueBetaUpdate(h.db, template, h.clock.now), 0, 'one mail for one entry');
+    await h.post('/api/v1/waitlist/unsubscribe', { manageToken: await h.link('manage') });
+    h.clock.advance(2 * DAY);
+    await h.cron('17 3 * * *');
+    assert.equal(h.db.count('email_outbox'), 0, 'the record went with the entry');
+    await h.submit('again@mail.example');
+    await h.confirmLatest();
+    assert.equal(await queueBetaUpdate(h.db, template, h.clock.now), 1);
+  });
+
   test('givenSuppressedAddressResubmitted_whenDispatching_thenNoMail', async () => {
     const h = new Harness({ hold: true });
     await h.submit('suppressed@mail.example');

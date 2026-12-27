@@ -157,7 +157,9 @@ paths:
               $ref: '#/components/schemas/ManageToken'
       responses:
         '200':
-          description: Unsubscribed (also when already unsubscribed).
+          description: >-
+            Unsubscribed (also when already unsubscribed), or already-deleted when the link's entry no longer
+            exists: an unsubscribed entry is deleted after a day. A later sign-up of the same person has links of its own.
           content:
             application/json:
               schema:
@@ -205,7 +207,9 @@ paths:
               $ref: '#/components/schemas/OneClick'
       responses:
         '200':
-          description: Unsubscribed (also when already unsubscribed).
+          description: >-
+            Unsubscribed (also when already unsubscribed), or already-deleted when the link's entry no longer
+            exists: an unsubscribed entry is deleted after a day. A later sign-up of the same person has links of its own.
           content:
             application/json:
               schema:
@@ -240,7 +244,7 @@ paths:
               $ref: '#/components/schemas/ManageToken'
       responses:
         '200':
-          description: No choice and no answers are left.
+          description: No choice and no answers are left; already-deleted when the link's entry no longer exists.
           content:
             application/json:
               schema:
@@ -495,7 +499,7 @@ components:
       properties:
         status:
           type: string
-          const: unsubscribed
+          enum: [unsubscribed, already-deleted]
     DesignPartnerWithdrawn:
       type: object
       additionalProperties: false
@@ -503,7 +507,7 @@ components:
       properties:
         status:
           type: string
-          const: design-partner-withdrawn
+          enum: [design-partner-withdrawn, already-deleted]
     Erased:
       type: object
       additionalProperties: false

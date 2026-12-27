@@ -14,6 +14,8 @@ const actions = [
   { action: 'partner', start: m.partner, ask: m.partnerAsk, yes: m.partnerYes },
   { action: 'erase', start: m.erase, ask: m.eraseAsk, yes: m.eraseYes },
 ];
+/** The answers after which traces stay for a while. */
+const ends = [{ state: 'unsubscribed', copy: m.unsubscribed }, { state: 'erased', copy: m.erased }];
 ---
 
 <Base title={m.title.text} description={m.meta.text}>
@@ -39,9 +41,14 @@ const actions = [
         ))}
       </div>
       <p class="wl-state wl-state--problem" data-state="noToken" tabindex="-1" hidden>{m.noToken.text}</p>
-      <p class="wl-state" data-state="unsubscribed" tabindex="-1" hidden>{m.unsubscribed.text}</p>
+      {ends.map((end) => (
+        <div class="wl-state wl-stack" data-state={end.state} tabindex="-1" hidden>
+          <p>{end.copy.text}</p>
+          <p class="wl-small">{m.traces.text}</p>
+        </div>
+      ))}
+      <p class="wl-state" data-state="gone" tabindex="-1" hidden>{m.gone.text}</p>
       <p class="wl-state" data-state="partnerDone" tabindex="-1" hidden>{m.partnerDone.text}</p>
-      <p class="wl-state" data-state="erased" tabindex="-1" hidden>{m.erased.text}</p>
       <p class="wl-state wl-state--problem" data-state="invalid" tabindex="-1" hidden>{m.invalid.text}</p>
       <WaitlistStates />
     </manage-page>

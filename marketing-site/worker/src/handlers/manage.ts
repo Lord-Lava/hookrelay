@@ -6,7 +6,7 @@
 import type { RequestContext } from '../app.ts';
 import { HOUR } from '../config.ts';
 import { decodeUtf8, fields, HttpError, json, mediaType, parseStrictJson, problem } from '../http.ts';
-import { eraseEntry, unsubscribeEntry, withdrawChoice, type UnsubscribeChannel } from '../ops.ts';
+import { eraseEntry, unsubscribeEntry, withdrawChoice, type UnsubscribeChannel, type Withdrawal } from '../ops.ts';
 import { buf } from '../crypto.ts';
 import { bytes, q } from '../sql.ts';
 import { emailSendBucket, manageIpBucket } from '../subjects.ts';
@@ -31,10 +31,15 @@ function manageToken(body: Uint8Array): string {
   return token;
 }
 
+/** A deleted entry gets no mail, so its link is answered as a success, but under its own name (src/ops.ts Withdrawal). */
+function withdrawalAnswer(rc: RequestContext, status: string, outcome: Withdrawal): Response {
+  if (outcome === 'refused') return problem(400, 'invalid-link', rc.requestId);
+  return json(200, { status: outcome === 'gone' ? 'already-deleted' : status });
+}
+
 async function unsubscribeWith(rc: RequestContext, link: VerifiedLink | null, channel: UnsubscribeChannel): Promise<Response> {
   if (link === null) return problem(400, 'invalid-link', rc.requestId);
-  const done = await unsubscribeEntry(rc.env.DB, rc.config, { id: link.entryId, epoch: link.epoch, req: rc.req, now: rc.now, channel });
-  return done ? json(200, { status: 'unsubscribed' }) : problem(400, 'invalid-link', rc.requestId);
+  return withdrawalAnswer(rc, 'unsubscribed', await unsubscribeEntry(rc.env.DB, rc.config, { id: link.entryId, epoch: link.epoch, req: rc.req, now: rc.now, channel }));
 }
 
 export async function unsubscribe(rc: RequestContext, body: Uint8Array): Promise<Response> {
@@ -48,8 +53,8 @@ export async function designPartnerWithdrawal(rc: RequestContext, body: Uint8Arr
   const token = manageToken(body);
   await takeManageBudget(rc);
   const link = await verifyLink(rc.config, 'manage', token);
-  const done = link !== null && await withdrawChoice(rc.env.DB, { id: link.entryId, epoch: link.epoch, req: rc.req, now: rc.now });
-  return done ? json(200, { status: 'design-partner-withdrawn' }) : problem(400, 'invalid-link', rc.requestId);
+  if (link === null) return problem(400, 'invalid-link', rc.requestId);
+  return withdrawalAnswer(rc, 'design-partner-withdrawn', await withdrawChoice(rc.env.DB, { id: link.entryId, epoch: link.epoch, req: rc.req, now: rc.now }));
 }
 
 /** RFC 8058: the body is exactly List-Unsubscribe=One-Click, form-encoded or as one multipart field. */

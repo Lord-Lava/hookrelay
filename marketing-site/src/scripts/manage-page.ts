@@ -40,8 +40,9 @@ class ManagePage extends HTMLElement {
     yes.setAttribute('aria-disabled', 'false');
     ask.hidden = true;
     if (answer.status === 200) {
-      if (action === 'erase') this.querySelector<HTMLElement>('[data-actions]')!.hidden = true;
-      return showState(this, DONE[action]);
+      const gone = answer.body.status === 'already-deleted';
+      if (gone || action === 'erase') this.querySelector<HTMLElement>('[data-actions]')!.hidden = true;
+      return showState(this, gone ? 'gone' : DONE[action]);
     }
     if (answer.status === 400) {
       this.querySelector<HTMLElement>('[data-actions]')!.hidden = true;

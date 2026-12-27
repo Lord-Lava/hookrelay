@@ -36,7 +36,7 @@ describe('retention vars (MW-Q15, decided 2026-12-16)', () => {
   test('givenRetentionVars_whenChecked_thenEqualDecidedValues', () => {
     const vars = checkVars(local.vars as unknown as Env);
     assert.deepEqual(vars.retention, {
-      pendingMs: 7 * DAY, confirmedMonths: 12, unsubscribedMs: 30 * DAY, outboxMetadataMs: 30 * DAY,
+      pendingMs: 7 * DAY, confirmedMonths: 12, unsubscribedMs: DAY, outboxMetadataMs: 30 * DAY,
       idempotencyMs: 24 * HOUR, subjectCounterMs: 24 * HOUR, sendCounterMs: 32 * DAY,
       ledgerWithdrawalMs: 8 * DAY, suppressedMonths: 12, funnelMonths: 24, timeTravelMs: 7 * DAY, capturedMailMs: DAY,
     });
@@ -57,6 +57,7 @@ describe('retention vars (MW-Q15, decided 2026-12-16)', () => {
     const base = { ...local.vars };
     assert.equal(code(() => checkVars({ ...base, RETENTION_IDEMPOTENCY_HOURS: '49' } as unknown as Env)), 'idempotency_retention_over_48_hours');
     assert.equal(code(() => checkVars({ ...base, RETENTION_SUBJECT_COUNTER_HOURS: '25' } as unknown as Env)), 'subject_counter_retention_over_24_hours');
+    assert.equal(code(() => checkVars({ ...base, RETENTION_UNSUBSCRIBED_DAYS: '2' } as unknown as Env)), 'unsubscribed_retention_over_1_day');
     assert.equal(code(() => checkVars({ ...base, RETENTION_SEND_COUNTER_DAYS: '31' } as unknown as Env)), 'send_counter_retention_under_32_days');
     for (const value of ['0', '-1', '1.5', 'x']) assert.match(String(code(() => checkVars({ ...base, RETENTION_PENDING_DAYS: value } as unknown as Env))), /^invalid_/);
   });

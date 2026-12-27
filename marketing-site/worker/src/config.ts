@@ -43,7 +43,7 @@ export interface KeyRing<K> {
   keys: ReadonlyMap<number, K>;
 }
 
-/** Retention periods (MW-Q15, decided 2026-12-16): every one is configurable. */
+/** Retention periods (MW-Q15, decided 2026-12-16; the unsubscribed one changed on 2026-12-27): every one is configurable. */
 export interface Retention {
   pendingMs: number;
   confirmedMonths: number;
@@ -377,7 +377,7 @@ export function checkVars(env: Env, facts: ReleaseFacts = releaseFacts()): { env
   const retention: Retention = {
     pendingMs: days('RETENTION_PENDING_DAYS', 7),
     confirmedMonths: positive(env, 'RETENTION_CONFIRMED_MONTHS', 12),
-    unsubscribedMs: days('RETENTION_UNSUBSCRIBED_DAYS', 30),
+    unsubscribedMs: days('RETENTION_UNSUBSCRIBED_DAYS', 1),
     outboxMetadataMs: days('RETENTION_OUTBOX_METADATA_DAYS', 30),
     idempotencyMs: positive(env, 'RETENTION_IDEMPOTENCY_HOURS', 24) * HOUR,
     subjectCounterMs: positive(env, 'RETENTION_SUBJECT_COUNTER_HOURS', 24) * HOUR,
@@ -392,6 +392,8 @@ export function checkVars(env: Env, facts: ReleaseFacts = releaseFacts()): { env
   // expires its retention after the end of its window, and the longest subject window is a day.
   if (retention.idempotencyMs > 48 * HOUR) throw new ConfigError('idempotency_retention_over_48_hours');
   if (retention.subjectCounterMs > 24 * HOUR) throw new ConfigError('subject_counter_retention_over_24_hours');
+  // The maintainer's decision of 2026-12-27; the manage page promises "about two days", this day and the time to the next daily cleanup.
+  if (retention.unsubscribedMs > DAY) throw new ConfigError('unsubscribed_retention_over_1_day');
   // The send budget sums day buckets over a rolling 31 days, so they must outlive it by a day.
   if (retention.sendCounterMs < 32 * DAY) throw new ConfigError('send_counter_retention_under_32_days');
   // ADR-042 decision 10: the ledger outlives a restore point by the Time Travel window plus one day.

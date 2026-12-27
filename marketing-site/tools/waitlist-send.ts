@@ -5,7 +5,8 @@
 // so look for `given_up` updates in the status afterwards. Prints the count queued.
 // A run mails only the people without a mail of this template, so a mailing that stopped half way can be
 // run again. The record of who has it is the outbox, whose rows are deleted 30 days after they end: a
-// mailing can be continued for half of that time only, and one that left no record gets a warning.
+// mailing can be continued for half of that time only, and one that left no record gets a warning. A person who
+// left and joined again has no record either and gets the template again.
 // On production: --environment production --remote, first without and then with --execute (./waitlist/approval.ts).
 // Usage: node tools/waitlist-send.ts --keys FILE --template VERSION [--config …] [--environment NAME --remote] [--execute] [--persist-to DIR]
 import { parseArgs } from 'node:util';

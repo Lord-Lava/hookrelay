@@ -154,7 +154,7 @@ describe('the withdrawal of the choice', () => {
 // ==================== REFUSALS ====================
 
 describe('who can withdraw the choice', () => {
-  test('givenOneClickForgedOldOrErasedLink_whenWithdrawing_thenInvalidLinkAndTheChoiceStays', async () => {
+  test('givenOneClickForgedOrOldLink_whenWithdrawing_thenInvalidLinkAndTheChoiceStays', async () => {
     const h = new Harness();
     await confirmed(h);
     const state = entry(h);
@@ -166,8 +166,14 @@ describe('who can withdraw the choice', () => {
     }
     assert.equal(entry(h), state);
     assert.equal(h.db.count('follow_up_answer'), 1);
+  });
+
+  test('givenErasedEntry_whenWithdrawing_thenAlreadyDeletedAndNothingWritten', async () => {
+    const h = new Harness();
+    await confirmed(h);
+    const manage = await h.link('manage');
     await h.post('/api/v1/waitlist/erasure', { manageToken: manage });
-    assert.equal((await withdraw(h, manage)).status, 400);
+    assert.deepEqual(await bodyOf(await withdraw(h, manage)), { status: 'already-deleted' });
     assert.equal(h.db.count('consent_event'), 0);
   });
 

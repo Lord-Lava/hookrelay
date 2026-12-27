@@ -36,12 +36,12 @@ describe('periods and boundaries', () => {
       await h.confirmLatest();
       return { table: 'waitlist_entry', boundary: addMonths(T0 + HOUR, 12) };
     }],
-    ['unsubscribed entry: 30 days', async (h) => {
+    ['unsubscribed entry: 1 day', async (h) => {
       await h.submit('b-unsub@mail.example');
       await h.confirmLatest();
       h.clock.advance(HOUR);
       await h.post('/api/v1/waitlist/unsubscribe', { manageToken: await h.link('manage') });
-      return { table: 'waitlist_entry', boundary: T0 + HOUR + 30 * DAY };
+      return { table: 'waitlist_entry', boundary: T0 + HOUR + DAY };
     }],
     ['outbox metadata: 30 days after its terminal state', async (h) => {
       await h.submit('b-outbox@mail.example');
@@ -131,13 +131,13 @@ describe('periods and boundaries', () => {
   });
 
   test('givenRetentionPeriodsConfigured_whenCronRuns_thenConfiguredPeriodsApplied', async () => {
-    const h = new Harness({ env: { RETENTION_PENDING_DAYS: '2', RETENTION_CONFIRMED_MONTHS: '3', RETENTION_UNSUBSCRIBED_DAYS: '5' } });
+    const h = new Harness({ env: { RETENTION_PENDING_DAYS: '2', RETENTION_CONFIRMED_MONTHS: '3' } });
     await h.submit('short@mail.example');
     assert.equal(h.entry()!.purge_after, T0 + 2 * DAY);
     await h.confirmLatest();
     assert.equal(h.entry()!.purge_after, addMonths(T0, 3));
     await h.post('/api/v1/waitlist/unsubscribe', { manageToken: await h.link('manage') });
-    assert.equal(h.entry()!.purge_after, T0 + 5 * DAY);
+    assert.equal(h.entry()!.purge_after, T0 + DAY);
     h.clock.advance(5 * DAY);
     await h.cron(DAILY_CRON);
     assert.equal(h.db.count('waitlist_entry'), 0);
