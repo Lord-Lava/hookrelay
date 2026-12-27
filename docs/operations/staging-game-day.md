@@ -632,7 +632,7 @@ and the reason nothing inspects a container meanwhile. A step that ends on an un
 `rekey failed: find-gd-c`); that is an ambiguity under item 2 and a stop. `gd-hygiene.py` runs
 before every `gd-values.py delete --all`, which also deletes the digest index. Local verification of
 the scripts (fakes only; nothing reaches staging, Keycloak or a mailbox): `scripts/test_game_day_*.py`,
-with the browser steps against a local fake of the dashboard and the pinned Keycloak 26.8.2 image when
+with the browser steps against a local fake of the dashboard and the pinned Keycloak 26.8.4 image when
 `HOOKRELAY_GD_BROWSER_TESTS=1` and `HOOKRELAY_GD_KEYCLOAK_LIVE=1` are set.
 
 ## 2. Pre-registered decisions
@@ -1934,37 +1934,46 @@ conditions hold, and a re-run needs its own record.
 
    ```bash
    /opt/hookrelay/scripts/backup/pgbackrest.sh backup diff
-   /opt/hookrelay/scripts/backup/pgbackrest.sh info | tail -n 12          # record the newest backup label as LABEL
-   LABEL=<the label just listed>
+   /opt/hookrelay/scripts/backup/pgbackrest.sh info | tail -n 12          # for the evidence file
+   LABEL=$(/opt/hookrelay/scripts/backup/pgbackrest.sh info --output=json \
+     | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["backup"][-1]["label"])'); echo "LABEL=$LABEL"   # the newest backup, as listed above
    RP=gd4-tb                     # a new name for every run: gd4-tb-r2 for the second run, and so on
    /opt/hookrelay/scripts/backup/restore-point.sh --name "$RP" --manifest "$GD_DIR/$RP.manifest.json" \
      | tee "$GD_DIR/$RP.restore-point.txt"; echo "restore-point exit=${PIPESTATUS[0]}"
    python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); print(len(m["tables"]), "tables,", m["tables"].get("events"), "events, flyway", m["flyway"]["version"])' "$GD_DIR/$RP.manifest.json"
    ```
 
-   `restore-point.sh` takes, in one transaction of the superuser, `SHARE` locks on every table of
-   schema `public` (writers wait, readers do not), writes the counts of `manifest.sql` to the
-   manifest file and calls `pg_create_restore_point()`: every write committed before the point's
-   WAL record is in the manifest and none after it (C7). `lock_timeout`, `statement_timeout` and
-   `transaction_timeout` are 5 s (`--timeout`), so writers wait at most 5 s, and its
-   `deadlock_timeout` of 50 ms makes it, not an application transaction, the one cancelled in a
-   deadlock. Then it switches the WAL segment, runs `pgbackrest.sh check` and reads the segment
+   In one transaction of the superuser, `restore-point.sh` takes `SHARE` locks on every table of
+   schema `public`, calls `pg_create_restore_point()`, which also freezes the transaction's snapshot,
+   and releases the locks; then it counts in that snapshot (`manifest.sql`) while writers go on: every
+   write committed before the point's WAL record is in the manifest and none after it (C7;
+   [backup-restore.md, Restore points](backup-restore.md#real-restore-on-the-host)). Writers can only
+   wait while it waits for its locks, at most 250 ms per attempt (`--lock-wait`); it tries again by
+   itself for 60 s (`--timeout`) and prints a line per failed attempt. Do not pass a shorter
+   `--timeout`. Then it switches the WAL segment, runs `pgbackrest.sh check` and reads the segment
    that holds the point back from the repository. Expected: `restore-point: created gd4-tb at
    <LSN> (<UTC>), manifest ...; segment <WAL file> archived` (that UTC is `T_b`), `restore-point
    exit=0`, and the table count, events and Flyway version of the manifest. On `exit=1` with "no
-   restore point was created" (a lock or the count took longer than 5 s), nothing was created: run
-   the same command again a few seconds later and record each attempt. Record any ingest `503` in
-   the lock window. The point lies after the end of `LABEL` (the backup ended before it), as a
+   restore point was created" (no attempt got its locks in 60 s), nothing was created: run
+   the same command again a few seconds later and record each attempt. On `exit=1` with any other
+   message the point may exist: stop. Record any ingest `503` during the attempts. The point lies after the end of `LABEL` (the backup ended before it), as a
    named target requires. Ingest continues until the generators end, more than 5 minutes after
    `T_b`.
-5. **Stop the writers and count** (no race: Caddy, the dashboard and the backend first, then the
-   count):
+5. **Stop the writers and count, only after step 4 succeeded** (no race: Caddy, the dashboard and the
+   backend first, then the count). This is the first step that takes the service down, and it is useless
+   without the restore point, so the block checks step 4's own output first. A script that runs steps 4
+   and 5 keeps this check:
 
    ```bash
-   compose stop caddy frontend backend
-   T_STOP=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "T_stop=$T_STOP"
-   psql_app -c "SELECT count(*) FROM events"
-   psql_app -c "SELECT count(*) FROM events WHERE created_at > '<T_b>'"
+   if [ -n "$RP" ] && [ -s "$GD_DIR/$RP.manifest.json" ] \
+       && grep -qE "^restore-point: created $RP at .* segment [0-9A-F]{24} archived$" "$GD_DIR/$RP.restore-point.txt"; then
+     compose stop caddy frontend backend
+     T_STOP=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "T_stop=$T_STOP"
+     psql_app -c "SELECT count(*) FROM events"
+     psql_app -c "SELECT count(*) FROM events WHERE created_at > '<T_b>'"
+   else
+     echo "STOP: step 4 made no usable restore point; nothing was stopped"
+   fi
    ```
 
    The generators have ended by `T_stop` (their 10 minutes); if one still runs, wait for it before
@@ -2519,7 +2528,7 @@ sampler).
 | S-A4 | `gd-owner` adds `gd-member` to `gd-tenant-a` as a developer; `gd-member` signs in; then `gd-owner` lowers the role to viewer in the dashboard, and later removes the member | `gd-member`'s next console page: `403` `insufficient-role` for a write after the lowering, `404` for the organization after the removal, with the same session; the organization's audit log shows both changes |
 | S-A5 | `gen d 10 300 sa5` (tenant D, which exists only for this scenario); after 2 minutes `gd-owner` deactivates `gd-tenant-d` in the dashboard (the exact name) | the generator's histogram: `202` until the commit, then `401`; no `5xx`; every event answered `202` reaches a terminal delivery (`wait_terminal <start> 900`, then `export_window sa5 <start>` and the status counts for `d1`); the deactivation time from the organization audit log. Tenant C is not touched, so GD-6's stuck-lease injection in tenant C can follow in slot 8 |
 | G-A1 | GD-4 steps 1 and 9 | as GD-4 |
-| G-A2 | [keycloak-operations.md](../runbooks/keycloak-operations.md#bootstrap-administrator): the temporary administrator and the admin console through the SSH tunnel (`ssh -N -L 8081:172.30.0.30:8080 hr-staging`, then `http://localhost:8081/admin/master/console/`), by the operator from the runbook alone | every deviation logged; at the end `kcadm.sh get users -r master -q username=tmp-admin` lists nothing |
+| G-A2 | [keycloak-operations.md](../runbooks/keycloak-operations.md#bootstrap-administrator): the temporary administrator and the admin console through the SSH tunnel (`ssh -N -L 8081:172.30.0.30:8080 hr-staging`, then `http://localhost:8081/admin/master/console/`), by the operator from the runbook alone. The runbook's check of realm `master`'s issuer comes before the tunnel; when it prints the public host, `configure-realm.sh` runs first, with the same administrator (a delegated conductor: `gd-keycloak.py configure-realm`) | every deviation logged; at the end `kcadm.sh get users -r master -q username=tmp-admin` lists nothing |
 | G-A3 | [keycloak-operations.md, Client-secret rotation](../runbooks/keycloak-operations.md#client-secret-rotation) for `keycloak-dashboard-client-secret`: the conductor edits the staging store; the operator renders (`unlock.sh --render-only` from the conductor's workstation), runs `configure-realm.sh` (a delegated conductor: with the temporary administrator's password from its file, non-interactively, section 1, Delegated conductor, item 3), then `deploy.sh --recreate-frontend` | P8: `gd-owner`'s open dashboard, on its next page, goes through Keycloak and back **without a password prompt**, with a clean redirect (no error page, no `token_exchange_failed` in the dashboard's log) and the Keycloak session intact (the account console at `https://auth.staging.hook-relay.dev/realms/hookrelay/account` still shows the same session) |
 | G-A4 | throughout the day: `resources.log` | `free -m` and `docker stats` at the start, at the peak (GD-1 drain, GD-3 phase a) and at the end; `oom` (section 3) prints `false` for every container; headroom (`available`) at least 512 MiB. The R-A5 contention measurement of phase-a-identity.md section 3.2 needs a scripted console client with 16 racers, which staging does not have: "not measured" unless one exists |
 

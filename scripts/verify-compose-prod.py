@@ -56,6 +56,9 @@ Static mode (default) resolves deploy/compose.prod.yml with deploy/.env.prod.exa
                         relaxed); compose.prod.yml alone declares no such secret, because a missing
                         secret file would stop the stack on a host with email disabled
   postgres-logging      PostgreSQL logs statements without bound parameter values
+  postgres-settings     PostgreSQL gets the decided memory and checkpoint settings (POSTGRES_SETTINGS), a stop
+                        grace period for its last checkpoint and a start period for crash recovery;
+                        compose.smoke.yml starts it with the same command plus log_statement=all
   postgres-readiness    PostgreSQL's health check connects over TCP to 127.0.0.1:5432 (never the Unix
                         socket, on which the entrypoint's temporary initialisation server also
                         answers) and the backend starts only once that check passes (service_healthy)
@@ -160,9 +163,14 @@ with its volumes:
   live-least-privilege        the PostgreSQL application role is no superuser, owns the database
                               and ran the migrations; RabbitMQ has only the tag-less application user
                               with ^hookrelay\\. permissions
+  live-postgres-settings      the running server's shared_buffers, checkpoint_timeout and max_wal_size are the
+                              decided ones and come from its command line
   live-ingest-through-edge    an event posted through Caddy is accepted (202) and fanned out through
                               RabbitMQ; a spoofed X-Forwarded-Prefix does not reach the application
   live-broker-policies        rabbitmqctl import_definitions applies the two queue policies
+  live-admin-console-tunnel   after configure-realm.sh, Keycloak's admin console on its own listener signs in
+                              at KC_HOSTNAME_ADMIN (the SSH tunnel), realm master's issuer is under it, realm
+                              hookrelay's is still the public one, and the edge answers 404 for realm master
   live-error-log-redaction    with Keycloak stopped, sign-in requests with synthetic credentials in the
                               query string and a Referer answer 502/503/504; Caddy's error entries of the
                               sign-in host (the global logger edge-errors, PR #53 review DEPLOY 1) carry none of them
@@ -272,7 +280,7 @@ Violation = namedtuple('Violation', 'rule detail')
 
 RULES = ('published-ports', 'internal-networks', 'static-addresses', 'service-networks',
          'secret-in-environment', 'secret-files', 'backend-hardening', 'container-hardening',
-         'image-digest', 'postgres-logging', 'postgres-readiness', 'postgres-volume', 'backup-repository', 'keycloak-service',
+         'image-digest', 'postgres-logging', 'postgres-settings', 'postgres-readiness', 'postgres-volume', 'backup-repository', 'keycloak-service',
          'frontend-service', 'monitoring-services', 'monitoring-config', 'monitoring-validate', 'alert-receivers',
          'memory-budget', 'host-guards', 'smtp-overlay', 'email-overlay', 'caddy-edge', 'caddy-auth-site',
          'caddy-dashboard-site', 'caddy-structure', 'caddy-validate', 'egress-policy', 'keycloak-database',
@@ -714,6 +722,46 @@ def check_postgres(config):
             if setting not in command]
 
 
+# Maintainer decision 530 of 2026-12-27 (ADR-024 amendment). A change needs a new decision: they set the
+# memory within the container's limit, the WAL on the data disk and the length of a crash recovery.
+POSTGRES_SETTINGS = {'shared_buffers': '256MB', 'checkpoint_timeout': '15min', 'max_wal_size': '4GB'}
+# The last checkpoint of a clean stop writes at most shared_buffers: 32,768 pages, 66 s at 500 IOPS.
+POSTGRES_STOP_SECONDS = 120
+# deploy.sh waits 300 s for a healthy stack; crash recovery refuses connections until it ends.
+POSTGRES_START_SECONDS = 300
+
+
+def command_settings(command):
+    """The -c NAME=VALUE options of a postgres command line; the last value of a repeated name counts."""
+    return dict(value.split('=', 1) for option, value in zip(command, command[1:]) if option == '-c' and '=' in value)
+
+
+def check_postgres_settings(config):
+    postgres = config.get('services', {}).get('postgres') or {}
+    actual = command_settings(postgres.get('command') or [])
+    found = [f'postgres starts with {name}={actual.get(name)}, expected {value} (decision 530)'
+             for name, value in POSTGRES_SETTINGS.items() if actual.get(name) != value]
+    grace = postgres.get('stop_grace_period', '10s')
+    if parse_duration(grace) < POSTGRES_STOP_SECONDS:
+        found.append(f'postgres stop_grace_period is {grace}, expected at least {POSTGRES_STOP_SECONDS} s: a stop that '
+                     'outlives it ends in crash recovery at the next start')
+    start = (postgres.get('healthcheck') or {}).get('start_period', '0s')
+    if parse_duration(start) < POSTGRES_START_SECONDS:
+        found.append(f'postgres health check start_period is {start}, expected at least {POSTGRES_START_SECONDS} s: a long '
+                     'crash recovery would count as unhealthy')
+    return [Violation('postgres-settings', detail) for detail in found]
+
+
+def check_smoke_postgres(config, smoke):
+    """compose.smoke.yml replaces the whole command, so it must repeat the production one."""
+    production, actual = (list((document.get('services', {}).get('postgres') or {}).get('command') or [])
+                          for document in (config, smoke))
+    if actual == production + ['-c', 'log_statement=all']:
+        return []
+    return [Violation('postgres-settings', 'compose.smoke.yml does not start postgres with the production command plus '
+                                           'log_statement=all')]
+
+
 # Shell syntax the readiness rule cannot reason about: lists and pipelines (; & && | ||), redirections,
 # subshells, command substitution and line breaks. A CMD-SHELL check that uses any of them is refused,
 # because "pg_isready -h 127.0.0.1 || true" would pass whatever the server does.
@@ -1053,7 +1101,7 @@ def check_config(config, networks=None, addresses=None, consumers=None):
     """Every compose-level rule; returns the list of violations (empty = compliant)."""
     return (check_ports(config) + check_networks(config, networks, addresses) + check_secrets(config, consumers)
             + check_backend(config) + check_containers(config) + check_images(config) + check_postgres(config)
-            + check_readiness(config) + check_keycloak(config) + check_frontend(config) + check_caddy_mounts(config)
+            + check_postgres_settings(config) + check_readiness(config) + check_keycloak(config) + check_frontend(config) + check_caddy_mounts(config)
             + check_caddy_cpu(config))
 
 
@@ -3332,6 +3380,23 @@ def parse_http_response(text):
     return (int(status.group(1)) if status else None), headers, parts[1] if len(parts) > 1 else ''
 
 
+def console_sign_in_url(page):
+    """The base URL at which Keycloak's admin console signs in (serverBaseUrl of the page's environment), or None."""
+    environment = re.search(r'<script id="environment"[^>]*>(.*?)</script>', page, re.S)
+    try:
+        return json.loads(environment.group(1)).get('serverBaseUrl') if environment else None
+    except ValueError:
+        return None
+
+
+def issuer_of(discovery):
+    """The issuer of an OIDC discovery document, or None when it is not one."""
+    try:
+        return json.loads(discovery).get('issuer')
+    except ValueError:
+        return None
+
+
 def ipv4_addresses(getent_output):
     """The sorted distinct addresses of `getent ahostsv4 NAME` output."""
     return sorted({line.split()[0] for line in getent_output.splitlines() if line.strip()})
@@ -3419,6 +3484,7 @@ def run_static():
                                                                           OVERRIDE_REPOSITORY_PATH),
                                                      OVERRIDE_POSTGRES_VOLUME), encoding='utf-8')
         override_config = resolved_config([COMPOSE_FILE], override_env, secrets_dir)
+        smoke_config = resolved_config([COMPOSE_FILE, SMOKE_FILE], ENV_EXAMPLE, secrets_dir)
     staging = json.loads(subprocess.run(
         compose_command([STAGING_COMPOSE], STAGING_ENV_EXAMPLE) + ['config', '--format', 'json'],
         check=True, text=True, capture_output=True).stdout)
@@ -3447,7 +3513,7 @@ def run_static():
     render_module = load_render_alertmanager()
     services = config['services']
     groups = {
-        'compose': (check_config(config) + check_host_guards(COMPOSE_FILE.read_text(encoding='utf-8'))
+        'compose': (check_config(config) + check_smoke_postgres(config, smoke_config) + check_host_guards(COMPOSE_FILE.read_text(encoding='utf-8'))
                     + check_keycloak_build(KEYCLOAK_DOCKERFILE.read_text(encoding='utf-8'))),
         'smtp': (check_smtp_overlay(smtp_config)
                  + check_smtp_settings(ENV_EXAMPLE.read_text(encoding='utf-8'),
@@ -3524,10 +3590,10 @@ LIVE_ASSERTIONS = ('live-readiness-not-init-server', 'live-stack-healthy', 'live
                    'live-edge-hides-management', 'live-edge-hides-console', 'live-edge-own-413',
                    'live-liveness-unpublished',
                    'live-read-only',
-                   'live-prod-profile', 'live-secrets-as-files', 'live-least-privilege',
+                   'live-prod-profile', 'live-secrets-as-files', 'live-least-privilege', 'live-postgres-settings',
                    'live-ingest-through-edge', 'live-broker-policies', 'live-auth-discovery',
                    'live-auth-hides-admin', 'live-auth-forwarded-headers', 'live-auth-log-redaction',
-                   'live-keycloak-database', 'live-configure-realm', 'live-keycloak-smtp-off',
+                   'live-keycloak-database', 'live-configure-realm', 'live-admin-console-tunnel', 'live-keycloak-smtp-off',
                    'live-backend-keycloak-by-name',
                    'live-keycloak-trusted-proxy', 'live-api-without-keycloak', 'live-error-log-redaction',
                    'live-dashboard-edge', 'live-dashboard-stash-cap', 'live-dashboard-log-redaction',
@@ -3875,6 +3941,11 @@ class Live:
                   'keycloak:8080\\r\\nAuthorization: Bearer %s\\r\\n\\r\\n" "$0" "$token" >&3 && head -n1 <&3')
         return self.exec('keycloak', 'bash', '-c', script, path, input=token + '\n', timeout=60).stdout.strip()
 
+    def keycloak_page(self, path):
+        """GET path on Keycloak's own listener from inside its container; (status, headers, body)."""
+        return parse_http_response(self.exec('keycloak', 'bash', '-c', BACKEND_HTTP, '127.0.0.1', '8080', path, '',
+                                             input='\n', timeout=60).stdout)
+
     def backend_http(self, host, port, path, token='', headers=None):
         """GET http://host:port/path from inside the backend container (bash /dev/tcp resolves host with
         the container's resolver, as the JVM does), a bearer token read from standard input; returns
@@ -4106,6 +4177,20 @@ def keycloak_checks(live, helpers, report, env_file, values, api_key, admin_pass
                  f'Admin API users "{users}", clients "{clients}"; admin-cli password grant HTTP {password_grant[0]}'
                  + ''.join(f'; run {index}: {run.stderr.strip()[-200:]}' for index, run in enumerate(runs) if run.returncode)
                  + ('' if bootstrap.returncode == 0 else f'; bootstrap: {bootstrap.stderr.strip()[-200:]}'))
+
+    # The admin console signs in at its realm's frontend URL, not at KC_HOSTNAME_ADMIN: configure-realm.sh
+    # points realm master, and only it, at the SSH tunnel (game day 3, R9.2-GD3-GA2-ADMIN-URL). Read on
+    # Keycloak's own listener; realm master stays unreachable at the edge.
+    tunnel = KEYCLOAK_ENVIRONMENT['KC_HOSTNAME_ADMIN']
+    console_status, _, console_body = live.keycloak_page('/admin/master/console/')
+    issuers = {name: issuer_of(live.keycloak_page(f'/realms/{name}/.well-known/openid-configuration')[2])
+               for name in ('master', 'hookrelay')}
+    edge_status = live.https('GET', '/realms/master/.well-known/openid-configuration', host=AUTH_HOST)[0]
+    report.check('live-admin-console-tunnel',
+                 console_status == 200 and console_sign_in_url(console_body) == tunnel and edge_status == 404
+                 and issuers == {'master': f'{tunnel}/realms/master', 'hookrelay': issuer},
+                 f'admin console HTTP {console_status}, signs in at {console_sign_in_url(console_body)}; issuers {issuers}; '
+                 f'realm master at the edge HTTP {edge_status}')
 
     # SMTP off, the smoke's and every deployment's default (staging enables it for a verification window
     # only): configure-realm.sh cleared the realm's SMTP server and turned "Forgot password" off
@@ -4931,6 +5016,13 @@ def run_live(image, postgres_image, keycloak_image='hookrelay-keycloak:local', f
                                               'write': '^hookrelay\\.', 'read': '^hookrelay\\.'}],
                          f'PostgreSQL role hookrelay: not superuser, owns database hookrelay, ran the migrations; '
                          f'RabbitMQ users {users}, permissions on / {[(p["user"], p["configure"]) for p in permissions]}')
+
+            active = dict(line.split('|', 1) for line in live.psql(
+                "SELECT name, current_setting(name) || ' ' || source FROM pg_settings WHERE name IN ("
+                + ', '.join(f"'{name}'" for name in POSTGRES_SETTINGS) + ')').splitlines())
+            report.check('live-postgres-settings',
+                         active == {name: f'{value} command line' for name, value in POSTGRES_SETTINGS.items()},
+                         f'pg_settings (value and source): {active}')
 
             key_hash = hashlib.sha256(api_key.encode()).hexdigest()
             live.psql(f"""INSERT INTO organizations(id, name) VALUES ('{SMOKE_ORGANIZATION_ID}', 'Smoke');

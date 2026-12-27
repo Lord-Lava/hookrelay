@@ -203,6 +203,15 @@ async function openKeyForm(page: Page): Promise<void> {
   });
 }
 
+/**
+ * Whether `locator` becomes visible within the assertion timeout. The dashboard's routes show a loading
+ * state first and reveal the streamed content after the load event, so a single isVisible() or count()
+ * right after open() can read the page too early.
+ */
+async function appears(locator: Locator): Promise<boolean> {
+  return expect(locator.first()).toBeVisible().then(() => true, () => false);
+}
+
 function memberRow(page: Page, address: string): Locator {
   return page.getByRole('table', { name: 'Members' }).getByRole('row').filter({ hasText: address });
 }
@@ -384,17 +393,20 @@ async function sa4Remove(browser: Browser): Promise<void> {
   });
   report(`S-A4: gd-member removed from gd-tenant-a at ${utc()}`);
   await open(memberPage, member, `/organizations/${organization}`, 'member-organization');
-  const notFound = await memberPage.getByRole('heading', { level: 1, name: 'Page not found' }).isVisible();
+  const notFound = await appears(memberPage.getByRole('heading', { level: 1, name: 'Page not found' }));
   report(`S-A4: gd-member's next page of gd-tenant-a: ${notFound ? 'not found' : 'NOT the not-found page'}`);
   await open(ownerPage, owner, `/organizations/${organization}/audit`, 'open-audit');
   const changes = ownerPage.getByRole('table', { name: 'Changes, newest first' }).locator('tbody tr');
-  const lowered = await phase('audit', () => changes.filter({ hasText: "Changed a member's role" }).count());
-  const removed = await phase('audit', () => changes.filter({ hasText: 'Removed a member' }).count());
+  const roleChanges = changes.filter({ hasText: "Changed a member's role" });
+  const removals = changes.filter({ hasText: 'Removed a member' });
+  const recorded = (await appears(roleChanges)) && (await appears(removals));
+  const lowered = await phase('audit', () => roleChanges.count());
+  const removed = await phase('audit', () => removals.count());
   report(`S-A4: audit log of gd-tenant-a: role changes ${lowered}, removals ${removed}`);
   await saveState(ownerContext, 'state-gd-owner');
   await ownerContext.close();
   await memberContext.close();
-  if (!notFound || lowered < 1 || removed < 1) {
+  if (!notFound || !recorded || lowered < 1 || removed < 1) {
     throw new GdFail('sa4-observation');
   }
 }

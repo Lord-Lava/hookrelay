@@ -41,6 +41,13 @@ def page(title, body, status_text=None):
             f'<body><main>{status}{body}</main></body></html>')
 
 
+def late(body):
+    """`body` hidden until 1.5 s after the load event, as the dashboard's route shows its loading state
+    first and reveals the streamed content afterwards (game day 3, R9.2-GD3-SA4-SCRIPT)."""
+    return (f'<div id="late" hidden>{body}</div><script>addEventListener("load", () => setTimeout('
+            '() => { document.getElementById("late").hidden = false; }, 1500));</script>')
+
+
 def dialog(label, form):
     ident = 'd' + secrets.token_hex(4)
     return (f'<dialog id="{ident}" aria-label="{html.escape(label)}">{form}<button type="button" '
@@ -209,7 +216,7 @@ class Handler(BaseHTTPRequestHandler):
     def organization(self, method, organization, rest, user, status):
         role = organization['members'].get(user)
         if role is None or organization['deactivated']:
-            return self.send(404, page('Not found', '<h1>Page not found</h1>'))
+            return self.send(404, page('Not found', late('<h1>Page not found</h1>')))
         base = f'/organizations/{organization["id"]}'
         name = organization['name']
         if not rest:
@@ -259,7 +266,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, page('Members', f'<h1>Members</h1><table aria-label="Members"><tbody>{rows}</tbody></table>{dialogs}', status))
         if rest == ['audit']:
             rows = ''.join(f'<tr><td>{html.escape(entry)}</td></tr>' for entry in organization['audit'])
-            return self.send(200, page('Audit log', f'<h1>Audit log</h1><table aria-label="Changes, newest first"><tbody>{rows}</tbody></table>'))
+            return self.send(200, page('Audit log', late(f'<h1>Audit log</h1><table aria-label="Changes, newest first"><tbody>{rows}</tbody></table>')))
         if rest == ['settings']:
             if method == 'POST' and self.form().get('confirm') == name and role == 'owner':
                 organization['deactivated'] = True

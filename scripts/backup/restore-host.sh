@@ -51,7 +51,7 @@
 #      a boot), and for the deployment the work directory that receives their copies passes
 #      deploy/bin/check-secret-storage.py (tmpfs, no unencrypted swap); the network hookrelay-restore
 #      does not exist yet; the repository answers and holds a backup; and the new volume's file system
-#      has room for the backup's size plus 10 % and 1 GiB (the previous volume is kept).
+#      has room for the backup's size plus 10 % and 5 GiB (the previous volume is kept).
 #
 # What it does, in this order (one line "restore-host: ..." per step):
 #   a. stops the services (guard 3), switches and archives the current WAL segment when postgres still
@@ -543,9 +543,11 @@ new_volume_created=1
 available=$(docker run --rm --name "$name-space" --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
 	-v "$new_volume:/volume" --entrypoint df "$image" -P -B1 /volume | awk 'NR == 2 { print $4 }') ||
 	fail "cannot read the free space of the volume $new_volume"
-needed=$((database_bytes + database_bytes / 10 + 1073741824))
+# 5 GiB: 1 GiB of room and up to 4 GiB of WAL (max_wal_size of deploy/compose.prod.yml). Recovery keeps the
+# replayed segments in pg_wal until a restartpoint, which comes only at a checkpoint of the old primary.
+needed=$((database_bytes + database_bytes / 10 + 5 * 1073741824))
 if ! [[ $available =~ ^[0-9]+$ ]] || [ "$available" -lt "$needed" ]; then
-	fail "the volume file system has ${available:-?} bytes free; the restore needs about $needed (the backup's $database_bytes bytes plus 10 % and 1 GiB) while the previous volume is kept: docs/runbooks/disk-full.md"
+	fail "the volume file system has ${available:-?} bytes free; the restore needs about $needed (the backup's $database_bytes bytes plus 10 % and 5 GiB) while the previous volume is kept: docs/runbooks/disk-full.md"
 fi
 
 if [ -n "$backup_set" ]; then

@@ -268,6 +268,43 @@ immediate shutdown, a crash, a stop that outlived `stop_grace_period`), and
 while a long backlog is still being archived: run it again once the backlog is gone. Never delete
 files in `pg_wal` by hand.
 
+## Memory and checkpoint settings
+
+Since v0.4.3 `deploy/compose.prod.yml` sets three of PostgreSQL's parameters (accepted by the maintainer
+on 2026-12-27, decision 530; the reasons and the arithmetic are in the
+[ADR-024 amendment](../architecture.md#adr-024-beta-deployment-topology--hardened-single-host-compose-kubernetes-deferred)):
+
+| Setting | Until v0.4.2 (PostgreSQL's own value) | Since v0.4.3 |
+|---|---|---|
+| `shared_buffers` | 128 MB | 256 MB |
+| `checkpoint_timeout` | 5 min | 15 min |
+| `max_wal_size` | 1 GB | 4 GB |
+
+They should lower the writes of data pages on the data disk. That is an estimate until a trial on
+staging has measured it. What an operator notices:
+
+- **The RPO is unchanged.** `archive_timeout=60s` bounds archiving, not the checkpoints, and a commit is
+  as durable as before.
+- **Recovery after a crash takes longer** (a killed container, a VM that lost power): PostgreSQL replays
+  up to 4 GB of WAL instead of 1 GB and refuses connections until it is done. Minutes are possible; it
+  was not measured. The log shows the progress every 10 seconds (`redo in progress, elapsed time: ...`).
+  Leave it alone: a restart begins again. The container is `starting`, not `unhealthy`, for the first
+  300 seconds. If `deploy.sh` or the unlock gives up after its 300 seconds, wait for `healthy` and run it
+  again.
+- **A clean stop may take up to about a minute more**, because the last checkpoint can write 256 MB.
+  Docker waits 120 seconds. At a shutdown of the host this holds only once the Docker drop-in of v0.4.3
+  is installed (`TimeoutStopSec=150`, [deploy/README.md, Upgrades](../../deploy/README.md#upgrades));
+  before, systemd ends Docker after 90 seconds by default. If the server is killed all the same, the next
+  start is a crash recovery, and no committed data is lost.
+- **`pg_wal` may hold about 4 GB** on the data disk without anything being wrong. More than that is a
+  failing `archive_command` ([above](#after-a-period-of-failed-archiving-for-example-v010-on-azure)).
+- **A restore needs 5 GiB of room** beyond the backup's size plus 10 %. The rest of the restore is
+  unchanged: its recovery server uses PostgreSQL's own values, which is allowed, because none of the
+  three has to match the old primary's.
+
+To go back, remove the three settings from `compose.prod.yml` and `compose.smoke.yml` (and the rule
+`postgres-settings`) in a reviewed change and deploy: PostgreSQL restarts once, and nothing is converted.
+
 ## Targets per environment
 
 | Environment | Mechanism | RPO | RTO | Drill |
@@ -402,6 +439,11 @@ drill to the end of those checks, and `--max-rto` makes a slower drill fail. Wit
 fresh server's database `keycloak` as role `keycloak`, and `--expect-keycloak-realm` fails the drill
 unless realm `hookrelay` is present after the restore (`keycloak_realm_rows` = 1 in the report; a
 PITR drill restores database `keycloak` with the cluster).
+
+**Check the free space first.** `restore-drill.sh` does not: unlike `restore-host.sh` it starts whatever
+the room. On a host, `df -h /srv/hookrelay-data` must show at least the backup's size (`database size` in
+`scripts/backup/pgbackrest.sh info`) plus 10 % and 5 GiB, because the drill's volume lies on the disk of
+the running database, and a full disk stops it ([disk-full.md](../runbooks/disk-full.md)).
 
 ```shell
 # dump drill (the dump must be decrypted; an .age file is decrypted with --identity)
@@ -541,7 +583,8 @@ Exit status: `0` PASS, `1` FAIL (a step failed; a line says which volume holds w
   for the deployment, the work directory for their copies passes `check-secret-storage.py`; the
   network `hookrelay-restore` does not exist (one restore or drill at a time); the repository
   answers with at least one backup; and the file system of the new volume has room for the
-  backup's size plus 10 % and 1 GiB, because the previous volume is kept.
+  backup's size plus 10 % and 5 GiB, because the previous volume is kept (5 GiB: 1 GiB of room and up to
+  4 GB of WAL, `max_wal_size`; [below](#memory-and-checkpoint-settings)).
 - **Restore and checks, with archiving off.** It stops the services and, when PostgreSQL still
   answers, switches and archives its current WAL segment first, then stops it. pgBackRest restores
   into the new volume in a container of the deployment's PostgreSQL image; a second container
@@ -621,19 +664,48 @@ Exit status: `0` PASS, `1` FAIL (a step failed; a line says which volume holds w
   Tracing is off and no value is printed.
 
 **Restore points.** `scripts/backup/restore-point.sh --name <name> --manifest <file> [--timeout
-<seconds>]` makes a target whose counts are known exactly, also under load: in one transaction of the
-superuser it takes SHARE locks on every table of schema `public` (writers wait; readers do not),
-writes `manifest.sql`'s output to the file and calls `pg_create_restore_point()`. The session sets
-`lock_timeout`, `statement_timeout` and `transaction_timeout` to `--timeout` (default 5 s), so
-writers wait at most that long, the count included, and a run that needs longer fails without a
-restore point and is retried later; its `deadlock_timeout` is 50 ms, so in a deadlock with an
-application transaction this session is the one cancelled. Then it switches the WAL segment, runs
-`pgbackrest.sh check` and reads the segment that holds the point back from the repository
-(`archive-get`). Every write committed before the restore point's WAL record is in the manifest and
-none after it, so `restore-host.sh --target-name <name> --expected <file>` must match it exactly.
-The point must lie after the end of the backup the restore starts from, and a name must be new:
-recovery stops at the first point of that name. It uses the deployment's Compose command and
-superuser as `restore-host.sh` does (`--env-file`, default `deploy/.env.prod`).
+<seconds>] [--lock-wait <ms>]` makes a target whose counts are known exactly, also while the
+application writes. The counting takes seconds on a real database, so it must not happen under locks
+that writers wait for; and a snapshot alone is not enough, because PostgreSQL makes a commit visible
+only after its WAL record is flushed: a commit can be before the restore point in the WAL and still be
+missing from a snapshot taken at the same moment. The script therefore holds SHARE locks on every table
+of schema `public` for that moment only. In one `REPEATABLE READ` transaction of the superuser:
+
+1. `SAVEPOINT`, then `LOCK TABLE ... IN SHARE MODE`. Once it is granted, no transaction that wrote to
+   these tables is still running (a commit releases its locks last, after its WAL record and its
+   visibility), and none can start to write.
+2. `pg_create_restore_point()`. It is the transaction's first query, so it also freezes the snapshot:
+   the snapshot holds every commit before the point and none after it. The function does not wait for a
+   flush.
+3. `ROLLBACK TO SAVEPOINT` releases the locks. The three statements are one query string, so no client
+   round trip happens under the locks. The WAL record and the snapshot stay.
+4. The counts of `manifest.sql` are read in that snapshot, for as long as they take, with ACCESS SHARE
+   locks only: writers do not wait. DDL and `TRUNCATE` do, so do not run it during a deployment.
+
+*What writers notice.* While the script waits for its locks, later writers queue behind it. One attempt
+may take `--lock-wait` (default 250 ms, at most 900 ms) over all tables together; then the locks are
+given up, the writers go on, and the next attempt follows after a second, for `--timeout` seconds in all
+(default 60). A deadlock with a transaction that takes the tables in another order also only ends the
+attempt: the bound is below PostgreSQL's `deadlock_timeout` of 1 s, so a transaction that starts to wait
+during the attempt is not the deadlock's victim. In a rare case an application transaction still can be:
+a session that had already waited for another transaction's row for most of that second when the attempt
+began reaches its own check first, and PostgreSQL rolls its transaction back. (Until v0.4.2 the script counted
+under the locks for up to 5 s. In game day 3, on 1.9 GB at 20 events per second, it failed five times of
+five and writers were answered 503, defect R9.2-GD3-GD4-RP-TIMEOUT.)
+
+*When it fails.* `no restore point was created` means that no attempt got its locks: transactions keep
+them longer than `--lock-wait`, for example because commits are slow. Nothing was created and the same
+name can be used again: run it when there is less load, with `--lock-wait 900`, or with the writers
+stopped (`docker compose stop caddy frontend backend`), when only an operator's own session can still
+hold a lock; the point then lies after the stop, so nothing written before it is lost in a rehearsal's
+RPO. After any other failure choose a new name, because the point may exist. Go on with a
+procedure only after exit status 0.
+
+Then it switches the WAL segment, runs `pgbackrest.sh check` and reads the segment that holds the point
+back from the repository (`archive-get`). `restore-host.sh --target-name <name> --expected <file>` must
+match the manifest exactly. The point must lie after the end of the backup the restore starts from, and a
+name must be new: recovery stops at the first point of that name. It uses the deployment's Compose
+command and superuser as `restore-host.sh` does (`--env-file`, default `deploy/.env.prod`).
 
 **From a dump.** The script restores from the repository only. A dump is the second copy for a lost
 repository: first verify it, `cd <dump directory> && sha256sum -c hookrelay-<UTC>.sha256`
@@ -644,7 +716,11 @@ of the same image. Restore `keycloak-<UTC>` of the same stamp with it (the two d
 snapshots), and run the [identity reconciliation](#identity-reconciliation-after-a-logical-restore)
 once the backend and Keycloak run.
 
-**Tested.** `scripts/test_restore_host.py` and `scripts/test_restore_point.py` (fake Docker: every
+**Tested.** `scripts/test_restore_point_postgres.py` (nightly, a real PostgreSQL and pgBackRest) forces
+each order that matters for a restore point: writes between the point and the count, a commit whose WAL
+record is written but not visible, a commit while the locks are awaited, a deadlock, a transaction that
+never ends; two of them end with a real restore to the point whose counts must equal the manifest.
+`scripts/test_restore_host.py` and `scripts/test_restore_point.py` (fake Docker: every
 guard, the target options, the switch of `HOOKRELAY_PG_VOLUME` with the previous volume untouched,
 the switch step failing after the rename, a TERM during the switch, a directory that cannot be
 synced and a short write, the archive that already holds the new timeline, the history push, the

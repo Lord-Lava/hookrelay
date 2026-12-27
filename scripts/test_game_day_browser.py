@@ -362,32 +362,88 @@ class GdBrowserFakeDashboardTest(BrowserCase):
 
 @unittest.skipIf(_browser_prerequisites(), _browser_prerequisites() or '')
 class GdBrowserAdminConsoleTest(BrowserCase):
-    """G-A2's console sign-in against the pinned Keycloak 26.8.4 (start-dev, no network): the browser
-    joins Keycloak's network namespace, so the console is http://localhost:8080 as through the tunnel."""
+    """G-A2's console sign-in against the pinned Keycloak 26.8.4 (start-dev, no network) with the hostname
+    settings of deploy/compose.prod.yml, both realms, and a forwarder as the SSH tunnel: the browser joins
+    Keycloak's network namespace, where the console is http://localhost:8081 and the public sign-in host
+    does not exist, as realm master does not on Caddy."""
+
+    PUBLIC = 'https://auth.staging.hook-relay.dev'
+    SHIM = """#!/usr/bin/env bash
+# docker compose ... exec [-T] [-e NAME] keycloak CMD... -> docker exec -i [-e NAME] <container> CMD...
+shift
+options=(-i)
+while [ "$1" != keycloak ]; do case $1 in -T) shift ;; -e) options+=(-e "$2"); shift 2 ;; *) exit 99 ;; esac; done
+shift
+exec docker exec "${options[@]}" CONTAINER "$@"
+"""
 
     def setUp(self):
         super().setUp()
         self.password = self.put('kc-admin-password', case.token(43))
         self.keycloak = f'gd-browser-kc-{uuid.uuid4().hex[:8]}'
         env_file = self.tmp / 'kc.env'
-        env_file.write_text(f'KC_BOOTSTRAP_ADMIN_USERNAME=tmp-admin\nKC_BOOTSTRAP_ADMIN_PASSWORD={self.password}\n')
-        subprocess.run(['docker', 'run', '-d', '--name', self.keycloak, '--network', 'none', '--env-file', str(env_file),
-                        KEYCLOAK_IMAGE, 'start-dev'], check=True, capture_output=True)
-        self.addCleanup(subprocess.run, ['docker', 'rm', '-f', self.keycloak], capture_output=True)
+        compose = (case.ROOT / 'deploy' / 'compose.prod.yml').read_text()
+        hostname = dict(re.findall(r'^      (KC_HOSTNAME\w*|KC_PROXY_HEADERS): "?([^"\n]+?)"?$', compose, re.M), KC_HOSTNAME=self.PUBLIC)
+        self.assertEqual({'KC_HOSTNAME', 'KC_HOSTNAME_ADMIN', 'KC_HOSTNAME_STRICT', 'KC_HOSTNAME_BACKCHANNEL_DYNAMIC',
+                          'KC_PROXY_HEADERS'}, set(hostname))
+        env_file.write_text(f'KC_BOOTSTRAP_ADMIN_USERNAME=tmp-admin\nKC_BOOTSTRAP_ADMIN_PASSWORD={self.password}\n'
+                            + ''.join(f'{name}={value}\n' for name, value in hostname.items()))
+        self.start(self.keycloak, '--network', 'none', '--env-file', str(env_file),
+                   '-v', f'{case.ROOT / "config" / "keycloak"}:/opt/keycloak/data/import:ro', KEYCLOAK_IMAGE, 'start-dev', '--import-realm')
+        self.tunnel = f'{self.keycloak}-tunnel'
+        self.start(self.tunnel, '--network', f'container:{self.keycloak}',
+                   '-v', f'{case.ROOT / "scripts/fixtures/game-day/tunnel.py"}:/tunnel.py:ro', PYTHON_IMAGE, 'python3', '/tunnel.py')
         for _ in range(120):
-            probe = subprocess.run(['docker', 'exec', self.keycloak, 'bash', '-c',
-                                    'exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET /realms/master HTTP/1.0\\r\\n\\r\\n" >&3 && head -1 <&3'],
-                                   capture_output=True)
-            if b' 200' in probe.stdout:
+            if self.fetch('/realms/hookrelay/.well-known/openid-configuration'):
                 break
             time.sleep(1)
 
-    def test_givenPinnedKeycloak_whenAdminConsoleStep_thenSignedInAndNothingPrinted(self):
-        # When
-        code, out = self.step('ga2-admin-console', f'container:{self.keycloak}',
-                              admin_console='http://localhost:8080/admin/master/console/')
+    def start(self, name, *arguments):
+        subprocess.run(['docker', 'run', '-d', '--name', name, *arguments], check=True, capture_output=True)
+        self.addCleanup(subprocess.run, ['docker', 'rm', '-f', name], capture_output=True)
 
-        # Then
+    def fetch(self, path):
+        """The body of GET http://localhost:8081<path> through the tunnel, or '' while it does not answer 200."""
+        return subprocess.run(['docker', 'exec', self.tunnel, 'python3', '-c',
+                               'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1]).read().decode())',
+                               f'http://localhost:8081{path}'], capture_output=True, text=True).stdout
+
+    def sign_in_url(self):
+        environment = re.search(r'<script id="environment"[^>]*>(.*?)</script>', self.fetch('/admin/master/console/'), re.S)
+        return json.loads(environment.group(1))['authServerUrl']
+
+    def issuer(self, realm):
+        return json.loads(self.fetch(f'/realms/{realm}/.well-known/openid-configuration'))['issuer']
+
+    def configure_realm(self):
+        """deploy/keycloak/bin/configure-realm.sh itself, with synthetic client secrets."""
+        secrets_dir = self.tmp / 'secrets'
+        secrets_dir.mkdir(exist_ok=True)
+        for name in ('keycloak-dashboard-client-secret', 'hookrelay.console.keycloak-admin.client-secret'):
+            (secrets_dir / name).write_text(self.remember(name, case.token(43)))
+        env_file, shim = self.tmp / 'env.prod', self.tmp / 'compose'
+        env_file.write_text(f'HOOKRELAY_SECRETS_DIR={secrets_dir}\nKEYCLOAK_SMTP_ENABLED=false\n')
+        shim.write_text(self.SHIM.replace('CONTAINER', self.keycloak))
+        shim.chmod(0o755)
+        result = subprocess.run(['bash', str(case.ROOT / 'deploy/keycloak/bin/configure-realm.sh'), '--admin-user', 'tmp-admin'],
+                                input=self.password + '\n', capture_output=True, text=True, timeout=600,
+                                env=dict(os.environ, HOOKRELAY_ENV_FILE=str(env_file), HOOKRELAY_COMPOSE=str(shim)))
+        self.assertQuiet(result)
+        return result
+
+    def test_givenProductionHostnames_whenRealmConfigured_thenAdminConsoleSignsInThroughTheTunnelOnly(self):
+        # Given: before configure-realm.sh the console sends its sign-in to the public host (game day 3, G-A2)
+        self.assertEqual(self.PUBLIC, self.sign_in_url())
+
+        # When: twice, as after every client-secret rotation
+        runs = [self.configure_realm() for _ in range(2)]
+
+        # Then: the console signs in through the tunnel, realm hookrelay's issuer is still the public one
+        self.assertEqual([0, 0], [run.returncode for run in runs], runs[-1].stderr[-500:])
+        self.assertEqual('http://localhost:8081', self.sign_in_url())
+        self.assertEqual('http://localhost:8081/realms/master', self.issuer('master'))
+        self.assertEqual(f'{self.PUBLIC}/realms/hookrelay', self.issuer('hookrelay'))
+        code, out = self.step('ga2-admin-console', f'container:{self.keycloak}')
         self.assertEqual(code, 0, out)
         self.assertIn('G-A2: admin console signed in as tmp-admin at', out)
 

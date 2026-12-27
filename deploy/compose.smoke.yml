@@ -6,7 +6,10 @@
 #     same shared site configurations as the production Caddyfile;
 # and one thing that makes the smoke stricter (step A.1): PostgreSQL logs every statement, so the
 # assertion that no generated password reaches a container log also proves the logging guards of the
-# role scripts (deploy/postgres/initdb, deploy/postgres/bin/ensure-keycloak-database.sh).
+# role scripts (deploy/postgres/initdb, deploy/postgres/bin/ensure-keycloak-database.sh). An override
+# replaces the whole command, so the list repeats the production one, memory and checkpoint settings
+# included: the smoke is the CI run that starts PostgreSQL with them inside its memory limit (rule
+# postgres-settings and live-postgres-settings of scripts/verify-compose-prod.py).
 # Every other property (networks, addresses, secrets as files, read-only containers, no capability,
 # limits, the prod profile) is the production topology unchanged.
 services:
@@ -30,5 +33,11 @@ services:
       - log_lock_waits=on
       - -c
       - log_min_duration_statement=1000
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - max_wal_size=4GB
       - -c
       - log_statement=all
