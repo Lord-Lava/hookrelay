@@ -54,7 +54,9 @@ export function turnstileVerifier(secret: string, expectedHost: string, fetcher:
       const body = new URLSearchParams({ secret, response: input.token, remoteip: input.remoteIp, idempotency_key: input.idempotencyKey });
       let response: Response;
       try {
-        response = await fetcher(SITEVERIFY, { method: 'POST', body, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: 'error' });
+        // redirect: 'manual' works on compatibility_date 2026-12-01 (where 'error' throws TypeError
+        // without fetch_redirect_error); any 3xx is never followed and fails !response.ok below.
+        response = await fetcher(SITEVERIFY, { method: 'POST', body, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: 'manual' });
       } catch {
         return 'unavailable';
       }
