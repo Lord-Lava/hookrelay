@@ -83,6 +83,14 @@ jobs:
         run: docker build --progress=plain -t hookrelay-keycloak:local deploy/keycloak
       - name: Unit-test the drill's comparison and encryption rules and the real restore's guards
         run: python3 -m unittest scripts/test_compare_manifest.py scripts/test_pg_dump_script.py scripts/test_restore_point.py scripts/test_restore_host.py
+      - name: Test the restore point against a real PostgreSQL with pgBackRest (exact counts, bounded waits, deadlocks)
+        env:
+          HOOKRELAY_RESTORE_POINT_IMAGE: hookrelay-postgres:local
+        run: python3 -m unittest -v scripts/test_restore_point_postgres.py
+      - name: Test the deployment's PostgreSQL settings in a real container (active values, recovery after a kill)
+        env:
+          HOOKRELAY_RESTORE_POINT_IMAGE: hookrelay-postgres:local
+        run: python3 -m unittest -v scripts/test_postgres_settings.py
       - name: Run the restore drills (dump and latest with application readiness, point in time, Keycloak's realm) and two real restores to a named restore point
         run: |
           scripts/backup/drill-ci.sh --app-image hookrelay-review:local --postgres-image hookrelay-postgres:local \

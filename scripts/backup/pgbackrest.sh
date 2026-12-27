@@ -5,7 +5,9 @@
 #   pgbackrest.sh backup full|diff     (weekly full, daily differential)
 #   pgbackrest.sh check                archive_command works and the stanza matches the cluster
 #   pgbackrest.sh verify               repository integrity: checksums of backups and WAL segments
-#   pgbackrest.sh info                 backups, WAL range, repository size
+#   pgbackrest.sh info [--output=text|json] [--set=LABEL]
+#                                      backups, WAL range, repository size; one backup's details
+# Any other argument is a usage error (exit 2): it is never dropped silently.
 # Environment: HOOKRELAY_COMPOSE (default "docker compose --env-file deploy/.env.prod -f
 # deploy/compose.prod.yml", resolved from this script's checkout), HOOKRELAY_PG_SERVICE (postgres). The repository settings and the
 # passphrase are rendered inside the container from its secret files (deploy/postgres/render-pgbackrest.sh).
@@ -22,16 +24,28 @@ run() {
 	set_deadline
 	"${compose[@]}" exec -T "$service" ${deadline[@]+"${deadline[@]}"} pgbackrest --stanza="$stanza" "$@"
 }
-case ${1:-} in
-stanza-create) run stanza-create ;;
+usage() {
+	echo "usage: pgbackrest.sh stanza-create | backup full|diff | check | verify | info [--output=text|json] [--set=LABEL]" >&2
+	exit 2
+}
+command=${1:-}
+[ $# -eq 0 ] || shift
+case $command in
 backup)
-	case ${2:-} in
-	full | diff) run --type="$2" backup ;;
-	*) echo "usage: pgbackrest.sh backup full|diff" >&2; exit 2 ;;
+	case $*: in
+	full: | diff:) run --type="$1" backup ;;
+	*) usage ;;
 	esac
 	;;
-check) run check ;;
-verify) run verify ;;
-info) run info ;;
-*) echo "usage: pgbackrest.sh stanza-create | backup full|diff | check | verify | info" >&2; exit 2 ;;
+stanza-create | check | verify)
+	[ $# -eq 0 ] || usage
+	run "$command"
+	;;
+info)
+	for option in "$@"; do
+		[[ $option =~ ^--(output=(text|json)|set=[0-9]{8}-[0-9]{6}F(_[0-9]{8}-[0-9]{6}[DI])?)$ ]] || usage
+	done
+	run info "$@"
+	;;
+*) usage ;;
 esac

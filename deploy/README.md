@@ -85,6 +85,10 @@ host. See [What is verified](#what-is-verified), the open maintainer decision on
   check of v0.1.0 (`pg_isready` without `-h`) reported that server ready. `scripts/verify-compose-prod.py`
   enforces the TCP check (rule `postgres-readiness`) and proves it against a held initialisation
   (`live-readiness-not-init-server`).
+- PostgreSQL runs with `shared_buffers=256MB`, `checkpoint_timeout=15min` and `max_wal_size=4GB`
+  (decision 530, [backup-restore.md](../docs/operations/backup-restore.md#memory-and-checkpoint-settings)).
+  Recovery after a crash can take minutes, so its health check has a start period of 300 s, and a clean
+  stop gets 120 s for the last checkpoint.
 - PostgreSQL logs slow statements (1 s) and lock waits without bound parameter values. The
   application connects as `hookrelay`, a non-superuser that owns the `hookrelay` database and runs
   the Flyway migrations; the superuser `postgres` is for operators only. RabbitMQ creates only the
@@ -197,6 +201,19 @@ Without the reload `deploy.sh` stops before any container changes: "the loaded h
 this checkout's deploy/egress/hookrelay-egress.nft". The reload is one `nft -f` transaction, so the
 old table stays in force until the new one replaces it. Checking out an older release in
 `/opt/hookrelay` needs the same reload; `deploy.sh --rollback` changes images only, not the checkout.
+
+**v0.4.3: install the changed Docker drop-in** on every existing host, once, after the checkout:
+
+```bash
+install -D -m 0644 /opt/hookrelay/deploy/egress/docker-requires-egress.conf \
+  /etc/systemd/system/docker.service.d/hookrelay-egress.conf
+systemctl daemon-reload
+systemctl show docker --property TimeoutStopUSec     # TimeoutStopUSec=2min 30s
+```
+
+It gives Docker 150 seconds to stop the containers when the host shuts down, so that PostgreSQL can end
+its last checkpoint. Neither command restarts Docker or a container, and `deploy.sh` does not check it: a
+host without it works, but a shutdown may end in a crash recovery at the next start.
 
 A release can change Caddy's configuration files (`deploy/caddy/`) without changing the `caddy`
 service of `compose.prod.yml` (v0.4.1 does). Caddy reads its configuration only when it starts (its

@@ -15,6 +15,7 @@ scripts/verify-compose-prod.py runs the script against Keycloak.
 """
 import json
 import os
+import re
 import secrets
 import subprocess
 import tempfile
@@ -47,6 +48,7 @@ command=$1
 case " $* " in
 *" config credentials "*) exit 0 ;;
 *" get clients "*) echo "0f0e0d0c-0b0a-4909-8807-060504030201" ;;
+*" update realms/master "*) echo "$*" >>"${FAKE_ACTION_LOG:?}.master"; [ "${FAKE_MASTER_FAIL:-}" = 1 ] && exit 1; exit 0 ;;
 *" update realms/hookrelay "*)
   python3 -c '
 import json, sys
@@ -195,6 +197,42 @@ class ConfigureRealmTest(unittest.TestCase):
         self.assertNotIn('resend no sooner than', result.stdout)
         self.assertNotIn('realm hookrelay configured', result.stdout)
         self.assertEqual([], self.realm_updates(), 'the SMTP step is not reached')
+
+    # ==================== ADMIN CONSOLE (REALM MASTER) ====================
+
+    def test_givenTheSshTunnelsAddress_whenConfigured_thenOnlyRealmMasterGetsItAsFrontendUrl(self):
+        # Given: the address the console is served under
+        compose = (REPOSITORY / 'deploy' / 'compose.prod.yml').read_text()
+        [admin_url] = re.findall(r'^ +KC_HOSTNAME_ADMIN: (\S+)$', compose, re.M)
+
+        # When
+        result = self.configure()
+
+        # Then: one merge-update of realm master's attribute, and none of realm hookrelay's
+        self.assertEqual(0, result.returncode, result.stderr)
+        [update] = (self.work / 'required-action-updates.log.master').read_text().splitlines()
+        self.assertIn(f'update realms/master -s attributes.frontendUrl={admin_url} --config', update)
+        self.assertNotIn('attributes', json.dumps(self.realm_updates()))
+        self.assertIn('realm master: frontend URL http://localhost:8081', result.stdout)
+
+    def test_givenTheFrontendUrlEndsTheSession_whenConfigured_thenItIsTheLastKcadmCall(self):
+        # Given: Keycloak answers 401 to this session once realm master's issuer has changed
+        script = SCRIPT.read_text()
+
+        # When
+        after = script.split('kcadm update realms/master ', 1)[1]
+
+        # Then
+        self.assertNotIn('kcadm ', after.replace('kcadm.config', ''))
+
+    def test_givenTheFrontendUrlCannotBeSet_whenConfigured_thenStopsWithoutClaimingIt(self):
+        # When
+        result = self.configure(FAKE_MASTER_FAIL='1')
+
+        # Then
+        self.assertNotEqual(0, result.returncode)
+        self.assertNotIn('realm master: frontend URL', result.stdout)
+        self.assertNotIn('realm hookrelay configured', result.stdout)
 
     # ==================== SMTP (RESEND) ====================
 

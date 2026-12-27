@@ -21,7 +21,12 @@
 #   - with KEYCLOAK_SMTP_ENABLED=true sets the realm's SMTP server from KEYCLOAK_SMTP_HOST, _PORT,
 #     _FROM, _USER and the optional _REPLY_TO of deploy/.env.prod, and turns "Forgot password" on; with
 #     false it clears the SMTP server and turns "Forgot password" off, because a reset email could not
-#     be sent (question Q-A03: Resend's relay, decisions D-A19 to D-A26; SMTP on the beta and staging).
+#     be sent (question Q-A03: Resend's relay, decisions D-A19 to D-A26; SMTP on the beta and staging);
+#   - sets the frontend URL of realm master, and of no other realm, to the operator's end of the SSH
+#     tunnel, http://localhost:8081 (KC_HOSTNAME_ADMIN of deploy/compose.prod.yml). KC_HOSTNAME_ADMIN moves
+#     only the admin console's files and API calls; its sign-in uses the frontend URL of realm master,
+#     which was the public sign-in host, where Caddy answers 404 for that realm (R9.2-GD3-GA2-ADMIN-URL).
+#     The issuer of realm master follows; realm hookrelay keeps its public URL and issuer.
 #
 # SMTP settings (Keycloak 26.8.2 smtpServer). The host and port must be the pinned relay below
 # (smtp.resend.com, 465): implicit TLS (ssl=true, starttls=false), the only port the host policy allows
@@ -69,6 +74,9 @@ admin_user=
 # Seconds between two emails of one user's Verify Email and Update Email actions (the realm file and
 # scripts/check-keycloak-realm.py carry the same value).
 email_resend_cooldown=120
+# The admin console through the SSH tunnel: KC_HOSTNAME_ADMIN of deploy/compose.prod.yml (the unit tests
+# require the two to agree).
+readonly admin_console_url=http://localhost:8081
 
 fail() {
 	echo "configure-realm: $*" >&2
@@ -239,4 +247,8 @@ else
 	printf '%s\n' '{"smtpServer": {}, "resetPasswordAllowed": false}' | kcadm update "realms/$realm" -f -
 	note "SMTP is off (KEYCLOAK_SMTP_ENABLED=false): realm $realm sends no email; forgot password off"
 fi
+# Last: when the value changes, the issuer of realm master changes with it, and Keycloak refuses this
+# session's token from then on (401). -s merges into the realm's attributes, so the others stay.
+kcadm update realms/master -s "attributes.frontendUrl=$admin_console_url"
+note "realm master: frontend URL $admin_console_url (the admin console through the SSH tunnel); realm $realm keeps its public URL"
 note "realm $realm configured"

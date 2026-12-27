@@ -4096,6 +4096,51 @@ reads them only at start, so a restart is needed either way, and the mounted set
 the reviewed list of files); always recreating Caddy (a few seconds of edge downtime on every
 deployment).
 
+**Amendment (2026-12-27, v0.4.3): PostgreSQL's memory and checkpoint settings. Accepted by the
+maintainer on 2026-12-27 (decision 530).** `deploy/compose.prod.yml` starts PostgreSQL with
+`shared_buffers=256MB`, `checkpoint_timeout=15min` and `max_wal_size=4GB`. Before, it set none, so
+PostgreSQL 18's values applied: 128 MB, 5 minutes and 1 GB.
+
+- *Why.* In staging game day 3 (GD-1) the data disk was at 100 % of its 500 IOPS for four minutes, and
+  the disk and VM sizes are fixed. Most of those writes are estimated to be data pages, not commits. A
+  longer checkpoint interval writes a page that changes all the time once instead of three times, needs
+  fewer full-page images in the WAL, and more shared buffers keep more changed pages in memory until
+  then. **The saving is an estimate** until a trial on staging at a fixed load has measured it.
+- *Why 256 MB, the lower end of the approved 256 to 384 MB.* The container's limit is 1,280 MiB. Shared
+  memory as measured: 286 MB with 256 MB of buffers, 422 MB with 384 MB. Private memory in the worst
+  case assumed: 40 sessions (24 of the backend's pool and one for its health check, 10 of Keycloak, 5 of
+  operators) of 10 MB each, 34 of them with a hash of 8 MB (`work_mem` 4 MB times
+  `hash_mem_multiplier` 2), and three autovacuum workers with `maintenance_work_mem` 64 MB:
+  400 + 272 + 192 = 864 MB. That is about 1,150 MB with 256 MB, which leaves 130 MB for pgBackRest,
+  parallel queries and the tmpfs mounts, and 1,286 MB with 384 MB, which does not fit. Observed on
+  staging with 128 MB: 365 MiB at the peak. The 40 sessions are an assumed worst case, not a limit:
+  `max_connections` stays at PostgreSQL's default of 100, so more than 40 sessions, or larger ones, are
+  possible and could reach the container's limit. The host's 8 GiB are unaffected, because no limit changes.
+- *`shm_size` stays 256 MB.* It bounds `/dev/shm`, which holds the segments of parallel queries only;
+  the shared buffers are `mmap` memory.
+- *Durability and the RPO do not change.* A commit still waits for its WAL. Archiving is bounded by
+  `archive_timeout=60s` of the image, which switches the segment whatever the checkpoints do.
+- *Crash recovery takes longer.* It replays the WAL since the last checkpoint, up to 4 GB instead of
+  1 GB: at least 40 s of reading at the disk's 100 MB/s plus the page writes, so minutes in the worst
+  case (not measured). The health check gets a start period of 300 s, `deploy.sh`'s own waiting time;
+  the deployment can be run again when recovery takes longer still.
+- *A clean stop takes longer.* The last checkpoint writes up to 32,768 pages, 66 s at 500 IOPS, more
+  than the old `stop_grace_period` of 60 s, after which Docker kills the server. It is 120 s now. When
+  the host shuts down, dockerd waits for the longest of these periods plus 5 s, but its unit sets no stop
+  timeout, so systemd's default (normally 90 s) would end it first: the Docker drop-in
+  `deploy/egress/docker-requires-egress.conf` sets `TimeoutStopSec=150`. A host that has not installed it,
+  or a platform that cuts the power earlier, only turns the next start into a crash recovery.
+- *Disk.* Up to 3 GB more WAL on the 64 GiB data disk, which was 5 % full on staging. `restore-host.sh`
+  asks for 5 GiB of room instead of 1 GiB, because recovery keeps replayed WAL until a restartpoint.
+- *Restores.* The recovery server of `restore-host.sh` and `restore-drill.sh` keeps PostgreSQL's
+  values: none of the three is among the settings that must be at least the primary's.
+- *Rejected.* 384 MB (above). A larger pool or faster disk: other decisions. `wal_compression` and a
+  different `checkpoint_completion_target`: not needed for this, and each needs its own measurement.
+- *Verification.* Rule `postgres-settings` and `live-postgres-settings` of
+  `scripts/verify-compose-prod.py`; `scripts/test_postgres_settings.py` (nightly) starts the image with
+  the Compose file's command and limits, reads the settings back, kills the server and checks that
+  recovery restores exactly the committed rows.
+
 ## ADR-025: Secrets handling — file secrets, rotation procedure, KMS deferred
 
 **Status.** Accepted (plan decision D-13, rulings X-10 and X-19). Written by remediation step R8.4
@@ -4518,6 +4563,12 @@ Keycloak's OAuth 2.1 confidential-client profile not applied). Procedures:
    by `render-secrets.sh` from `keycloak-db-password`. Hostname v2: `KC_HOSTNAME` is the public
    `https://` sign-in origin, `KC_HOSTNAME_ADMIN` `http://localhost:8081` (the SSH tunnel),
    backchannel dynamic, forwarded headers only from Caddy, which overwrites them.
+   **Amended 2026-12-27 (Keycloak 26.8.4, game day 3, R9.2-GD3-GA2-ADMIN-URL):** `KC_HOSTNAME_ADMIN`
+   moves only the admin console's files and API calls. The console signs in at the frontend URL of
+   realm `master`, so `configure-realm.sh` sets that realm's own frontend URL (realm attribute
+   `frontendUrl`) to `http://localhost:8081` as well, and its issuer becomes
+   `http://localhost:8081/realms/master`. No client outside the host uses that realm, and Caddy still
+   answers 404 for it. Realm `hookrelay` has no such attribute and keeps the public issuer.
 3. **Realm.** The import file carries the settings that the representation honours; three
    corrections the import does not keep are applied by `deploy/keycloak/bin/configure-realm.sh`
    (with the client secrets and the service-account roles): `offline_access` is removed from
