@@ -22,8 +22,10 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rea
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { ISO_3166_1, listedCountryRules, parseCountryRules } from '../src/config/waitlist-countries.ts';
 import { dumpRows, dumpSchema } from '../worker/test/schema.ts';
 import { randomBytes, toBase64Url, toHex } from '../worker/src/crypto.ts';
+import { CURRENT_FORM, CURRENT_NOTICE } from '../worker/src/legal.generated.ts';
 import { SENDER_ADDRESS, sender } from '../worker/src/mail.ts';
 import { signedEvent } from '../worker/test/provider.ts';
 import { entrySql, healthStub, PREVIEW_ID, PRODUCTION_ID, PRODUCTION_ORIGIN, productionSite, renderProduction, runTool, type Keys } from '../test/production-site.ts';
@@ -35,6 +37,16 @@ const WRANGLER = path.join(SITE, 'deploy', 'node_modules', '.bin', 'wrangler');
 const WORK = mkdtempSync(path.join(tmpdir(), 'worker-integration-'));
 const PORT = 8787;
 const ORIGIN = `http://127.0.0.1:${PORT}`;
+/**
+ * A connection of its own for every request. The calls of Wrangler and of the tools block this process for
+ * seconds, longer than the server keeps an idle connection: it closes one unseen, and a request that took it from the
+ * pool afterwards failed now and then ("fetch failed", UND_ERR_SOCKET).
+ */
+const fetch = (input: string | URL, init: RequestInit = {}): Promise<Response> => {
+  const headers = new Headers(init.headers);
+  headers.set('Connection', 'close');
+  return globalThis.fetch(input, { ...init, headers });
+};
 const STATE = path.join(WORK, 'state');
 const CONFIG = path.join(WORK, 'wrangler.json');
 const KEYS = path.join(WORK, 'keys.json');
@@ -112,8 +124,21 @@ const json = (body: unknown, headers: Record<string, string> = {}) => ({
   method: 'POST', redirect: 'manual' as const, body: JSON.stringify(body),
   headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'Sec-Fetch-Site': 'same-origin', ...headers },
 });
-const submission = (email: string) => ({ email, challengeToken: `stub-pass-${toHex(randomBytes(8))}`, noticeVersion: 'n0-placeholder', formVersion: 'f1' });
+const submission = (email: string) => ({ email, challengeToken: `stub-pass-${toHex(randomBytes(8))}`, noticeVersion: CURRENT_NOTICE, formVersion: CURRENT_FORM, ageAndCountryConfirmed: true });
 const submit = (email: string) => fetch(`${ORIGIN}/api/v1/waitlist`, json(submission(email), { 'Idempotency-Key': crypto.randomUUID() }));
+
+/** As submit, but waits as asked when this client's ten submissions a minute are used up. */
+async function submitPatiently(body: Record<string, unknown>, headers: Record<string, string> = {}): Promise<Response> {
+  for (let attempt = 0; ; attempt += 1) {
+    const response = await fetch(`${ORIGIN}/api/v1/waitlist`, json(body, { 'Idempotency-Key': crypto.randomUUID(), ...headers }));
+    if (response.status !== 429 || attempt === 2) return response;
+    await response.arrayBuffer();
+    await new Promise((resolve) => setTimeout(resolve, (Number(response.headers.get('retry-after')) || 60) * 1000));
+  }
+}
+
+/** What workerd puts into request.cf for one request: Miniflare's own header, which Cloudflare does not know. */
+const reported = (country: string | null) => ({ 'MF-CF-Blob': JSON.stringify({ country }) });
 
 const TURNSTILE = 'https://challenges.cloudflare.com';
 
@@ -407,6 +432,8 @@ async function main(): Promise<void> {
     main: path.join(SITE, 'worker', 'src', 'index.ts'),
     assets: { ...local.assets, directory: path.join(SITE, 'dist'), run_worker_first: ['/api/*', '/__scheduled'] },
     d1_databases: [{ ...local.d1_databases[0], migrations_dir: path.join(SITE, 'worker', 'migrations') }],
+    // This suite is one client with more sign-ups than a person makes in an hour; the burst at its end meets the binding's limit.
+    vars: { ...local.vars as Record<string, string>, BUDGET_IP_SUBMIT_HOUR: '200' },
   };
   writeFileSync(CONFIG, JSON.stringify(config, null, 2));
 
@@ -493,6 +520,24 @@ async function main(): Promise<void> {
   check('givenFormEncodedBodyOnJsonRoute_whenPosting_thenUnsupportedMediaType', form.status === 415);
   const large = await fetch(`${ORIGIN}/api/v1/waitlist`, json({ email: 'x'.repeat(5000) }, { 'Idempotency-Key': crypto.randomUUID() }));
   check('givenBodyOver4KiB_whenSubmitting_thenPayloadTooLarge', large.status === 413);
+
+  // 3b. The country of a new sign-up, from request.cf on workerd (MW.8). A refusal leaves the database as it was.
+  const { countries } = parseCountryRules(listedCountryRules);
+  const offList = [...ISO_3166_1].find((code) => !countries.includes(code))!;
+  const tables = d1("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'd1_%' ORDER BY name").map((entry) => String(entry.name));
+  const contents = () => JSON.stringify(tables.map((table) => d1(`SELECT * FROM ${table}`)));
+  const untouched = contents();
+  for (const [country, code] of [[offList, 'country-not-open'], ['XX', 'country-unknown'], ['T1', 'country-unknown'], [null, 'country-unknown']] as const) {
+    const refusedSignUp = await submitPatiently(submission('refused@integration.test'), reported(country));
+    const problem = await refusedSignUp.json() as { code?: string };
+    check(`givenCountryNotOpen_whenSubmittingOnWorkerd_thenForbidden (${String(country)})`, refusedSignUp.status === 403 && problem.code === code, `status=${refusedSignUp.status} code=${problem.code}`);
+  }
+  check('givenRefusedSignUps_whenTheDatabaseIsCompared_thenNothingWasWritten', tables.length >= 11 && contents() === untouched, `tables=${tables.length}`);
+  const abroad = `abroad-${toHex(randomBytes(4))}@integration.test`;
+  check('givenListedCountry_whenSubmittingOnWorkerd_thenAccepted', (await submitPatiently(submission(abroad), reported(countries[0]!))).status === 202);
+  const [abroadMail] = await waitForMail(abroad, captureKey);
+  check('givenAnotherCountry_whenConfirmingOnWorkerd_thenConfirmed', (await fetch(`${ORIGIN}/api/v1/waitlist/confirmations`, json({ token: abroadMail!.confirm }, reported(offList)))).status === 200);
+  check('givenAnotherCountry_whenErasingOnWorkerd_thenErased', (await fetch(`${ORIGIN}/api/v1/waitlist/erasure`, json({ manageToken: abroadMail!.manage }, reported('T1')))).status === 200);
 
   // SEC-9 on workerd: new, pending, confirmed and unsubscribed answer the same bytes.
   const address = `state-${toHex(randomBytes(4))}@integration.test`;

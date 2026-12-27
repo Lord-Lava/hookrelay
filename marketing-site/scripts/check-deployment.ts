@@ -15,6 +15,10 @@
 //     404 on the preview, which has none (SEC-20);
 //   - on the preview: a submission of an example.com address with Turnstile's dummy token answers 202,
 //     and any other domain 400 invalid-email (the Worker runs as the preview, decision row 370);
+//   - the countries of new sign-ups: the runner's own country is unknown to us, so on the preview the check
+//     names one in a header (worker/src/country.ts): a listed one is accepted, another one and an unknown one are
+//     refused. One request without the header shows, on both deployments, that the Worker reads what
+//     Cloudflare reports; its body is empty, so nothing is stored whatever the answer. Production has no such header;
 //   - with --browser, in headless Chromium: zero CSP violations on every page, no request to another
 //     origin than the site's and challenges.cloudflare.com (that one on /early-access/ only), and the real
 //     Turnstile widget solved on /early-access/ and the form's submission accepted;
@@ -29,11 +33,17 @@ import { parseArgs } from 'node:util';
 import { indexing } from '../src/config/site.ts';
 import { chrome } from '../src/content/chrome.ts';
 import { isTurnstileTestCredential } from '../worker/src/challenge.ts';
+import { ISO_3166_1, listedCountryRules, parseCountryRules } from '../src/config/waitlist-countries.ts';
+import { TEST_COUNTRY_HEADER } from '../worker/src/country.ts';
 import { CURRENT_FORM, CURRENT_NOTICE } from '../worker/src/legal.generated.ts';
 import { distFiles } from './lib/dist.ts';
 import { LLMS_FILE, parseIndex } from './llms-txt.ts';
 
 export type Environment = 'preview' | 'production';
+
+const { countries, unknownCountry } = parseCountryRules(listedCountryRules);
+const LISTED = countries[0]!;
+const NOT_LISTED = [...ISO_3166_1].find((code) => !countries.includes(code))!;
 
 const TURNSTILE = 'https://challenges.cloudflare.com';
 /** Cloudflare's dummy token, which the test sitekeys issue and only the test secret keys accept. */
@@ -127,6 +137,7 @@ export async function checkDeployment(options: CheckOptions): Promise<Result[]> 
   check(`config: key-version ids are ${prefix} (MW-D24)`, ids.length >= 3 && ids.every((name) => vars[name]!.startsWith(prefix)));
   check(environment === 'preview' ? 'config: the capture ring is configured on the preview' : 'config: no capture ring on production',
     environment === 'preview' ? vars.CAPTURE_KEY_ID !== undefined : vars.CAPTURE_KEY_ID === undefined);
+  check(environment === 'preview' ? 'config: the preview takes a test country' : 'config: no test country on production', vars.COUNTRY_TEST_HEADER === (environment === 'preview' ? 'on' : undefined));
   check('config: no Turnstile test credential in production vars', environment === 'preview' || !Object.values(vars).some((value) => isTurnstileTestCredential(value)));
 
   const { pages, files, asset } = routesOf(site);
@@ -177,11 +188,18 @@ export async function checkDeployment(options: CheckOptions): Promise<Result[]> 
   check(environment === 'preview' ? 'an unsigned provider event: 404, the preview has no mail provider' : 'an unsigned provider event: 401 (SEC-20)',
     event.status === (environment === 'preview' ? 404 : 401) && headerProblems(event.headers, API_HEADERS).length === 0, `status ${event.status}`);
 
+  const country = await fetcher(new URL('/api/v1/waitlist', origin), { method: 'POST', redirect: 'manual', body: '{}', headers: { 'Content-Type': 'application/json', Origin: origin, 'User-Agent': CHECK_USER_AGENT } });
+  const countryBody = await country.text();
+  // The runner's country is on the list (the empty body is refused) or it is not. Never "unknown": that would
+  // mean that the Worker does not get what Cloudflare reports, and would refuse everybody.
+  check('sign-ups: the Worker reads the country that Cloudflare reports', (country.status === 400 && /"code":"invalid-request"/.test(countryBody)) || (country.status === 403 && /"code":"country-not-open"/.test(countryBody)),
+    `status ${country.status}`);
+
   if (environment === 'preview') {
-    const submit = (email: string) => fetcher(new URL('/api/v1/waitlist', origin), {
+    const submit = (email: string, claimed = LISTED) => fetcher(new URL('/api/v1/waitlist', origin), {
       method: 'POST', redirect: 'manual',
-      headers: { 'Content-Type': 'application/json', Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'Idempotency-Key': crypto.randomUUID(), 'User-Agent': CHECK_USER_AGENT },
-      body: JSON.stringify({ email, challengeToken: TURNSTILE_DUMMY_TOKEN, noticeVersion: CURRENT_NOTICE, formVersion: CURRENT_FORM }),
+      headers: { 'Content-Type': 'application/json', Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'Idempotency-Key': crypto.randomUUID(), 'User-Agent': CHECK_USER_AGENT, [TEST_COUNTRY_HEADER]: claimed },
+      body: JSON.stringify({ email, challengeToken: TURNSTILE_DUMMY_TOKEN, noticeVersion: CURRENT_NOTICE, formVersion: CURRENT_FORM, ageAndCountryConfirmed: true }),
     });
     const nonce = options.nonce ?? Array.from(crypto.getRandomValues(new Uint8Array(6)), (byte) => byte.toString(16).padStart(2, '0')).join('');
     const accepted = await submit(`deploy-check-${nonce}@example.com`);
@@ -191,6 +209,14 @@ export async function checkDeployment(options: CheckOptions): Promise<Result[]> 
     const refused = await submit(`deploy-check-${nonce}@example.org`);
     const refusedBody = await refused.text();
     check('preview: any other domain answers 400 invalid-email (the Worker runs as the preview)', refused.status === 400 && /"code":"invalid-email"/.test(refusedBody), `status ${refused.status}`);
+    const abroad = await submit(`deploy-check-${nonce}@example.com`, NOT_LISTED);
+    const abroadBody = await abroad.text();
+    check('preview: a sign-up from a country that is not on the list answers 403 country-not-open', abroad.status === 403 && /"code":"country-not-open"/.test(abroadBody)
+      && headerProblems(abroad.headers, API_HEADERS).length === 0, `status ${abroad.status}`);
+    const unknown = await submit(`deploy-check-${nonce}@example.com`, 'XX');
+    const unknownBody = await unknown.text();
+    check(`preview: a sign-up from an unknown country is ${unknownCountry === 'refuse' ? 'refused (403 country-unknown)' : 'accepted'}`,
+      unknownCountry === 'refuse' ? unknown.status === 403 && /"code":"country-unknown"/.test(unknownBody) : unknown.status === 202, `status ${unknown.status}`);
   }
 
   const llms = path.join(site, LLMS_FILE);
@@ -245,7 +271,10 @@ export async function checkInBrowser(environment: Environment, origin: string, p
         if (ready && environment === 'preview') {
           let status = 0;
           try {
+            // The runner's own country may not be on the list: the form's request goes out with a listed one.
+            await tab.route(new URL('/api/v1/waitlist', origin).toString(), (route) => route.continue({ headers: { ...route.request().headers(), [TEST_COUNTRY_HEADER.toLowerCase()]: LISTED } }));
             await tab.locator('#email').fill(`deploy-check-${nonce}@example.com`);
+            await tab.locator('#statement').check();
             const answer = tab.waitForResponse((response) => response.url() === new URL('/api/v1/waitlist', origin).toString(), { timeout: 30_000 });
             await tab.locator('waitlist-form button[type="submit"]').click();
             status = (await answer).status();
