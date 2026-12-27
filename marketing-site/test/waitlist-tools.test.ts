@@ -3,11 +3,12 @@
 // counts printed.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
-import { csvCell, entriesOf, literal, open, reconcileOrStayClosed, refuseInsideWorkTree, remoteTargetProblem, render, requireRunnableSchema, SITE, ToolError, WranglerD1, workTreeOf } from '../tools/waitlist/lib.ts';
+import { csvCell, entriesOf, literal, open, reconcileOrStayClosed, refuseInsideWorkTree, remoteTargetProblem, render, requireRunnableSchema, SITE, ToolError, WranglerD1, workTreeOf, writePrivate } from '../tools/waitlist/lib.ts';
 import { SqliteD1 } from '../worker/test/d1-sqlite.ts';
 import { loadConfig } from '../worker/src/config.ts';
 import { randomBytes, toBase64Url } from '../worker/src/crypto.ts';
@@ -107,6 +108,27 @@ describe('key rotation', () => {
 });
 
 describe('the export file', () => {
+  test('givenDiskThatFillsWhileWriting_whenAPrivateFileIsWritten_thenNoPartIsLeftAndAnEarlierFileStays', (t) => {
+    const outside = mkdtempSync(path.join(tmpdir(), 'waitlist-tools-'));
+    const write = fs.writeFileSync;
+    t.mock.method(fs, 'writeFileSync', (file: number | string, content: string, options: object) => {
+      write(file, content.slice(0, 3), options);
+      throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
+    });
+    syncBuiltinESMExports();
+    try {
+      const file = path.join(outside, 'leads.csv');
+      assert.throws(() => writePrivate(file, 'addresses', 'the export'), /the export could not be written/);
+      assert.equal(existsSync(file), false);
+      write(file, 'earlier');
+      assert.throws(() => writePrivate(file, 'addresses', 'the export'), /the export could not be written/);
+      assert.equal(readFileSync(file, 'utf8'), 'earlier');
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  });
+
   test('givenFormulaLikeCell_whenWrittenToCsv_thenNeutralisedAndQuoted', () => {
     assert.equal(csvCell('=cmd@mail.example'), `"'=cmd@mail.example"`);
     assert.equal(csvCell('+1@mail.example'), `"'+1@mail.example"`);
@@ -129,14 +151,16 @@ describe('remote D1 scope (MW.5 requirement 6)', () => {
   const ID = '0f1e2d3c-4b5a-4968-8776-655443322110';
   const config = (name: string, id: string, environment = 'preview') => ({ vars: { ENVIRONMENT: environment }, d1_databases: [{ binding: 'DB', database_name: name, database_id: id }] });
 
+  const shell = (id: string | undefined) => ({ MARKETING_PREVIEW_D1_DATABASE_ID: id });
+
   test('givenRemoteTargetOtherThanThePreviewDatabase_whenToolOpens_thenRefused', () => {
-    assert.equal(remoteTargetProblem(config('waitlist-preview', ID), ID), null);
-    assert.match(String(remoteTargetProblem(config('waitlist', ID), ID)), /only the preview database waitlist-preview/);
-    assert.match(String(remoteTargetProblem(config('waitlist-preview', ID, 'production'), ID)), /ENVIRONMENT=preview/);
-    assert.match(String(remoteTargetProblem(config('waitlist-preview', ID), undefined)), /MARKETING_PREVIEW_D1_DATABASE_ID/);
-    assert.match(String(remoteTargetProblem(config('waitlist-preview', ID), 'not-a-uuid')), /MARKETING_PREVIEW_D1_DATABASE_ID/);
-    assert.match(String(remoteTargetProblem(config('waitlist-preview', ID), '00000000-0000-4000-8000-000000000001')), /database id is not the preview database's/);
-    assert.match(String(remoteTargetProblem({ ...config('waitlist-preview', ID), d1_databases: [...config('waitlist-preview', ID).d1_databases, { binding: 'DB2', database_name: 'waitlist-preview', database_id: ID }] }, ID)), /exactly one D1 database/);
+    assert.equal(remoteTargetProblem(config('waitlist-preview', ID), shell(ID)), null);
+    assert.match(String(remoteTargetProblem(config('waitlist', ID), shell(ID))), /only the preview database waitlist-preview/);
+    assert.match(String(remoteTargetProblem(config('waitlist-preview', ID, 'production'), shell(ID))), /ENVIRONMENT=preview/);
+    assert.match(String(remoteTargetProblem(config('waitlist-preview', ID), shell(undefined))), /MARKETING_PREVIEW_D1_DATABASE_ID/);
+    assert.match(String(remoteTargetProblem(config('waitlist-preview', ID), shell('not-a-uuid'))), /MARKETING_PREVIEW_D1_DATABASE_ID/);
+    assert.match(String(remoteTargetProblem(config('waitlist-preview', ID), shell('00000000-0000-4000-8000-000000000001'))), /database id is not the preview database's/);
+    assert.match(String(remoteTargetProblem({ ...config('waitlist-preview', ID), d1_databases: [...config('waitlist-preview', ID).d1_databases, { binding: 'DB2', database_name: 'waitlist-preview', database_id: ID }] }, shell(ID))), /exactly one D1 database/);
   });
 
   test('givenRemoteFlagWithTheLocalConfig_whenToolRuns_thenRefusedBeforeAnyWranglerCall', () => {
