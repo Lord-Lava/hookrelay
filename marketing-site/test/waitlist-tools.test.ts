@@ -120,9 +120,10 @@ describe('the export file', () => {
       const file = path.join(outside, 'leads.csv');
       assert.throws(() => writePrivate(file, 'addresses', 'the export'), /the export could not be written/);
       assert.equal(existsSync(file), false);
-      write(file, 'earlier');
-      assert.throws(() => writePrivate(file, 'addresses', 'the export'), /the export could not be written/);
-      assert.equal(readFileSync(file, 'utf8'), 'earlier');
+      const earlier = path.join(outside, 'earlier.csv');
+      write(earlier, 'earlier');
+      assert.throws(() => writePrivate(earlier, 'addresses', 'the export'), /the export could not be written/);
+      assert.equal(readFileSync(earlier, 'utf8'), 'earlier');
     } finally {
       t.mock.restoreAll();
       syncBuiltinESMExports();
