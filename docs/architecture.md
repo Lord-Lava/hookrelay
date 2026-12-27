@@ -6784,12 +6784,12 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
   suppression and erasure records are minimised (hash only, no event, no proof); the restore
   safeguards of decision 10 keep deleted or unsubscribed entries from returning; expiry
   boundaries, cleanup idempotency and backup restoration are tested; the final privacy notice
-  states the policy as implemented. The final policy has legal review in MW.8 before the public
+  states the policy as implemented. The maintainer accepts the final policy in MW.8 before the public
   launch; that review does not block MW.4.
 - **Consent proof (MW-Q16).** The hash-only ledger only: no pseudonymised proof of consent or
   withdrawal outlives the entry (an erasure removes it at once; an UNSUBSCRIBED entry's goes with
   the entry after its 30 days, or at a re-join, decision 7); only the hash-only ledger remains,
-  until counsel advises otherwise. A consent record holds the notice version and the hash of the
+  until the maintainer decides otherwise. A consent record holds the notice version and the hash of the
   exact consent sentence, the form version, the purposes (the design-partner purpose only when its
   checkbox was ticked, at that step or an earlier one), and the times of `submitted`,
   `confirmation_sent` (with the mail template version and the provider's message id) and
@@ -6805,8 +6805,9 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
   and complaint notifications); otherwise Amazon SES in `ap-south-1`. Never Resend, and never a
   `notify.*` domain. The recurring cost starts only at MW.6, with the maintainer's own account
   action.
-- **Legal text (MW-Q26).** The maintainer drafts the privacy notice, terms and consent text (a first
-  draft may be prepared for the maintainer); counsel reviews; counsel is engaged early.
+- **Legal text (MW-Q26, changed on 2026-12-27).** The privacy notice, terms and consent text are prepared for
+  the maintainer from public sources; the maintainer reads and accepts the final texts and carries the
+  remaining risk. No text or page may suggest another review.
 - **Public waitlist (MW-Q27).** No precondition beyond the waitlist's own launch criteria, an
   independent APPROVE on the launch record and the maintainer's explicit approval; no real sign-up
   is accepted before then.
@@ -6845,7 +6846,7 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
   routes while it lasts. Cloudflare can change the script without notice and break the form;
   submissions then fail closed until the change is handled. Visitors who block
   `challenges.cloudflare.com` cannot join. Cloudflare's own role for challenge data, and any storage
-  the widget uses, are disclosed in the privacy notice (counsel confirms, MW-Q26). The widget's
+  the widget uses, are disclosed in the privacy notice (MW-Q26). The widget's
   accessibility is Cloudflare's.
 - **Verification.** SEC-1 (`csp.ts` against the reviewed inline-hash list), SEC-2
   (`givenAnyPage_whenLoaded_thenNoCspViolation`, with the Turnstile stub in MW.4 and with
@@ -6995,7 +6996,7 @@ keeping retired links retired (decision 10).
 | Purpose-bound tokens and epoch revocation (6) | SEC-10 | MW.4 (including exception B's re-join, cancellation, ledger, no-change-on-submission and revocation tests) |
 | Double opt-in and consent records (7, MW-Q16) | PRIV-1 (mechanism), PRIV-4, PRIV-5 | MW.4; PRIV-1 text in MW.8 |
 | Mail outbox, pre-send re-check, budgets and templates (9) | PRIV-3, PRIV-6, SEC-20 | MW.4 (outbox, budgets), MW.6 (provider, templates, bounce path) |
-| Retention (MW-Q15) | PRIV-2, PRIV-8 | MW.4 (mechanism, configurable values, the decided defaults), MW.8 (legal review of the final policy, production `vars` equal to the decided values, the notice) |
+| Retention (MW-Q15) | PRIV-2, PRIV-8 | MW.4 (mechanism, configurable values, the decided defaults), MW.8 (the maintainer accepts the final policy, production `vars` equal to the decided values, the notice) |
 | Unsubscribe and erasure (7) | PRIV-3 | MW.4; one-click at Gmail in MW.6 |
 | Withdrawal ledger and restore (10) | PRIV-9, SEC-10 | MW.4 (tests, including the epoch re-application and the restored re-joins), MW.5 (drill on the preview) |
 | Secrets and logs (11) | SEC-5, SEC-11 | MW.4, MW.5 |
@@ -7100,7 +7101,7 @@ locally only: no account exists for it, no mail was sent, and production stays c
    nothing personal is in this public repository, in the deploy artefact or in a log.
 6. *Closed until complete.* None of these has a default, and production refuses to serve while one is
    missing or a known test value: the site's own domain (`brand/brand.json` still holds a reserved name),
-   the reviewed consent text and templates (MW.8), `RESEND_API_KEY`, `PROVIDER_EVENTS_KEY`,
+   the final consent text and templates, accepted by the maintainer (MW.8), `RESEND_API_KEY`, `PROVIDER_EVENTS_KEY`,
    `MAIL_SENDER_NAME`, `MAIL_POSTAL_ADDRESS` and `MAIL_REPLY_TO`. The preview refuses the provider and
    each of these names, so it still cannot send a mail. A local Worker may use the transport only with a
    fake provider on loopback and a test key.
@@ -7123,6 +7124,49 @@ account, together with any other mail that shares it. Open with the maintainer: 
 this mail or a place in the product's (whose three domains are in use), and what Resend's policy on
 several accounts allows. The remaining checks of real mail (DKIM over both unsubscribe headers, one-click
 at Gmail, the bounce path with Resend's own test addresses) need the real domain and stay criteria of MW.6.
+
+**Amendment (step MW.6, 2026-12-27; proposed): the maintainer's tools on production.** It is confirmed with
+the pull request that adds it. MW.5 limited every tool to the preview's database until a reviewed step. This
+is that step, for decision 12's tools; without it production could not get its keys, and nobody could answer
+a person's request about their data. It opens nothing today: production does not exist, and a production
+configuration is refused while the site's domain, texts or Turnstile widget are placeholders.
+
+1. *Named, and exact.* Production needs `--environment production --remote`. The configuration must name
+   exactly the database `waitlist`, with the id in `MARKETING_PRODUCTION_D1_DATABASE_ID`, and pass every rule
+   of the deployed configuration. `--remote` alone still means the preview, and each environment refuses the
+   other's configuration, database id and keys. Names and ids on the maintainer's machine can be wrong
+   together, so before any SQL a tool asks Cloudflare (`d1 info`) for the id's real name.
+2. *Its own keys.* `waitlist-keygen.ts --environment production` writes only the rings production needs. With
+   wrong keys an erasure would find nobody and report success. So the tools open every stored entry and
+   compare its hash; an erasure or revocation with an unreadable entry left never counts as done. A restore
+   skips this: it needs no address, and a damaged entry may be its reason.
+3. *A dry run, then a typed phrase.* Erasure, revocation, the two exports, a mailing, the D1 verification and
+   the restore change nothing without `--execute`. With it the tool asks for a phrase that holds the dry run's
+   count and reads it from the terminal, so a plain pipe, a CI job or a repeated command line cannot
+   approve; a program that opens a pseudo-terminal can. A status prints counts and needs no approval.
+   After an erasure the address is looked up again, because the person may have joined again meanwhile.
+4. *Files.* Keys and exports of production lie outside every git work tree, 0600, never over another file or
+   on the terminal. An export ends with a reminder to delete it.
+5. *Fewer secrets.* The tools no longer need the Turnstile secret, and production's do not need the mail's:
+   the key file holds the rings and the rate-limit key only.
+
+6. *No change during a restore.* A withdrawal between a restore's export and its end would be undone.
+   Erasure, revocation and mailing therefore refuse while the restore lock exists or the Worker reports
+   maintenance, and check again after the approval. Without the Worker's answer they refuse as well. A
+   person can ask for an erasure while the Worker is closed or gone for another reason: for erasure and
+   revocation a flag skips the Worker's answer, not the lock, and the typed phrase then says that no restore
+   is running. The lock exists only from `apply` on, so between the export and `apply` only that statement
+   protects.
+7. *One mail per person and template.* A mailing queues only for people without a mail of that version, so one
+   that stopped half way can be run again. The record is the outbox, kept 30 days (MW-Q15): the tool refuses
+   a template whose first mail is 15 days old, and can only warn once no record is left.
+8. *No logs of answers.* Wrangler writes every answer to a log file unless `WRANGLER_WRITE_LOGS=false`; the
+   tools set it.
+
+The restore drill and the round trip stay on the preview. *Residual risks:* whoever has the maintainer's
+Cloudflare login and key file can read every address without these tools; the guards stop mistakes, not an
+attacker. Raw `wrangler d1` commands (migrations, Time Travel) have no such guard, only the rendered
+configuration and the runbook's check. A key rotation has no tool yet.
 
 ## ADR-043: Brand registry and brand-bearing wire identifiers
 

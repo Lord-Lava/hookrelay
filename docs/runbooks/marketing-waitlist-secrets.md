@@ -118,7 +118,7 @@ age --encrypt --recipients-file <ops checkout>/<recipients file> \
 
 ```shell
 cd marketing-site/deploy
-export NPM_CONFIG_USERCONFIG=/dev/null WRANGLER_SEND_METRICS=false
+export NPM_CONFIG_USERCONFIG=/dev/null WRANGLER_SEND_METRICS=false WRANGLER_WRITE_LOGS=false
 keys=~/hookrelay-private/marketing-preview-keys
 for name in EMAIL_HASH_KEYS EMAIL_ENC_KEYS MANAGE_LINK_KEYS CAPTURE_KEYS RATE_BUCKET_KEY TURNSTILE_SECRET; do
   npx --no-install wrangler secret put "$name" --name marketing-preview < "$keys/$name"
@@ -182,17 +182,19 @@ until steps 1 to 7 are complete. Do them in this order.
    ```
 
    The provider file is optional: the JSON that Resend shows for the domain. Every line must say `PASS`.
-6. [ ] **Texts.** The reviewed privacy notice, consent sentence and mail templates are in `legal/`
+6. [ ] **Texts.** The final texts, accepted by the maintainer (privacy notice, consent sentence and mail templates), are in `legal/`
    (MW.8). Each template names `{senderName}` and `{postalAddress}`. The notice names Resend, its 30 days
    of retention and its storage in the United States.
-7. [ ] **Secrets.** The `prod-` key rings and the production Turnstile secret come first. For mail, create
+7. [ ] **Secrets.** The `prod-` key rings
+   ([marketing-waitlist-production.md](marketing-waitlist-production.md)) and the production Turnstile secret come first. For mail, create
    an API key with **sending access** for `updates.<domain>` only, and one webhook for
    `https://<domain>/api/v1/provider-events` with exactly the events `email.bounced`, `email.complained`
    and `email.suppressed`. Write each value to its own 0600 file without a newline at the end, in a new
    0700 directory outside the work tree, and put it as in "Set the secrets" with `--name marketing`.
 8. [ ] **First deployment** of production ([marketing-deploy-rollback.md](marketing-deploy-rollback.md)).
    Its check must show 401 for an unsigned provider event.
-9. [ ] **Prove it with real mail**, before anyone else can join: sign up with your own mailboxes at two
+9. [ ] **Prove it with real mail**, at once, because the first deployment makes the site public
+   ([marketing-waitlist-production.md](marketing-waitlist-production.md), step 8): sign up with your own mailboxes at two
    providers. In the received headers SPF, DKIM and DMARC say `pass`, and the DKIM signature's `h=` list
    holds both `List-Unsubscribe` and `List-Unsubscribe-Post`. Gmail's own "Unsubscribe" works, and an
    answer to the mail arrives. Send to Resend's test addresses for a bounce and a complaint
@@ -201,10 +203,9 @@ until steps 1 to 7 are complete. Do them in this order.
 10. [ ] **Measure.** In Cloudflare's metrics, the CPU time of a cron run that sends mail stays below the
     free plan's 10 ms.
 
-Not built yet, and needed as a separate reviewed step: `tools/waitlist-keygen.ts` makes preview rings only,
-so nothing generates the `prod-` rings of step 7, and `tools/waitlist-status.ts` and the other tools refuse
-the production database. Without them step 9 cannot be read off, and nobody can answer a person's request
-about real data.
+The database, the `prod-` rings, the order of these steps with the first deployment, and the tools for
+status, export, erasure and restore on real data are in
+[marketing-waitlist-production.md](marketing-waitlist-production.md).
 
 ### Rotate the mail provider's credentials
 

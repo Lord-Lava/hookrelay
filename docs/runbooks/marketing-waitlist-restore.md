@@ -8,10 +8,11 @@ PRIV-9). It uses the shared seven-section schema. Deploys are in
 [marketing-deploy-rollback.md](marketing-deploy-rollback.md), the key rings in
 [marketing-waitlist-secrets.md](marketing-waitlist-secrets.md).
 
-Until a reviewed step opens production's, every remote command here targets the dedicated preview database `waitlist-preview` only:
-the tools refuse a remote configuration that names another database, another environment or an id
-other than `MARKETING_PREVIEW_D1_DATABASE_ID` of the maintainer's shell, and `scripts/wrangler-config.ts`
-renders the maintainer's configurations for the preview only. CI never touches D1: its token has no
+Every remote command here targets the dedicated preview database `waitlist-preview` only: without
+`--environment production` the tools refuse a remote configuration that names another database, another
+environment or an id other than `MARKETING_PREVIEW_D1_DATABASE_ID` of the maintainer's shell. Production,
+which does not exist yet, has its own commands in
+[marketing-waitlist-production.md](marketing-waitlist-production.md). CI never touches D1: its token has no
 D1 permission, and a database is never rolled back automatically.
 
 The tools print counts and PASS or FAIL only, never an address, a token or a key, and write files
@@ -39,22 +40,34 @@ The shell every command below starts from (values read from private files, never
 
 ```shell
 cd marketing-site
-export NPM_CONFIG_USERCONFIG=/dev/null WRANGLER_SEND_METRICS=false
+export NPM_CONFIG_USERCONFIG=/dev/null WRANGLER_SEND_METRICS=false WRANGLER_WRITE_LOGS=false
 read -r MARKETING_PREVIEW_D1_DATABASE_ID < ~/hookrelay-private/marketing-preview-d1-id
 read -r PREVIEW_ORIGIN < ~/hookrelay-private/marketing-preview-origin
 export MARKETING_PREVIEW_D1_DATABASE_ID
 private=~/hookrelay-private
+# Production's id, as soon as it exists: it is compared, never used here.
+if [ -r "$private/marketing-production-d1-id" ]; then
+  read -r MARKETING_PRODUCTION_D1_DATABASE_ID < "$private/marketing-production-d1-id"
+  export MARKETING_PRODUCTION_D1_DATABASE_ID
+fi
+rm -f "$private/wrangler.preview-tools.json" "$private/wrangler.preview-migrations.json" "$private/wrangler.preview-migrations-preview.json"
 for purpose in tools migrations migrations-preview; do
   node scripts/wrangler-config.ts --environment preview --purpose "$purpose" --site-origin "$PREVIEW_ORIGIN" \
-    --database-id "$MARKETING_PREVIEW_D1_DATABASE_ID" --out "$private/wrangler.preview-$purpose.json"
+    --database-id "$MARKETING_PREVIEW_D1_DATABASE_ID" --production-database-id="$MARKETING_PRODUCTION_D1_DATABASE_ID" \
+    --out "$private/wrangler.preview-$purpose.json" || { echo "STOP: no $purpose configuration"; break; }
 done
 keys="$private/marketing-preview-keys/keys.json"
 wrangler=deploy/node_modules/.bin/wrangler
 ```
 
+Go no further after a `STOP`. `WRANGLER_WRITE_LOGS=false` keeps Wrangler from writing each answer of the
+database to a log file that others on the machine can read and that it keeps for 30 days; the tools set it
+themselves. Older runs may have left such files: `~/Library/Preferences/.wrangler/logs/` on macOS,
+`~/.config/.wrangler/logs/` on Linux. Delete them (`rm -f`, the files only).
+
 If `wrangler whoami` lists more than the marketing account, also `read -r CLOUDFLARE_ACCOUNT_ID <
 "$private/marketing-account-id"; export CLOUDFLARE_ACCOUNT_ID`. Before any raw `wrangler d1` command
-below (the tools check this themselves), confirm the rendered configuration's database is the preview
+below (the tools do the same before their first SQL), confirm the rendered configuration's database is the preview
 database:
 
 ```shell
@@ -102,6 +115,11 @@ nothing to apply.
 
 ### Restore from Time Travel (plan 11.9)
 
+**Between the export (step 2) and the end of step 4 run no other tool.** An erasure, a revocation or a
+mailing there is not in the export, so the restore undoes it. `waitlist-erase.ts`, `waitlist-revoke.ts` and
+`waitlist-send.ts` refuse while the Worker reports maintenance or the restore lock exists. If something
+changed all the same, export again **before** step 3.
+
 1. **Maintenance mode** (the value is not secret): `printf on | "$wrangler" secret put MAINTENANCE_MODE
    --name marketing-preview`. Wait until the health answer shows `"maintenance":true`. The change took a
    few seconds to reach every Cloudflare location in the rehearsal, so ask several times.
@@ -136,9 +154,9 @@ nothing to apply.
    "Verification"). Record the time, the point and the counts, never an address.
 6. Delete the export: `rm "$private/restore-export.json"`.
 
-A restore also ends a mailing that was still going out: updates queued before the point are cancelled. Do
-not run `tools/waitlist-send.ts` again for the rest, because it would mail everybody, also those who have
-the update already.
+A restore also ends a mailing that was still going out: updates queued before the point are cancelled, and
+`tools/waitlist-send.ts` counts those people as mailed. Updates queued **after** the point leave no record.
+Do not send that template again: people would get it twice.
 
 ### A failed reconciliation
 
