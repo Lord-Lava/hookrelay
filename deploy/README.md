@@ -1091,20 +1091,27 @@ default; it is not configured, because the provider is not chosen.
 HIGH/CRITICAL gate. On 2026-12-04 their latest digests carried findings that no upstream image fixes
 yet: Caddy 9 and the staging receiver's Python 12; RabbitMQ none. The database runs the
 `hookrelay-postgres` image (`deploy/postgres/`), which is gated with its own ignore file,
-`deploy/postgres/trivyignore.yaml` (18 advisories in Debian base packages without a Debian fix).
+`deploy/postgres/trivyignore.yaml` (26 advisories in Debian base packages without a Debian fix).
 
 `trivyignore.yaml` holds one exception per advisory, each scoped to the exact package version (and
-binary) of the pinned digests, with the reason it is not reachable in this topology and an expiry
-(2027-01-04 for the Alpine packages and Caddy, 2027-03-04 for pip's vendored packages; every
-`hookrelay-postgres` entry expires on 2027-01-04). The records and the evidence are in
+binary) of the pinned digests, with the reason it is not reachable in this topology and an expiry, the
+first day (UTC) on which it no longer works. One finding is reachable: Caddy's `CVE-2026-97044` in
+`golang.org/x/net` (availability only; Caddy's CPU limit, in releases from v0.4.2 or set with
+`docker update`, limits the damage but is not a fix). The first records are in
 [dependency-review.md](../docs/dependency-review.md#scan-results-and-exceptions-2026-12-04).
 
-Later entries carry their own review: RabbitMQ's glibc entry (2026-12-09; re-reviewed on 2026-12-12,
-its renewal to 2027-01-13 is **approved by the maintainer on 2026-12-12**:
-[record](../docs/dependency-review.md#glibc-exception-renewals--2026-12-12-cve-2026-136270)) and
-Caddy's `CVE-2026-116591` (klauspost/compress v1.20.1, a zstd-decoder panic; the pinned binary links
-no zstd decoder), **approved by the maintainer on 2026-12-11**, expiring
-2026-12-30 ([record](../docs/dependency-review.md#caddy-zstd-advisory--2026-12-11-cve-2026-116591)).
+**Current expiries**, approved by the maintainer on 2026-12-27
+([record](../docs/dependency-review.md#image-exceptions-renewed-on-2026-12-27)):
+
+- 2027-01-19: Caddy's reachable `CVE-2026-97044` in `golang.org/x/net`.
+- 2027-01-25: every other entry for Caddy, Grafana, Prometheus, Alertmanager and RabbitMQ, the Alpine
+  packages of the Python image, and every `hookrelay-postgres` and `hookrelay-keycloak` entry.
+- 2027-03-04: pip's vendored packages in the Python image (approved on 2026-12-05, unchanged).
+
+Earlier reviews of single entries: RabbitMQ's glibc entry
+([2026-12-12](../docs/dependency-review.md#glibc-exception-renewals--2026-12-12-cve-2026-136270)) and
+Caddy's `CVE-2026-116591`, a zstd-decoder panic in klauspost/compress v1.20.1; the pinned binary links no
+zstd decoder ([2026-12-11](../docs/dependency-review.md#caddy-zstd-advisory--2026-12-11-cve-2026-116591)).
 A failed scan prints each unsuppressed finding to the log (`FINDING <image> <target> <advisory> ...`).
 
 **Status of the 2026-12-04 entries: approved by the maintainer on 2026-12-05.** The fallback, if an

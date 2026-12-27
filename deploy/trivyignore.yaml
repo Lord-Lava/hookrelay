@@ -26,6 +26,11 @@
 # and every entry of the section "Advisories of 2026-12-26" at the end. That section replaces the
 # entries approved until 2026-12-30 (decision 386) and the Caddy x/net CVE-2026-97044 entry, which
 # lapsed on 2026-12-23. Decision 386 does not cover the new dates.
+# Renewed on 2026-12-27, because no published image fixes any of them yet: every entry that would have
+# expired from 2027-01-04 to 2027-01-13 (50 entries). Reviewed and approved by the maintainer on 2026-12-27
+# until 2027-01-25 (decision 527), and the reachable Caddy x/net CVE-2026-97044 entry until 2027-01-19
+# (decision 526, with Caddy's CPU limit as the control). Record: docs/dependency-review.md, "Image
+# exceptions renewed on 2026-12-27". A new or widened entry needs a new approval.
 #
 # Scope. Only scripts/scan-deploy-images.sh loads this file. scripts/scan-containers.sh refuses an
 # ignore file for a HookRelay image, so the application image is always gated without exceptions.
@@ -45,7 +50,8 @@
 #
 # Removal. A package URL with a version stops matching as soon as an upstream rebuild ships a
 # different version: delete the entry in the digest-update pull request that brings the rebuild.
-# Trivy reports the finding again once expired_at has passed; renew an entry only after a new review.
+# expired_at is the first day (UTC) on which an entry no longer works: Trivy then reports the finding
+# again. Renew an entry only after a new review.
 # Suppressed findings stay visible in the JSON reports (scan-containers.sh passes --show-suppressed).
 vulnerabilities:
   # ---- Alpine 3.24.4 base of the Caddy and (ADR-040) Grafana images ---------------------
@@ -59,7 +65,7 @@ vulnerabilities:
       images' BusyBox has no httpd applet, busybox-extras and OpenRC are not installed, and each
       container runs only its own service (Grafana 13.3.3 checked on 2026-12-12: busybox --list has no
       httpd, apk has neither package). Fixed in 1.37.0-r32; the upstream images are not rebuilt yet.
-    expired_at: 2027-01-04
+    expired_at: 2027-01-25
   - id: CVE-2026-107494
     purls: &openssl
       - pkg:apk/alpine/libssl3@3.5.9-r0
@@ -69,11 +75,11 @@ vulnerabilities:
       OpenSSL QUIC. Caddy is a static Go binary (Go crypto/tls, HTTP/3 through quic-go), the staging
       receiver serves plain HTTP behind Caddy, Python 3.13's ssl module has no QUIC API, and Grafana
       (ADR-040) is a Go binary with Go crypto/tls that serves plain HTTP on an internal network. Fixed in 3.5.10-r0; the upstream images are not rebuilt yet.
-    expired_at: 2027-01-04
+    expired_at: 2027-01-25
   - id: CVE-2026-124709
     purls: *openssl
     statement: *openssl-quic
-    expired_at: 2027-01-04
+    expired_at: 2027-01-25
 
   # ---- Caddy 2.11.9 binary (latest release) --------------------------------------------------------
   - id: CVE-2026-116587
@@ -86,7 +92,7 @@ vulnerabilities:
       reach them through its ACME server (acme_server), which neither HookRelay Caddyfile
       configures; the production edge is an ACME client of Let's Encrypt and signs its own requests.
       No fixed Caddy release exists yet.
-    expired_at: 2027-01-04
+    expired_at: 2027-01-25
   - id: CVE-2026-78661
     paths: [usr/bin/caddy]
     purls:
@@ -96,7 +102,7 @@ vulnerabilities:
       HookRelay Caddyfiles configure only encode, request_body, header, respond, reverse_proxy and
       log, none of which parses HTML, so no request or response body reaches the parser. No fixed
       Caddy release exists yet.
-    expired_at: 2027-01-04
+    expired_at: 2027-01-25
   - id: CVE-2026-116591
     paths: [usr/bin/caddy]
     purls:
@@ -115,8 +121,9 @@ vulnerabilities:
       2026-12-30 (owner: maintainer). Renewal reviewed 2026-12-26 with the same pinned digest,
       Caddyfiles and conclusion: approved by the maintainer on 2026-12-26 (decision 432). Removal
       condition: pin the first Caddy release whose binary carries compress 1.20.2 or later, and delete
-      this entry in that PR.
-    expired_at: 2027-01-09
+      this entry in that PR. Renewed until 2027-01-25: reviewed and approved by the maintainer on
+      2026-12-27 (decision 527).
+    expired_at: 2027-01-25
 
   # ---- Python 3.13.18 (staging receiver, verify-egress.sh probe): pip 26.2.2's vendored packages ----
   - id: CVE-2026-114613
@@ -164,8 +171,9 @@ vulnerabilities:
       2026-12-12 (owner: maintainer); the renewal to 2027-01-13 is APPROVED by the
       maintainer on 2026-12-12. Removal condition: pin a
       rebuilt upstream rabbitmq:4.4.1-management digest shipping 2.43-2ubuntu2.8 (or later), and
-      delete this entry in that same PR.
-    expired_at: 2027-01-13
+      delete this entry in that same PR. Renewed until 2027-01-25: reviewed and approved by the
+      maintainer on 2026-12-27 (decision 527).
+    expired_at: 2027-01-25
 
   # ---- Monitoring images on every deployment host (ADR-040) ----------------------------------------
   # Approved by the maintainer on 2026-12-12 (header). Record: docs/dependency-review.md, "Monitoring
@@ -184,8 +192,9 @@ vulnerabilities:
       Prometheus v3.17.0 (2026-12-11) carries x/net v0.63.0, a follow-up bump before this entry expires;
       no Alertmanager release carries the fix yet. Reviewed 2026-12-12, approved by the maintainer on
       2026-12-12 (owner: maintainer). Removal condition: pin a Prometheus and an Alertmanager release
-      with x/net 0.62.0 or later and delete this entry in that pull request.
-    expired_at: 2027-01-12
+      with x/net 0.62.0 or later and delete this entry in that pull request. Renewed until 2027-01-25:
+      reviewed and approved by the maintainer on 2026-12-27 (decision 527).
+    expired_at: 2027-01-25
   # The approval of 2026-12-12 names Grafana 13.3.3. Grafana 13.3.4, now the newest 13.3 patch, bundles the
   # same Tempo version, still disabled (checked 2026-12-26), so these entries match it too.
   - id: CVE-2026-21728
@@ -204,9 +213,10 @@ vulnerabilities:
       plugin); no Tempo server runs anywhere in HookRelay. Grafana 13.3.3 is the newest 13.3 patch.
       Reviewed 2026-12-12, approved by the maintainer on 2026-12-12 (owner: maintainer). Removal
       condition: pin a Grafana release whose Tempo
-      plugin no longer reports them, and delete both entries in that pull request.
-    expired_at: 2027-01-12
-  - {id: CVE-2026-28377, paths: *tempo-plugin, purls: *tempo, statement: *tempo-unused, expired_at: 2027-01-12}
+      plugin no longer reports them, and delete both entries in that pull request. Renewed until
+      2027-01-25: reviewed and approved by the maintainer on 2026-12-27 (decision 527).
+    expired_at: 2027-01-25
+  - {id: CVE-2026-28377, paths: *tempo-plugin, purls: *tempo, statement: *tempo-unused, expired_at: 2027-01-25}
 
   # ---- Advisories of 2026-12-26 ---------------------------------------------------------------------
   # Approved by the maintainer on 2026-12-26: every entry below (header). Record:
@@ -239,8 +249,9 @@ vulnerabilities:
       http://127.0.0.1:3000/api/health without -c. Both run as non-root, read-only, with no
       capabilities; Grafana has no route to the Internet. Fixed in 1.37.0-r35; no Caddy or Grafana image
       ships it. Reviewed 2026-12-26; approved by the maintainer on 2026-12-26 (decision 432). Removal
-      condition: pin images whose BusyBox is 1.37.0-r35 or later.
-    expired_at: 2027-01-09
+      condition: pin images whose BusyBox is 1.37.0-r35 or later. Renewed until 2027-01-25: reviewed and
+      approved by the maintainer on 2026-12-27 (decision 527).
+    expired_at: 2027-01-25
   - id: CVE-2026-38754
     purls: *busybox-124
     statement: >-
@@ -250,8 +261,9 @@ vulnerabilities:
       file sets; no request, event or other remote data reaches a shell. Non-root, read-only, no
       capabilities. Fixed in 1.37.0-r33; no Caddy or Grafana image ships it. Reviewed 2026-12-26;
       approved by the maintainer on 2026-12-26 (decision 432). Removal condition: pin images whose
-      BusyBox is 1.37.0-r33 or later.
-    expired_at: 2027-01-09
+      BusyBox is 1.37.0-r33 or later. Renewed until 2027-01-25: reviewed and approved by the maintainer
+      on 2026-12-27 (decision 527).
+    expired_at: 2027-01-25
 
   # Alpine 3.25.0 base of python:3.13.18-alpine (staging receiver, verify-egress.sh probe).
   - id: CVE-2026-124747
@@ -266,7 +278,8 @@ vulnerabilities:
       1.38.0-r12; the tag's rebuild sha256:2dafa4c9 (Alpine 3.25.1) and python:3.15.3-alpine (Dependabot
       #194) still ship 1.38.0-r9. Reviewed 2026-12-26; approved by the maintainer on 2026-12-26
       (decision 432). Removal condition: pin a Python image whose BusyBox is 1.38.0-r12 or later.
-    expired_at: 2027-01-09
+      Renewed until 2027-01-25: reviewed and approved by the maintainer on 2026-12-27 (decision 527).
+    expired_at: 2027-01-25
   - id: CVE-2026-119586
     purls:
       - pkg:apk/alpine/sqlite-libs@3.54.1-r0
@@ -275,8 +288,9 @@ vulnerabilities:
       Not reachable: the flaw is in the shell (package sqlite), which the image does not install (no
       /usr/bin/sqlite3), and the receiver and the probe use no SQLite. Fixed in 3.54.1-r1; the rebuilt
       tag still ships 3.54.1-r0. Reviewed 2026-12-26; approved by the maintainer on 2026-12-26 (decision
-      432). Removal condition: pin a Python image whose sqlite-libs is 3.54.1-r1 or later.
-    expired_at: 2027-01-09
+      432). Removal condition: pin a Python image whose sqlite-libs is 3.54.1-r1 or later. Renewed until
+      2027-01-25: reviewed and approved by the maintainer on 2026-12-27 (decision 527).
+    expired_at: 2027-01-25
 
   # Caddy 2.11.9 (usr/bin/caddy: go1.27.3, x/net v0.60.0; the production edge and the staging receiver).
   - id: CVE-2026-97044
@@ -294,8 +308,10 @@ vulnerabilities:
       release on 2026-12-26 and its image is not rebuilt; HookRelay does not build its own Caddy
       (decision 397). The previous entry lapsed on 2026-12-23. Reviewed 2026-12-26; approved by the
       maintainer on 2026-12-26 (decision 431). Removal condition: pin the first Caddy release with x/net
-      0.64.0 or later.
-    expired_at: 2027-01-05
+      0.64.0 or later. Renewed until 2027-01-19 with the CPU limit as the control: reviewed and approved
+      by the maintainer on 2026-12-27 (decision 526); Caddy v2.11.9 is still the newest release that
+      day.
+    expired_at: 2027-01-19
   - id: CVE-2026-97044
     paths: *caddy-binary
     purls: &caddy-stdlib ['pkg:golang/stdlib@v1.27.3']
@@ -313,12 +329,13 @@ vulnerabilities:
       stdlib's CVE-2026-97044 is in net/http's client, whose Host is a configured site name or an ACME
       CA's ASCII name. Control: the CPU and memory limits of both Compose files. Reviewed 2026-12-26;
       approved by the maintainer on 2026-12-26 (decision 432). Removal condition: pin the first Caddy
-      release built with Go 1.27.5 or later, and delete the Caddy entries in that pull request.
-    expired_at: 2027-01-09
-  - {id: CVE-2026-97048, paths: *caddy-binary, purls: *caddy-stdlib, statement: *caddy-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97049, paths: *caddy-binary, purls: *caddy-stdlib, statement: *caddy-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97050, paths: *caddy-binary, purls: *caddy-stdlib, statement: *caddy-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97053, paths: *caddy-binary, purls: *caddy-stdlib, statement: *caddy-go, expired_at: 2027-01-09}
+      release built with Go 1.27.5 or later, and delete the Caddy entries in that pull request. Renewed
+      until 2027-01-25: reviewed and approved by the maintainer on 2026-12-27 (decision 527).
+    expired_at: 2027-01-25
+  - {id: CVE-2026-97048, paths: *caddy-binary, purls: *caddy-stdlib, statement: *caddy-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97049, paths: *caddy-binary, purls: *caddy-stdlib, statement: *caddy-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97050, paths: *caddy-binary, purls: *caddy-stdlib, statement: *caddy-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97053, paths: *caddy-binary, purls: *caddy-stdlib, statement: *caddy-go, expired_at: 2027-01-25}
 
   # Prometheus v3.16.0 (bin/prometheus, bin/promtool: go1.27.3, x/net v0.61.0) and Alertmanager v0.35.1
   # (bin/alertmanager, bin/amtool: go1.27.4, x/net v0.61.0).
@@ -342,19 +359,20 @@ vulnerabilities:
       and x/net 0.63.0, and no Alertmanager release follows v0.35.1. Reviewed 2026-12-26; approved by
       the maintainer on 2026-12-26 (decision 432). Removal condition: pin a Prometheus and an
       Alertmanager release built with Go 1.27.5 and x/net 0.64.0 or later, and delete these entries in
-      that pull request.
-    expired_at: 2027-01-09
-  - {id: CVE-2026-97048, paths: *prometheus-binaries, purls: *prometheus-stdlib, statement: *monitoring-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97049, paths: *prometheus-binaries, purls: *prometheus-stdlib, statement: *monitoring-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97050, paths: *prometheus-binaries, purls: *prometheus-stdlib, statement: *monitoring-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97053, paths: *prometheus-binaries, purls: *prometheus-stdlib, statement: *monitoring-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97044, paths: *prometheus-binaries, purls: ['pkg:golang/golang.org/x/net@v0.61.0'], statement: *monitoring-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97044, paths: &alertmanager-binaries [bin/alertmanager, bin/amtool], purls: &alertmanager-stdlib ['pkg:golang/stdlib@v1.27.4'], statement: *monitoring-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97048, paths: *alertmanager-binaries, purls: *alertmanager-stdlib, statement: *monitoring-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97049, paths: *alertmanager-binaries, purls: *alertmanager-stdlib, statement: *monitoring-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97050, paths: *alertmanager-binaries, purls: *alertmanager-stdlib, statement: *monitoring-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97053, paths: *alertmanager-binaries, purls: *alertmanager-stdlib, statement: *monitoring-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97044, paths: *alertmanager-binaries, purls: ['pkg:golang/golang.org/x/net@v0.61.0'], statement: *monitoring-go, expired_at: 2027-01-09}
+      that pull request. Renewed until 2027-01-25: reviewed and approved by the maintainer on 2026-12-27
+      (decision 527).
+    expired_at: 2027-01-25
+  - {id: CVE-2026-97048, paths: *prometheus-binaries, purls: *prometheus-stdlib, statement: *monitoring-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97049, paths: *prometheus-binaries, purls: *prometheus-stdlib, statement: *monitoring-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97050, paths: *prometheus-binaries, purls: *prometheus-stdlib, statement: *monitoring-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97053, paths: *prometheus-binaries, purls: *prometheus-stdlib, statement: *monitoring-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97044, paths: *prometheus-binaries, purls: ['pkg:golang/golang.org/x/net@v0.61.0'], statement: *monitoring-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97044, paths: &alertmanager-binaries [bin/alertmanager, bin/amtool], purls: &alertmanager-stdlib ['pkg:golang/stdlib@v1.27.4'], statement: *monitoring-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97048, paths: *alertmanager-binaries, purls: *alertmanager-stdlib, statement: *monitoring-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97049, paths: *alertmanager-binaries, purls: *alertmanager-stdlib, statement: *monitoring-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97050, paths: *alertmanager-binaries, purls: *alertmanager-stdlib, statement: *monitoring-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97053, paths: *alertmanager-binaries, purls: *alertmanager-stdlib, statement: *monitoring-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97044, paths: *alertmanager-binaries, purls: ['pkg:golang/golang.org/x/net@v0.61.0'], statement: *monitoring-go, expired_at: 2027-01-25}
 
   # Grafana 13.3.4: 13 bundled data source plugins (linux/amd64 and linux/arm64). The server binary and
   # the Elasticsearch plugin have no finding any more.
@@ -398,23 +416,24 @@ vulnerabilities:
       published port, sign-up and anonymous access off). Control: CPU and memory limits. Reviewed
       2026-12-26; approved by the maintainer on 2026-12-26 (decision 432). Removal condition: pin a
       Grafana release whose bundled plugins are built with Go 1.27.5 and x/net 0.64.0 or later, and
-      delete the Grafana entries in that pull request.
-    expired_at: 2027-01-09
-  - {id: CVE-2026-97048, paths: *grafana-plugins, purls: *grafana-plugins-stdlib, statement: *grafana-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97049, paths: *grafana-plugins, purls: *grafana-plugins-stdlib, statement: *grafana-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97050, paths: *grafana-plugins, purls: *grafana-plugins-stdlib, statement: *grafana-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97053, paths: *grafana-plugins, purls: *grafana-plugins-stdlib, statement: *grafana-go, expired_at: 2027-01-09}
+      delete the Grafana entries in that pull request. Renewed until 2027-01-25: reviewed and approved
+      by the maintainer on 2026-12-27 (decision 527).
+    expired_at: 2027-01-25
+  - {id: CVE-2026-97048, paths: *grafana-plugins, purls: *grafana-plugins-stdlib, statement: *grafana-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97049, paths: *grafana-plugins, purls: *grafana-plugins-stdlib, statement: *grafana-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97050, paths: *grafana-plugins, purls: *grafana-plugins-stdlib, statement: *grafana-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97053, paths: *grafana-plugins, purls: *grafana-plugins-stdlib, statement: *grafana-go, expired_at: 2027-01-25}
   - id: CVE-2026-97044
     paths: &grafana-postgresql
       - usr/share/grafana/data/plugins-bundled/grafana-postgresql-datasource/gpx_grafana_postgresql_datasource_linux_amd64
       - usr/share/grafana/data/plugins-bundled/grafana-postgresql-datasource/gpx_grafana_postgresql_datasource_linux_arm64
     purls: &grafana-postgresql-stdlib ['pkg:golang/stdlib@v1.27.4']
     statement: *grafana-go
-    expired_at: 2027-01-09
-  - {id: CVE-2026-97048, paths: *grafana-postgresql, purls: *grafana-postgresql-stdlib, statement: *grafana-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97049, paths: *grafana-postgresql, purls: *grafana-postgresql-stdlib, statement: *grafana-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97050, paths: *grafana-postgresql, purls: *grafana-postgresql-stdlib, statement: *grafana-go, expired_at: 2027-01-09}
-  - {id: CVE-2026-97053, paths: *grafana-postgresql, purls: *grafana-postgresql-stdlib, statement: *grafana-go, expired_at: 2027-01-09}
+    expired_at: 2027-01-25
+  - {id: CVE-2026-97048, paths: *grafana-postgresql, purls: *grafana-postgresql-stdlib, statement: *grafana-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97049, paths: *grafana-postgresql, purls: *grafana-postgresql-stdlib, statement: *grafana-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97050, paths: *grafana-postgresql, purls: *grafana-postgresql-stdlib, statement: *grafana-go, expired_at: 2027-01-25}
+  - {id: CVE-2026-97053, paths: *grafana-postgresql, purls: *grafana-postgresql-stdlib, statement: *grafana-go, expired_at: 2027-01-25}
   - id: CVE-2026-97044
     paths:
       - usr/share/grafana/data/plugins-bundled/cloudwatch/gpx_grafana_cloudwatch_datasource_linux_amd64
@@ -433,7 +452,7 @@ vulnerabilities:
       - usr/share/grafana/data/plugins-bundled/zipkin/gpx_grafana-zipkin-datasource_linux_arm64
     purls: ['pkg:golang/golang.org/x/net@v0.62.0']
     statement: *grafana-go
-    expired_at: 2027-01-09
+    expired_at: 2027-01-25
   - id: CVE-2026-97044
     paths:
       - usr/share/grafana/data/plugins-bundled/grafana-postgresql-datasource/gpx_grafana_postgresql_datasource_linux_amd64
@@ -450,7 +469,7 @@ vulnerabilities:
       - usr/share/grafana/data/plugins-bundled/stackdriver/gpx_grafana_cloudmonitoring_datasource_linux_arm64
     purls: ['pkg:golang/golang.org/x/net@v0.63.0']
     statement: *grafana-go
-    expired_at: 2027-01-09
+    expired_at: 2027-01-25
 
   # RabbitMQ 4.4.1-management: usr/bin/pebble (go1.27.3) and shadow of the ubuntu:26.04 base layer.
   - id: CVE-2026-97044
@@ -463,12 +482,13 @@ vulnerabilities:
       on 2026-12-16; same pinned digest). RabbitMQ 4.4.2-management (Dependabot #187 and #189) and the
       4.4.1-management rebuild sha256:73dca939 carry the same pebble. Reviewed 2026-12-26; approved by
       the maintainer on 2026-12-26 (decision 432). Removal condition: pin a RabbitMQ 4.4.x digest whose
-      pebble is built with Go 1.27.5 or later, or that no longer ships it.
-    expired_at: 2027-01-09
-  - {id: CVE-2026-97048, paths: *pebble, purls: *pebble-stdlib, statement: *pebble-unused, expired_at: 2027-01-09}
-  - {id: CVE-2026-97049, paths: *pebble, purls: *pebble-stdlib, statement: *pebble-unused, expired_at: 2027-01-09}
-  - {id: CVE-2026-97050, paths: *pebble, purls: *pebble-stdlib, statement: *pebble-unused, expired_at: 2027-01-09}
-  - {id: CVE-2026-97053, paths: *pebble, purls: *pebble-stdlib, statement: *pebble-unused, expired_at: 2027-01-09}
+      pebble is built with Go 1.27.5 or later, or that no longer ships it. Renewed until 2027-01-25:
+      reviewed and approved by the maintainer on 2026-12-27 (decision 527).
+    expired_at: 2027-01-25
+  - {id: CVE-2026-97048, paths: *pebble, purls: *pebble-stdlib, statement: *pebble-unused, expired_at: 2027-01-25}
+  - {id: CVE-2026-97049, paths: *pebble, purls: *pebble-stdlib, statement: *pebble-unused, expired_at: 2027-01-25}
+  - {id: CVE-2026-97050, paths: *pebble, purls: *pebble-stdlib, statement: *pebble-unused, expired_at: 2027-01-25}
+  - {id: CVE-2026-97053, paths: *pebble, purls: *pebble-stdlib, statement: *pebble-unused, expired_at: 2027-01-25}
   - id: CVE-2026-150246
     purls:
       - pkg:deb/ubuntu/login.defs@4.17.4-2ubuntu3
@@ -482,5 +502,6 @@ vulnerabilities:
       gain privileges or write the files. No untrusted user has a shell in it. Fixed in
       1:4.17.4-2ubuntu3.2; 4.4.2-management and the rebuilt 4.4.1-management still ship
       1:4.17.4-2ubuntu3. Reviewed 2026-12-26; approved by the maintainer on 2026-12-26 (decision 432).
-      Removal condition: pin a RabbitMQ 4.4.x digest with 1:4.17.4-2ubuntu3.2 or later.
-    expired_at: 2027-01-09
+      Removal condition: pin a RabbitMQ 4.4.x digest with 1:4.17.4-2ubuntu3.2 or later. Renewed until
+      2027-01-25: reviewed and approved by the maintainer on 2026-12-27 (decision 527).
+    expired_at: 2027-01-25

@@ -356,7 +356,7 @@ digest-pinned and match that release asset installed on the host; see
   container runs as uid 999 with no capabilities and a read-only root file system on an internal
   network. **Status: approved by the maintainer on 2026-12-05** (proposed on 2026-12-04).
   Owner: the maintainer. Every entry expires on 2027-01-04: re-scan monthly, upgrade what Debian has
-  fixed, and drop or re-review the rest.
+  fixed, and drop or re-review the rest. (Superseded on 2026-12-27: see "Image exceptions renewed on 2026-12-27".)
 
 - Evidence for the reachability statements: `apk info -v` and `busybox --list` in each image;
   `ldd` (Caddy's binary is static); `caddy build-info` (quic-go v0.63.0, go-jose v3.0.5 and v4) and
@@ -499,7 +499,7 @@ Testcontainers `GenericContainer` and `ImageFromDockerfile`.
   no published port, a 1,024 MiB memory limit, Caddy forwarding only `/realms/hookrelay/*` and
   `/resources/*`. **Status: approved by the maintainer on 2026-12-06.** Owner: the maintainer.
   Every entry expires on 2027-01-04: re-scan monthly, take Keycloak's newer digest, and drop or
-  re-review the rest. `scripts/scan-containers.sh` accepts an ignore file for `hookrelay-keycloak`
+  re-review the rest. (Superseded on 2026-12-27: see "Image exceptions renewed on 2026-12-27".) `scripts/scan-containers.sh` accepts an ignore file for `hookrelay-keycloak`
   and `hookrelay-postgres` only; the backend image is still always gated without one.
 - Licence: Apache-2.0 (the server and the image's Keycloak distribution). The image's base is Red
   Hat Universal Base Image 9 (RHEL 9.9 user space, Red Hat's UBI end-user licence agreement, which
@@ -2988,7 +2988,7 @@ All of it is read from source, configuration, package lists and advisories. Noth
   writable root file system, and never start npm, `wget`, `sqlite3` or an account tool.
 
 Removal conditions are in each entry. Entries of the same files that are not in the table keep their
-approval and dates; several expire on 2027-01-04 and need a review before then.
+approval and dates; several expire on 2027-01-04 and need a review before then. (Superseded on 2026-12-27: see "Image exceptions renewed on 2026-12-27".)
 
 ### Verification of the exceptions (2026-12-26)
 
@@ -3116,3 +3116,113 @@ prefetch fix above, 6 bytes more, so its file name too), and with it the script'
 
 Not verified here: a real deploy to Cloudflare, and linux/x64 other than the dependency-tree check and the visual
 suite. CI covers linux/x64.
+
+## Image exceptions renewed on 2026-12-27
+
+81 Trivy exceptions would have ended from 2027-01-04 to 2027-01-13. No published image and no Debian 13
+package fixes any of them within the pinned version lines, so none could be removed.
+
+**Approved by the maintainer on 2026-12-27.** Owner: the maintainer.
+
+| Decision | Entries | Expires |
+|---|---|---|
+| 526 | Caddy 2.11.9, CVE-2026-97044 in `golang.org/x/net@v0.60.0`: **reachable**, availability only. Control: Caddy's CPU limit (0.5 CPU at the edge, 0.25 on the staging receiver). It limits the damage and is not a fix, and it applies only on hosts running v0.4.2 or later, or where the operator set it with `docker update` | 2027-01-19 |
+| 527 | the other 80 | 2027-01-25 |
+| 528 | the corrected statements of the seven libxml2 entries (part of the 80) | 2027-01-25 |
+
+`expired_at` is the first day (UTC) on which an entry no longer works
+([Trivy 0.76.2, ignore.go](https://github.com/aquasecurity/trivy/blob/v0.76.2/pkg/result/ignore.go)), so
+2027-01-18 and 2027-01-24 are the last covered days. A new or widened entry needs a new approval. Decision
+397 foresaw one renewal of the reachable Caddy entry, until 2027-01-05; decision 526 is a further one.
+
+| File | Image | Entries |
+|---|---|---:|
+| `deploy/trivyignore.yaml` | Caddy only | 9 |
+| the same | Caddy and Grafana (Alpine 3.24.4 packages) | 5 |
+| the same | Prometheus and Alertmanager | 13 |
+| the same | Grafana's bundled plugins | 14 |
+| the same | RabbitMQ | 7 |
+| the same | `python:3.13.18-alpine` | 2 |
+| `deploy/postgres/trivyignore.yaml` | `hookrelay-postgres` | 26 |
+| `deploy/keycloak/trivyignore.yaml` | `hookrelay-keycloak` | 1 |
+| `docs-site/sample-images.trivyignore.yaml` | Node.js, Python, Go and Temurin samples | 4 |
+
+Only the dates, the review sentences and the libxml2 statements changed: the advisories, package versions,
+paths and order are the same, and so is every later date (pip's vendored packages, the older sample entries
+and Newman's).
+
+### Fix availability (read on 2026-12-27)
+
+| Image | Newest state | Result |
+|---|---|---|
+| Caddy | [v2.11.9](https://github.com/caddyserver/caddy/releases) (2026-11-05), digest unchanged; `master` has x/net v0.65.0 | no fixed release |
+| Alertmanager | [v0.35.1](https://github.com/prometheus/alertmanager/releases) (2026-11-24), digest unchanged; `main` has x/net v0.64.0 | no fixed release |
+| Prometheus | [v3.17.0](https://github.com/prometheus/prometheus/releases) (2026-12-11) | 12 findings against 14; removes only its half of CVE-2026-78661 |
+| Grafana | [13.3.4](https://github.com/grafana/grafana/releases), digest unchanged; 13.4.1 | 98 findings in 13.4.1 against 93 |
+| RabbitMQ | 4.4.1 rebuild `sha256:73dca939…`; [4.4.2](https://github.com/rabbitmq/rabbitmq-server/releases) `sha256:55a4d0c7…` | the same 10 findings each; `ubuntu:26.04` has them too |
+| Python | 3.13.18-alpine rebuild `sha256:2dafa4c9…` | the same 9 |
+| Node.js and Go samples | rebuilds `sha256:df75aada…` and `sha256:8a75a689…` | the same 26 and 3 |
+| Temurin sample | 25.0.5_8 unchanged; 25.0.5.1_2 `sha256:4b8048a4…` | shadow unfixed in both; 25.0.5.1_2 fixes glibc, whose entry runs until 2027-03-12 |
+| `hookrelay-postgres` | `postgres:18.7` rebuild `sha256:6ffe8a1f…` | the same 79 |
+| Keycloak | [26.8.4](https://github.com/keycloak/keycloak/releases) `sha256:d6fa62cd…`, already pinned | the same 1 |
+
+- Debian's [security tracker](https://security-tracker.debian.org/tracker/data/json) lists all 26
+  `hookrelay-postgres` advisories as open in trixie. [Debian 13.9](https://release.debian.org/) is planned
+  for 2027-01-16; whether it fixes any of them is not verified.
+- Red Hat marks [CVE-2026-91403](https://access.redhat.com/security/cve/CVE-2026-91403) "Will not fix" for
+  `java-21-openjdk` on RHEL 9.
+- `promzard` has no fixed version ([GHSA-fc4x-77cm-c82f](https://osv.dev/vulnerability/GHSA-fc4x-77cm-c82f)):
+  the newest release, 4.0.0, is affected.
+
+### Reachability
+
+Static reading only; nothing was reproduced. The pins are those of the earlier reviews, whose reasons stay in
+the statements and in the sections above. The Caddyfiles, the CPU limits and Grafana's list of disabled
+plugins were read again; the binaries were not analysed again.
+
+- **libxml2: the earlier statements were incomplete.** They named only PostgreSQL. `/usr/bin/pgbackrest` links
+  the library too (`ldd` on the built image), and pgBackRest 2.60.1 parses the XML of Azure Blob Storage's
+  list replies
+  ([storage.c](https://github.com/pgbackrest/pgbackrest/blob/release/2.60.1/src/storage/azure/storage.c),
+  [xml.c](https://github.com/pgbackrest/pgbackrest/blob/release/2.60.1/src/common/type/xml.c)). TLS to Azure
+  is always verified (`repo1-storage-verify-tls=y`, `render-pgbackrest.sh`), and no client of HookRelay can
+  supply XML.
+  - CVE-2026-74860 needs the Python bindings; the image has no Python.
+  - CVE-2026-86140 is in the validation code; pgBackRest parses with no parser options.
+  - CVE-2026-86142 (XPointer) and CVE-2026-86144 (XInclude): pgBackRest's XML code uses neither.
+  - CVE-2026-6653 (CRITICAL), CVE-2026-86138 and CVE-2026-86143 **rest on trusting Azure's replies over
+    verified TLS**. Whether pgBackRest reaches the affected functions was not traced.
+- **systemd (CVE-2026-16742).** The statement says that PostgreSQL does not call systemd. `postgres` and
+  `pgbackrest` do link `libsystemd`, but the flaw is in `systemd-homed`, which the image does not install.
+- **Keycloak (CVE-2026-91403).** The CCADB check that the approval asks for at each review was repeated on
+  2026-12-27 with the
+  [public report](https://ccadb.my.salesforce-sites.com/ccadb/AllCertificateRecordsCSVFormatv4) against an
+  image built from `deploy/keycloak/Dockerfile` (117 trusted roots, 93 blocked fingerprints). It lists 162
+  eMudhra and emSign records, as on 2026-12-12, and none reaches a trusted root. With the block list ignored,
+  the same check finds the seven known intermediates.
+
+### Verification (2026-12-27, macOS arm64, Docker Engine 29.9.3, Trivy 0.76.2)
+
+The Trivy database is of 2026-12-27 13:24 UTC, fetched on the host and checked against its digest, because
+containers do not trust this network's TLS proxy.
+
+| Command | Result |
+|---|---|
+| parsed files before and after, compared entry by entry | 81 dates changed, one to 2027-01-19 and 80 to 2027-01-25; identifiers, package URLs, paths, order and every other date are equal |
+| `scripts/scan-deploy-images.sh`, and the same gate on linux/amd64 and linux/arm64 of each image | exit 0: Caddy 0 (22 suppressed), Grafana 0 (93), Prometheus 0 (14), Alertmanager 0 (14), Python 0 (9), RabbitMQ 0 (10) |
+| `scripts/scan-docs-sample-images.sh`, and the same gate on both platforms | exit 0: Node.js 0 (26), Python 0 (9), Go 0 (3), Temurin 0 (5) |
+| `scripts/scan-containers.sh` on `hookrelay-postgres` and `hookrelay-keycloak`, built for both platforms | exit 0: 0 (79) and 0 (1) |
+| each of the 81 entries compared with the reports | each matches at least one finding |
+| `scripts/check-keycloak-trust.py` on the built image | exit 0 |
+| `scripts/test_deploy_script.py` (the SMTP gate reads the Keycloak statement) | 132 tests pass; it pins the approval sentence, now of 2026-12-27 |
+
+Not verified here: the backend, dashboard and Newman images, which these files do not touch, and the live
+Compose smoke.
+
+### Warning before these dates
+
+Until this change the nightly `suppression-expiry` job did not read the Trivy files, so nothing warned before
+an entry ended. `scripts/check-suppression-expiry.py` now reads every tracked `*trivyignore.yaml` and fails from 7
+days before `expired_at`: from 2027-01-12 for the Caddy entry and from 2027-01-18 for the other 80. The limit is
+7 days and not the 30 of the other files, because these entries are approved for as little as 14 days. A
+missing or malformed date fails too.
