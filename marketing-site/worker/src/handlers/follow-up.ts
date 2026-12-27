@@ -1,6 +1,8 @@
 // POST /api/v1/waitlist/follow-up (plan 11.3 and 11.4, PRIV-5): the optional enumerated answers and
 // the design-partner choice, accepted only with the one-hour follow-up token of a CONFIRMED entry,
-// once. No free text exists. Saving answers restarts the confirmed entry's retention (MW-Q15).
+// once. The choice can only be added here: the page's box starts empty whatever was chosen on the form,
+// so false, like an absent field, keeps the stored choice, and the consent event records the purposes
+// that hold after saving. No free text exists. Saving answers restarts the confirmed entry's retention (MW-Q15).
 import type { RequestContext } from '../app.ts';
 import { decodeUtf8, empty, fields, HttpError, parseStrictJson, problem } from '../http.ts';
 import { FORMS } from '../legal.generated.ts';
@@ -31,7 +33,7 @@ export const FOLLOW_UP_BATCH = [
      SELECT entry_id, :fv, :uc, :mv, :rr, :now FROM follow_up_token WHERE token_hash = :th AND used_by = :req
      ON CONFLICT (entry_id) DO UPDATE SET form_version = excluded.form_version, use_case = excluded.use_case,
        monthly_volume = excluded.monthly_volume, receiver_region = excluded.receiver_region, answered_at = excluded.answered_at`,
-  /* 2 */ `UPDATE waitlist_entry SET design_partner_contact = coalesce(:dp, design_partner_contact),
+  /* 2 */ `UPDATE waitlist_entry SET design_partner_contact = max(design_partner_contact, :dp),
        updated_at = max(:now, updated_at), purge_after = :cpurge
      WHERE id IN (${OWN}) AND status = 'confirmed'`,
   /* 3 */ `INSERT INTO consent_event (entry_id, kind, notice_version, notice_sha256, form_version, purposes, channel, occurred_at)
@@ -56,7 +58,7 @@ export async function followUp(rc: RequestContext, body: Uint8Array): Promise<Re
   const params = {
     now: rc.now, req: rc.req, fv: input.formVersion as string,
     uc: enumerated(input.useCase, USE_CASES), mv: enumerated(input.monthlyVolume, MONTHLY_VOLUMES), rr: enumerated(input.receiverRegion, RECEIVER_REGIONS),
-    dp: input.designPartnerContact === null ? null : input.designPartnerContact === true,
+    dp: input.designPartnerContact === true,
     cpurge: addMonths(rc.now, rc.config.retention.confirmedMonths), day: dayOf(rc.now),
   };
   const hash = await hashPresented(input.followUpToken as string);

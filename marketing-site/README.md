@@ -320,6 +320,11 @@ account, login or API call. MW.5 adds the preview and production configuration a
 - **Copy.** Consent and notice texts are versioned in `legal/` and generated into
   `worker/src/legal.generated.ts` (`node scripts/gen-waitlist-legal.ts`, checked by `npm run gates`).
   The current texts are placeholders that MW.8 replaces.
+- **Design-partner choice.** The box on `/confirm/` always starts empty, because the page does not know an
+  earlier choice. A ticked box records the interest; an empty one changes nothing: the page leaves the
+  field out, and the Worker treats `false` like an absent field. The `follow_up_saved` consent event
+  records the purposes that hold after saving. When the form is sent again before the confirmation, the
+  latest form that queued a confirmation mail decides. No route withdraws only this choice yet.
 - **Challenge.** Turnstile sits behind a `ChallengeVerifier`; locally a stub verifier accepts
   `stub-pass-*` tokens and is refused in production. The challenge script loads only after the reader
   focuses the form, and only `/early-access/` has it in its CSP (`public/_headers`).

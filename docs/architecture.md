@@ -6544,12 +6544,14 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
    UNSUBSCRIBED by the manage link or the RFC 8058 one-click route; erasure from any state; a hard
    bounce or complaint suppresses the address in any state. A submission's answer is byte-identical
    for new, pending, confirmed and unsubscribed addresses. An optional, unticked design-partner
-   checkbox and three enumerated follow-up answers are accepted only after confirmation. A
-   confirmation needs a PENDING entry and its live token, and every unsubscribe of a PENDING entry
-   supersedes that token, in normal operation and in the restore procedure (decision 10). The
-   submission that turns an UNSUBSCRIBED entry into a pending re-join deletes the entry's earlier
-   answers, design-partner choice and consent events, so a re-joined entry holds only what a new
-   submission would.
+   checkbox is on the form, where the latest form that queued a confirmation mail decides and
+   takes effect at the confirmation, and again on the confirmation page, where it can only add
+   the choice: left empty, it keeps the form's. Three enumerated follow-up answers are accepted
+   only after confirmation. A confirmation needs a PENDING entry and its live token, and every
+   unsubscribe of a PENDING entry supersedes that token, in normal operation and in the restore
+   procedure (decision 10). The submission that turns an UNSUBSCRIBED entry into a pending
+   re-join deletes the entry's earlier answers, design-partner choice and consent events, so a
+   re-joined entry holds only what a new submission would.
 8. **Submission.** `POST` only on an exact route table; JSON only; a reader that aborts past 4 KiB
    whatever `Content-Length` says; unknown fields, duplicate keys and depth over 3 rejected; a
    honeypot; `Origin` equal to the site origin and `Sec-Fetch-Site: same-origin` when present; the
@@ -6682,9 +6684,10 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
   the entry after its 30 days, or at a re-join, decision 7); only the hash-only ledger remains,
   until counsel advises otherwise. A consent record holds the notice version and the hash of the
   exact consent sentence, the form version, the purposes (the design-partner purpose only when its
-  checkbox was ticked), and the times of `submitted`, `confirmation_sent` (with the mail template
-  version and the provider's message id) and `confirmed`; no raw IP address and no user agent. The
-  build fails when the consent text or a mail template no longer hashes to its registered version.
+  checkbox was ticked, at that step or an earlier one), and the times of `submitted`,
+  `confirmation_sent` (with the mail template version and the provider's message id) and
+  `confirmed`; no raw IP address and no user agent. The build fails when the consent text or a mail
+  template no longer hashes to its registered version.
 - **D1 location (MW-Q19).** The production database uses the `apac` location hint, disclosed in the
   privacy notice without any residency claim. The location cannot change without migrating the
   data.
