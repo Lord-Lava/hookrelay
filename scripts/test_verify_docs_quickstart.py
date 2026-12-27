@@ -335,6 +335,134 @@ class TourTest(unittest.TestCase):
             self.assertLess(body.index(assertion), body.index('page.screenshot('))
 
 
+class MarketingTest(unittest.TestCase):
+
+    CAPTURES = json.loads((harness.MARKETING_DIR / 'captures.json').read_text(encoding='utf-8'))['captures']
+
+    # ==================== SEED TESTS ====================
+
+    def test_givenMarketingSeed_whenShifted_thenByTheTimeSinceTheFrozenClockSoARetryStaysDue(self):
+        # When
+        sql = harness.tour_shift_sql('project', now=True)
+
+        # Then
+        self.assertIn(f"clock_timestamp() - timestamptz '{harness.TOUR_TIME}'", sql)
+        self.assertNotIn('max(created_at)', sql)
+
+    def test_givenEventsAndEndpoints_whenSpread_thenEachMovesWithItsRowsByItsOwnMinutes(self):
+        # When
+        sql = harness.marketing_spread_sql(['endpoint-0', 'endpoint-1'], [('event-0', 0), ('event-1', 42)])
+
+        # Then: an event with its deliveries, cycles and attempts; an endpoint to the day of its audit row
+        for table in ('events', 'deliveries', 'delivery_cycles', 'delivery_attempts'):
+            self.assertRegex(sql, rf"\('{table}', \$q\$[^$]*'event-1'::uuid\)?\$q\$, 42\)")
+        self.assertIn("('endpoints', $q$id = 'endpoint-0'::uuid$q$, 4320)", sql)
+        self.assertIn("('endpoint_subscriptions', $q$endpoint_id = 'endpoint-1'::uuid$q$, 2880)", sql)
+        audit = harness.tour_endpoint_audit_sql('user', ['endpoint-0', 'endpoint-1'])
+        self.assertLess(audit.index("interval '3 days'"), audit.index("interval '2 days'"))
+
+    def test_givenMarketingData_whenRead_thenSyntheticAndTheToursFirst(self):
+        # Then: the documentation's data set, extended; only reserved names
+        self.assertEqual(harness.MARKETING_ENDPOINTS[:2], harness.TOUR_ENDPOINTS)
+        self.assertEqual(sorted(event[2] for event in harness.MARKETING_EVENTS), [event[2] for event in harness.MARKETING_EVENTS])
+        self.assertNotIn('@', json.dumps(harness.MARKETING_EVENTS))
+
+    # ==================== CAPTURE LIST TESTS ====================
+
+    def test_givenCaptureList_whenRead_thenEveryScreenIsADashboardPageAndNoneShowsASignInOrASecret(self):
+        # Given
+        dashboard = REPOSITORY / 'frontend' / 'src' / 'app' / '(dashboard)'
+        pages = {re.sub(r'\[\w+\]', '{}', f'/{page.parent.relative_to(dashboard)}') for page in dashboard.rglob('page.tsx')}
+
+        # When / Then
+        self.assertEqual(len({capture['id'] for capture in self.CAPTURES}), len(self.CAPTURES))
+        for capture in self.CAPTURES:
+            with self.subTest(capture['id']):
+                self.assertIn(re.sub(r'\{\w+\}', '{}', capture['route']), pages)
+                self.assertNotIn(capture['route'], ('/verify-email', '/account'))
+                self.assertNotIn('secret', json.dumps(capture).lower())
+
+    def test_givenMarketingSpec_whenRead_thenTheDocumentIsSearchedForRealValuesBeforeEveryScreenshot(self):
+        # Given
+        source = (REPOSITORY / 'docs-site' / 'e2e-quickstart' / 'marketing.spec.ts').read_text(encoding='utf-8')
+
+        # Then: one place takes screenshots, after the search and the theme's assertion, on a frozen clock
+        self.assertEqual(source.count('page.screenshot('), 1)
+        for before in ('realShapes(await page.content())', "toHaveAttribute('data-theme', theme)", 'page.clock.setFixedTime'):
+            self.assertLess(source.index(before), source.index('page.screenshot('))
+        self.assertNotIn('mask', source)
+
+    # ==================== MANIFEST TESTS ====================
+
+    def test_givenCaptures_whenManifestWritten_thenEachImageHasItsSizeAndHash(self):
+        # Given
+        with tempfile.TemporaryDirectory() as directory:
+            for density, side in (('1x', 1), ('2x', 2)):
+                (Path(directory) / f'one-dark-desktop-{density}.png').write_bytes(rgb_png([[(1, 2, 3)] * side] * side))
+            measured = {'browser': 'chromium 1', 'captures': [{'id': 'one', 'theme': 'dark', 'file': 'one-dark-desktop'}]}
+
+            # When
+            manifest = harness.marketing_manifest(measured, directory, {'dashboardCommit': 'c', 'release': None}, '2026-12-27', 'b')
+            expected = harness.hashlib.sha256((Path(directory) / 'one-dark-desktop-2x.png').read_bytes()).hexdigest()
+
+        # Then
+        files = manifest['captures'][0]['files']
+        self.assertEqual((files['2x']['width'], files['2x']['height'], files['2x']['sha256']), (2, 2, expected))
+        self.assertNotIn('file', manifest['captures'][0])
+        self.assertEqual((manifest['release'], manifest['brandHash'], manifest['acceleratedRetries']), (None, 'b', False))
+
+    def test_givenEarlierRun_whenReplaced_thenOnlyTheImagesOfItsManifestRemoved(self):
+        # Given
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ('old-1x.png', 'other.png'):
+                (Path(directory) / name).write_bytes(b'x')
+            (Path(directory) / 'manifest.json').write_text(json.dumps({'captures': [{'files': {'1x': {'file': 'old-1x.png'}}}]}))
+
+            # When
+            harness.remove_earlier_images(directory)
+
+            # Then
+            self.assertEqual(sorted(path.name for path in Path(directory).iterdir()), ['manifest.json', 'other.png'])
+
+    def test_givenSources_whenComparedWithTheNewestTag_thenReleaseOnlyWhenUnchanged(self):
+        # Given
+        def git(tag, changed=0, status=''):
+            answers = {'rev-parse': (0, 'abc\n'), 'describe': (0, tag + '\n'), 'diff': (changed, ''), 'status': (0, status)}
+            return lambda command, **_: subprocess.CompletedProcess(command, *answers[command[3]])
+
+        # When / Then
+        self.assertEqual(harness.dashboard_source(['abc', 'abc'], run=git('v1.2.3')), {'dashboardCommit': 'abc', 'release': 'v1.2.3'})
+        for name, run in (('changed', git('v1.2.3', changed=1)), ('untracked', git('v1.2.3', status='?? frontend/src/x')),
+                          ('no tag', git('')), ('candidate', git('v1.2.3-rc1'))):
+            with self.subTest(name):
+                self.assertIsNone(harness.dashboard_source(['abc', 'abc'], run=run)['release'])
+        # an image without a revision label, or built from another commit
+        for revisions in (['', 'abc'], ['abc', 'def']):
+            self.assertIsNone(harness.dashboard_source(revisions, run=git('v1.2.3'))['release'])
+
+    def test_givenMarketingSite_whenItsBrandFilesRead_thenTheSameAsTheHarnesss(self):
+        # Then: both sides hash the same files in the same order
+        source = (REPOSITORY / 'marketing-site' / 'src' / 'content' / 'screenshots.ts').read_text(encoding='utf-8')
+        listed = re.search(r'BRAND_OUTPUTS = \[(.*?)\]', source).group(1)
+        self.assertEqual(tuple(re.findall(r"'([^']+)'", listed)), harness.BRAND_OUTPUTS)
+
+    # ==================== WORKFLOW TESTS ====================
+
+    def test_givenCaptureWorkflow_whenRead_thenByHandOnlyReadOnlyAndRequiredByNothing(self):
+        # Given
+        text = (REPOSITORY / '.github' / 'workflows' / 'marketing-screenshots.yml').read_text(encoding='utf-8')
+
+        # Then
+        self.assertEqual(workflow_problems(text), [])
+        self.assertEqual(isolation_problems(job(text, 'capture')), [])
+        self.assertRegex(text, r'\non:\n  workflow_dispatch:\npermissions:')
+        for image in ('hookrelay-review:local backend', 'hookrelay-frontend:local frontend'):
+            self.assertIn(f'--build-arg VCS_REF="$GITHUB_SHA" -t {image}', text)
+        self.assertIn('run: exec python3 scripts/verify-docs-quickstart.py --image', text)
+        for workflow in ('verify.yml', 'nightly.yml', 'release.yml'):
+            self.assertNotIn('marketing-screenshots', (REPOSITORY / '.github' / 'workflows' / workflow).read_text(encoding='utf-8'))
+
+
 def rgb_png(rows, alpha=None):
     """An 8-bit RGB PNG (RGBA with `alpha`) of rows of (r, g, b) tuples, row y using filter type y % 5,
     as a screenshot encoder may choose them."""

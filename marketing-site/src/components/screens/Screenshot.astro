@@ -1,0 +1,198 @@
+---
+// One captured dashboard screen: a plain window plate (the page's own title, no address), the capture
+// of the site's current theme (the other one is not displayed, so a browser does not fetch it), letters
+// at the measured anchors, and their texts and the generated caption below. Never a drawn screen: the
+// images come from the manifest only (src/content/screenshots.ts).
+import { consoleTour } from '../../content/console-tour.ts';
+import { captionOf, findCapture, imagePath, THEMES, VIEWPORTS, type Manifest } from '../../content/screenshots.ts';
+
+interface Props {
+  manifest: Manifest;
+  screen: (typeof consoleTour.screens)[number];
+}
+
+const { manifest, screen } = Astro.props;
+const shots = THEMES.map((theme) => ({
+  theme,
+  desktop: findCapture(manifest, screen.id, theme, 'desktop')!,
+  mobile: findCapture(manifest, screen.id, theme, 'mobile')!,
+}));
+const letters = consoleTour.letters.map((letter) => letter.text);
+/** Letters sit just before their element, inside the image. */
+const RADIUS = 13;
+const markers = (shot: (typeof shots)[number], viewport: (typeof VIEWPORTS)[number]) => screen.callouts.flatMap(({ anchor }, index) => {
+  const box = shot[viewport].anchors[anchor];
+  return box === undefined ? [] : [{ letter: letters[index]!, x: Math.max(RADIUS + 1, box.x - RADIUS - 4), y: Math.max(RADIUS + 1, box.y + Math.min(box.height, 32) / 2) }];
+});
+const sources = (shot: (typeof shots)[number], viewport: (typeof VIEWPORTS)[number]) =>
+  `${imagePath(shot[viewport].files['1x'])} 1x, ${imagePath(shot[viewport].files['2x'])} 2x`;
+---
+
+<figure class="shot">
+  <div class="shot__window">
+    <div class="shot__bar" aria-hidden="true"><span></span><span></span><span></span><p>{shots[0]!.desktop.title}</p></div>
+    {shots.map((shot) => (
+      <div class={`shot__theme shot__theme--${shot.theme}`}>
+        <div class="shot__image">
+          <picture>
+            <source media="(max-width: 47.99rem)" srcset={sources(shot, 'mobile')} width={shot.mobile.width} height={shot.mobile.height} />
+            <img src={imagePath(shot.desktop.files['1x'])} srcset={sources(shot, 'desktop')} width={shot.desktop.width} height={shot.desktop.height} alt={screen.alt.text} loading="lazy" decoding="async" />
+          </picture>
+          {VIEWPORTS.map((viewport) => (
+            <svg class={`shot__markers shot__only--${viewport}`} viewBox={`0 0 ${shot[viewport].width} ${shot[viewport].height}`} aria-hidden="true">
+              {markers(shot, viewport).map(({ letter, x, y }) => (
+                <g><circle cx={x} cy={y} r={RADIUS} /><text x={x} y={y}>{letter}</text></g>
+              ))}
+            </svg>
+          ))}
+        </div>
+        {VIEWPORTS.map((viewport) => (
+          <p class={`shot__only--${viewport}`}><a class="shot__zoom" href={imagePath(shot[viewport].files['2x'])} data-zoom data-width={shot[viewport].width} data-height={shot[viewport].height}>{consoleTour.zoom.text}<span class="visually-hidden">{': '}{screen.tab.text}</span></a></p>
+        ))}
+      </div>
+    ))}
+  </div>
+  <figcaption>
+    <ul class="shot__callouts">
+      {screen.callouts.map(({ anchor, text }, index) => <li class={shots.some((shot) => shot.mobile.anchors[anchor]) ? undefined : 'shot__only--desktop'}><span class="shot__letter">{letters[index]}</span>{' '}<span>{text.text}</span></li>)}
+    </ul>
+    <p class="shot__caption">{captionOf(manifest)}</p>
+  </figcaption>
+</figure>
+
+<style>
+  .shot {
+    display: grid;
+    gap: var(--hr-space-5);
+  }
+
+  .shot__window {
+    border: 1px solid var(--hr-color-border-subtle);
+    border-radius: 2px;
+    background: var(--hr-color-surface-raised);
+  }
+
+  .shot__bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    min-block-size: 28px;
+    padding-inline: var(--hr-space-3);
+    border-block-end: 1px solid var(--hr-color-border-subtle);
+    font-size: var(--hr-text-xs);
+    color: var(--hr-color-text-secondary);
+  }
+
+  .shot__bar span {
+    inline-size: 9px;
+    block-size: 9px;
+    border-radius: var(--hr-radius-full);
+    background: var(--hr-color-border-strong);
+  }
+
+  .shot__bar p {
+    min-inline-size: 0;
+    margin-inline-start: var(--hr-space-2);
+    overflow-wrap: anywhere;
+  }
+
+  .shot__image {
+    position: relative;
+  }
+
+  .shot__image img {
+    display: block;
+    inline-size: 100%;
+    block-size: auto;
+  }
+
+  .shot__markers {
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    pointer-events: none;
+  }
+
+  .shot__markers circle {
+    fill: var(--hr-color-accent-line);
+    stroke: var(--hr-color-surface-page);
+    stroke-width: 2;
+  }
+
+  .shot__markers text {
+    fill: var(--hr-color-surface-page);
+    font-family: var(--hr-font-mono);
+    font-size: 14px;
+    font-weight: 600;
+    text-anchor: middle;
+    dominant-baseline: central;
+  }
+
+  .shot__zoom {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 2.75rem;
+    padding-inline: var(--hr-space-4);
+    font-size: var(--hr-text-sm);
+  }
+
+  .shot__callouts {
+    display: grid;
+    gap: var(--hr-space-2);
+    padding: 0;
+    list-style: none;
+    font-size: var(--hr-text-sm);
+    color: var(--hr-color-text-secondary);
+  }
+
+  .shot__callouts li {
+    display: flex;
+    gap: var(--hr-space-3);
+  }
+
+  .shot__letter {
+    font-family: var(--hr-font-mono);
+    color: var(--hr-color-text-primary);
+  }
+
+  .shot__caption {
+    margin-block-start: var(--hr-space-4);
+    font-size: var(--hr-text-xs);
+    color: var(--hr-color-text-tertiary);
+  }
+
+  /* What belongs to one of the two captures changes at the image's own breakpoint (the <source> above). */
+  @media (min-width: 48rem) {
+    .shot .shot__only--mobile {
+      display: none;
+    }
+  }
+
+  @media (max-width: 47.99rem) {
+    .shot .shot__only--desktop {
+      display: none;
+    }
+  }
+
+  /* The capture of the site's theme (src/styles/tokens.css): dark unless the reader's choice says light. */
+  .shot__theme--light,
+  :global([data-theme='light']) .shot__theme--dark {
+    display: none;
+  }
+
+  :global([data-theme='light']) .shot__theme--light {
+    display: block;
+  }
+
+  @media (prefers-color-scheme: light) {
+    :global([data-theme='system']) .shot__theme--dark {
+      display: none;
+    }
+
+    :global([data-theme='system']) .shot__theme--light {
+      display: block;
+    }
+  }
+</style>

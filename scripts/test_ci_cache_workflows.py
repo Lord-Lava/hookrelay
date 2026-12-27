@@ -475,9 +475,13 @@ GRADLE_RESTORE_KEYS = 'gradle-dependencies-${{ runner.os }}-'
 SEED_RUN = 'scripts/gradle-seed.sh "$RUNNER_TEMP/gradle-seed"'
 SEED_CONTEXT = '--build-context gradle-seed="$RUNNER_TEMP/gradle-seed"'
 # The jobs that build backend/Dockerfile seeded, once each. The release image and the nightly
-# restore drill and documentation quickstart build it unseeded, from an empty Gradle home.
+# restore drill and documentation quickstart build it unseeded, from an empty Gradle home, and so does the
+# marketing capture, which a person starts now and then.
 SEEDED_BUILDS = (('verify.yml', 'images'),)
-UNSEEDED_BUILDS = ['nightly.yml/docs-quickstart', 'nightly.yml/restore-drill', 'release.yml/release']
+UNSEEDED_BUILDS = ['marketing-screenshots.yml/capture',
+                   'nightly.yml/docs-quickstart',
+                   'nightly.yml/restore-drill',
+                   'release.yml/release']
 RELEASE_BUILD = 'scripts/docker-build-ci.sh release-image-build'
 # A write to the runner's Gradle home (or a pointer to another cache) by anything but the restore.
 GRADLE_HOME_WRITE = re.compile(r'(?:~|\$HOME|\$\{HOME\})/\.gradle|GRADLE_USER_HOME|GRADLE_RO_DEP_CACHE')
@@ -771,7 +775,7 @@ class GradleSeedWorkflowTest(unittest.TestCase):
                 # Then
                 self.assertEqual([], violations)
 
-    def test_givenEveryWorkflow_whenDockerBuildsOfBackendRead_thenOnlyTheReleaseAndTheNightlyDrillAreUnseeded(self):
+    def test_givenEveryWorkflow_whenDockerBuildsOfBackendRead_thenOnlyTheListedOnesAreUnseeded(self):
         # When: every docker build of the backend/ context, in every workflow. The nightly restore
         # drill keeps building without the seed, so CI still proves the standalone build.
         builds = backend_builds(all_workflows())

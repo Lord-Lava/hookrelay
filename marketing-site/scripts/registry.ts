@@ -4,16 +4,18 @@ import { brand, navigation } from '../src/config/site.ts';
 import { claims } from '../src/content/claims.ts';
 import { chrome } from '../src/content/chrome.ts';
 import { collectCopy, type Copy } from '../src/content/copy.ts';
+import * as consoleTour from '../src/content/console-tour.ts';
 import * as home from '../src/content/home.ts';
 import * as lab from '../src/content/lab.ts';
 import * as pages from '../src/content/pages.ts';
 import * as simulator from '../src/content/simulator.ts';
 import * as waitlist from '../src/content/waitlist.ts';
+import { capturedWords } from '../src/content/screenshots.ts';
 import { loadStatements } from '../src/content/programme.ts';
 import { applyBrandTokens } from '../src/config/site.ts';
 
 export function registryCopy(): Copy[] {
-  return collectCopy([chrome, home, pages, simulator, lab, waitlist]);
+  return collectCopy([chrome, home, consoleTour, pages, simulator, lab, waitlist]);
 }
 
 export function registryStrings(): string[] {
@@ -23,6 +25,8 @@ export function registryStrings(): string[] {
     ...loadStatements().map((statement) => statement.sentence),
     // The consent sentence of the current notice (legal/notices.json; PRIV-1): versioned and hashed.
     waitlist.consent.sentence,
+    // The generated caption and the page titles of the dashboard captures (none while they are off).
+    ...capturedWords(),
     brand.productName, brand.wordmark, ...navigation.map((item) => item.label),
   ].map((text) => text.replace(/\s+/g, ' ').trim());
 }

@@ -194,8 +194,9 @@ test.describe('hero with motion', () => {
   });
 
   test('givenFramesSlowerThan50Ms_whenLoaded_thenNoAutoplayAndTheFinalFrameStays', async ({ page }) => {
-    // Over the clock of beforeEach: init scripts run in the order they are added.
-    await fixAutoplayGate(page, 51);
+    // Over the clock of beforeEach: init scripts run in the order they are added. Twice the limit, because the
+    // clock stands still when two frames report one time: at 51 ms a single repeat brought the average under 50.
+    await fixAutoplayGate(page, 100);
     await page.goto('/');
     // The gate let the hero measure its frames (data-autoplay), so only their rate can stop it.
     await expect(hero(page)).toHaveAttribute('data-autoplay', 'used', { timeout: 30_000 });

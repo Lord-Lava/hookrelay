@@ -18,7 +18,7 @@ name: Marketing site gates
 # inventory (pinned Trivy; not attested). marketing-site-e2e serves the build with its _headers and
 # runs axe (both themes), CSP-violation, foreign-request, reflow, text-enlargement, zoom, keyboard,
 # theme, font, copy and byte-budget checks in Chromium, Firefox and WebKit (and Firefox with a doubled
-# reader text size), then the deterministic visual regression suite (MW.3: frozen states of every
+# reader text size), then the homepage's again with the dashboard screenshots switched on, then the deterministic visual regression suite (MW.3: frozen states of every
 # page in both themes and of the interactive instruments, compared with the committed baselines in
 # Chromium of the same pinned image for linux/amd64), then runs Lighthouse on every page after a
 # self-test that must fail an over-budget page. The gates include the Open Graph check: the committed image's recorded input hash
@@ -117,6 +117,10 @@ jobs:
           path: marketing-site/dist
       - name: Axe in both themes, CSP violations, foreign requests, reflow, text enlargement, zoom, keyboard, theme, fonts, copy and budgets in Chromium, Firefox and WebKit
         run: scripts/e2e-in-container.sh
+      - name: The homepage with the dashboard screenshots switched on (fixture images; every gate, then the browsers)
+        # The switch is off in the published build; this keeps the other state working.
+        if: ${{ !cancelled() }}
+        run: npm run screenshots:test && scripts/e2e-in-container.sh --config playwright.screenshots.config.ts
       - name: Visual regression against the committed baselines (Chromium, pinned image for linux/amd64, frozen states)
         if: ${{ !cancelled() }}
         run: scripts/visual-in-container.sh
@@ -129,6 +133,7 @@ jobs:
           name: marketing-site-e2e
           path: |
             marketing-site/build/e2e/
+            marketing-site/build/e2e-screenshots/
             marketing-site/build/visual/
             marketing-site/build/lighthouse/
           retention-days: 14
