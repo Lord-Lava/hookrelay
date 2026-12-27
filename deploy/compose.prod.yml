@@ -263,6 +263,17 @@ services:
       - log_lock_waits=on
       - -c
       - log_min_duration_statement=1000
+      # Memory and checkpoints (maintainer decision 530 of 2026-12-27, ADR-024 amendment): fewer writes of
+      # the same data pages on a disk of 500 IOPS. shared_buffers fits the 1,280 MiB limit below; a
+      # checkpoint comes every 15 minutes or about every 2 GB of WAL. WAL archiving does not depend on
+      # them (archive_timeout of the image). compose.smoke.yml repeats the list.
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - max_wal_size=4GB
+    # /dev/shm for parallel queries only: shared_buffers is mmap memory and does not count against it.
     shm_size: 256m
     secrets:
       - postgres-superuser-password
@@ -287,6 +298,9 @@ services:
       interval: 5s
       timeout: 3s
       retries: 30
+      # Crash recovery replays up to max_wal_size of WAL and refuses connections meanwhile. The first
+      # success ends the period, so a normal start is not delayed.
+      start_period: 300s
     deploy:
       resources:
         limits:
@@ -294,8 +308,11 @@ services:
           # keycloak database as well.
           memory: 1280m
           pids: 256
-    # Room for a fast (not crash-recovery) shutdown of PostgreSQL.
-    stop_grace_period: 60s
+    # Room for a fast (not crash-recovery) shutdown of PostgreSQL: its last checkpoint writes at most
+    # shared_buffers, 32,768 pages, which take 66 s at 500 IOPS if no two of them merge. At a host shutdown
+    # it holds only with TimeoutStopSec of egress/docker-requires-egress.conf installed (systemd's default
+    # is 90 s). A server that is killed anyway recovers at its next start and loses no committed data.
+    stop_grace_period: 120s
     logging: *logging
     networks:
       data:

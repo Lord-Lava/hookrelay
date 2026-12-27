@@ -45,7 +45,7 @@ SELECT count(*) FROM outbox_messages WHERE status = 'PUBLISHED';
    restored volumes carry the label `com.hookrelay.restore.previous=<the volume they replaced>`
    (`docker volume ls --filter label=com.hookrelay.restore.created-by=restore-host.sh` lists them,
    `docker volume inspect <name>` shows the label), and `HOOKRELAY_PG_VOLUME` in
-   `deploy/.env.prod` names the one in use. A restore needs room for the backup's size plus 10 % and 1 GiB next to the current
+   `deploy/.env.prod` names the one in use. A restore needs room for the backup's size plus 10 % and 5 GiB next to the current
    volume and refuses otherwise.
 2. Before retention is enabled on any instance with customer data, take a backup: retention
    deletes irreversibly, and application.yml and the README ([Retention](../../README.md#retention))

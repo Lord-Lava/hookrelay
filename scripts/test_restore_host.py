@@ -599,7 +599,7 @@ class RestoreGuardTest(unittest.TestCase):
         self.assertEqual(['hookrelay-restore'], run.state['networks'])
 
     def test_givenTooLittleFreeSpace_whenRestore_thenRefusedAndTheNewVolumeRemoved(self):
-        # Given a file system with less room than the backup plus 10 % and 1 GiB
+        # Given a file system with less room than the backup plus 10 % and 5 GiB
         # When the restore runs its pre-flight
         run = restore(NAME + ['--stop-services'], running=('postgres', 'backend'), extra={'FAKE_FREE': '1000000'})
 

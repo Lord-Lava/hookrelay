@@ -84,7 +84,7 @@ psql_app() { compose exec -T postgres psql -U postgres -d hookrelay -At -v ON_ER
    nothing stopped or changed) while a deployment, an unlock or a scheduled backup job runs, while
    the network `hookrelay-restore` of another restore or drill exists, and when the volume file
    system has no room for the restored copy next to the current one: the backup's size plus 10 %
-   and 1 GiB ([disk-full.md](disk-full.md)).
+   and 5 GiB ([disk-full.md](disk-full.md)).
 
 3. **Run the restore.** With fan-out enabled in the deployment (`FANOUT_ENABLED=true`), add
    `--no-start`: step 4 must run before the backend starts, and the script refuses to start the

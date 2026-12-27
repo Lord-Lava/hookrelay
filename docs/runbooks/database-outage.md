@@ -118,8 +118,10 @@ SELECT setting AS max_connections FROM pg_settings WHERE name = 'max_connections
 
 1. PostgreSQL down: start it (`docker compose up -d postgres`); the backend reconnects on its own,
    readiness returns to 200 and the fan-out consumer resumes. A hung PostgreSQL (`pg_isready`
-   does not answer, `docker compose ps` shows it running or paused) is the same case: make it
-   answer again or restart it; the backend needs no restart, because no thread waits longer than
+   does not answer, `docker compose ps` shows it running or paused) is the same case, unless its log
+   shows `automatic recovery in progress` or `redo in progress`: then it is replaying up to 4 GB of WAL
+   after a crash, which can take minutes (since v0.4.3); wait, because a restart begins again. Otherwise
+   make it answer again or restart it; the backend needs no restart, because no thread waits longer than
    the socket timeout. Do not set `DB_SOCKET_TIMEOUT_SECONDS=0`: it disables the bound
    (production refuses it, rule CFG-17).
    On a slow but alive database, a request whose client side gave up after the socket timeout

@@ -101,7 +101,8 @@ COMPLIANT_CONFIG = {
                             'HOOKRELAY_DB_APP_PASSWORD_FILE': '/run/secrets/spring.datasource.password',
                             'HOOKRELAY_KEYCLOAK_DB_PASSWORD_FILE': '/run/secrets/keycloak-db-password'},
             'command': ['postgres', '-c', 'log_parameter_max_length=0', '-c',
-                        'log_parameter_max_length_on_error=0', '-c', 'log_lock_waits=on'],
+                        'log_parameter_max_length_on_error=0', '-c', 'log_lock_waits=on',
+                        '-c', 'shared_buffers=256MB', '-c', 'checkpoint_timeout=15min', '-c', 'max_wal_size=4GB'],
             'secrets': [{'source': 'postgres-superuser-password',
                          'target': '/run/secrets/postgres-superuser-password'},
                         {'source': 'spring.datasource.password',
@@ -110,9 +111,9 @@ COMPLIANT_CONFIG = {
             'healthcheck': {'test': ['CMD', 'psql', '--no-psqlrc', '--no-password', '--quiet', '--host=127.0.0.1',
                                      '--port=5432', '--username=postgres', '--dbname=hookrelay',
                                      '--tuples-only', '--command=SELECT 1'],
-                            'interval': '5s', 'timeout': '3s', 'retries': 30},
+                            'interval': '5s', 'timeout': '3s', 'retries': 30, 'start_period': '5m0s'},
             'deploy': {'resources': {'limits': {'memory': '1342177280'}}},
-            'stop_grace_period': '1m0s',
+            'stop_grace_period': '2m0s',
             'networks': {'data': {'ipv4_address': '172.29.0.10'},
                          'backup': {'ipv4_address': '172.31.0.10', 'gw_priority': 1}},
         },
@@ -1031,6 +1032,55 @@ class ComposePolicyTest(unittest.TestCase):
 
         # Then
         self.assertIn('postgres-logging', rules(violations))
+
+    # ==================== POSTGRESQL MEMORY AND CHECKPOINTS (decision 530) ====================
+
+    def test_givenPostgresWithoutADecidedSetting_whenChecked_thenOneViolationNamesIt(self):
+        cases = {
+            'no shared_buffers': (lambda postgres: postgres.update(command=[part for part in postgres['command'] if 'shared_buffers' not in part]),
+                                  'shared_buffers=None'),
+            'a later value wins': (lambda postgres: postgres['command'].extend(['-c', 'max_wal_size=1GB']), 'max_wal_size=1GB'),
+            'the old stop grace period': (lambda postgres: postgres.update(stop_grace_period='1m0s'), 'stop_grace_period is 1m0s'),
+            'no start period': (lambda postgres: postgres['healthcheck'].pop('start_period'), 'start_period is 0s'),
+        }
+        for label, (change, message) in cases.items():
+            with self.subTest(label):
+                # Given
+                config = compliant()
+                change(config['services']['postgres'])
+
+                # When
+                violations = verify.check_config(config)
+
+                # Then
+                self.assertEqual(['postgres-settings'], [violation.rule for violation in violations])
+                self.assertIn(message, violations[0].detail)
+
+    def test_givenTheDockerDropIn_whenTheHostShutsDown_thenDockerOutlastsPostgresGracePeriod(self):
+        # Given: dockerd stops the containers within the longest stop_grace_period plus 5 s
+        periods = re.findall(r'^    stop_grace_period: (\w+)$', verify.COMPOSE_FILE.read_text(), re.M)
+        longest = max(verify.parse_duration(period) for period in periods)
+
+        # When
+        drop_in = (verify.DEPLOY / 'egress' / 'docker-requires-egress.conf').read_text()
+
+        # Then: systemd (90 s by default) waits longer, and the firewall condition is still there
+        [timeout] = re.findall(r'^TimeoutStopSec=(\d+)$', drop_in.split('[Service]')[1], re.M)
+        self.assertGreaterEqual(longest, verify.POSTGRES_STOP_SECONDS)
+        self.assertGreater(int(timeout), longest + 5)
+        self.assertIn('ExecStartPre=/usr/sbin/nft list table inet hookrelay_egress', drop_in)
+
+    def test_givenSmokeOverride_whenItsPostgresCommandDiffers_thenViolation(self):
+        production = compliant()
+        for label, command, expected in (
+                ('the production command and statement logging', production['services']['postgres']['command'] + ['-c', 'log_statement=all'], 0),
+                ('a setting missing', ['postgres', '-c', 'log_statement=all'], 1), ('no command', None, 1)):
+            with self.subTest(label):
+                # Given
+                smoke = {'services': {'postgres': {'command': command}}}
+
+                # When / Then
+                self.assertEqual(expected, len(verify.check_smoke_postgres(production, smoke)))
 
     # ==================== POSTGRESQL READINESS (v0.1.1) ====================
 

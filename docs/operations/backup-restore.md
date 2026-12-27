@@ -268,6 +268,43 @@ immediate shutdown, a crash, a stop that outlived `stop_grace_period`), and
 while a long backlog is still being archived: run it again once the backlog is gone. Never delete
 files in `pg_wal` by hand.
 
+## Memory and checkpoint settings
+
+Since v0.4.3 `deploy/compose.prod.yml` sets three of PostgreSQL's parameters (accepted by the maintainer
+on 2026-12-27, decision 530; the reasons and the arithmetic are in the
+[ADR-024 amendment](../architecture.md#adr-024-beta-deployment-topology--hardened-single-host-compose-kubernetes-deferred)):
+
+| Setting | Until v0.4.2 (PostgreSQL's own value) | Since v0.4.3 |
+|---|---|---|
+| `shared_buffers` | 128 MB | 256 MB |
+| `checkpoint_timeout` | 5 min | 15 min |
+| `max_wal_size` | 1 GB | 4 GB |
+
+They should lower the writes of data pages on the data disk. That is an estimate until a trial on
+staging has measured it. What an operator notices:
+
+- **The RPO is unchanged.** `archive_timeout=60s` bounds archiving, not the checkpoints, and a commit is
+  as durable as before.
+- **Recovery after a crash takes longer** (a killed container, a VM that lost power): PostgreSQL replays
+  up to 4 GB of WAL instead of 1 GB and refuses connections until it is done. Minutes are possible; it
+  was not measured. The log shows the progress every 10 seconds (`redo in progress, elapsed time: ...`).
+  Leave it alone: a restart begins again. The container is `starting`, not `unhealthy`, for the first
+  300 seconds. If `deploy.sh` or the unlock gives up after its 300 seconds, wait for `healthy` and run it
+  again.
+- **A clean stop may take up to about a minute more**, because the last checkpoint can write 256 MB.
+  Docker waits 120 seconds. At a shutdown of the host this holds only once the Docker drop-in of v0.4.3
+  is installed (`TimeoutStopSec=150`, [deploy/README.md, Upgrades](../../deploy/README.md#upgrades));
+  before, systemd ends Docker after 90 seconds by default. If the server is killed all the same, the next
+  start is a crash recovery, and no committed data is lost.
+- **`pg_wal` may hold about 4 GB** on the data disk without anything being wrong. More than that is a
+  failing `archive_command` ([above](#after-a-period-of-failed-archiving-for-example-v010-on-azure)).
+- **A restore needs 5 GiB of room** beyond the backup's size plus 10 %. The rest of the restore is
+  unchanged: its recovery server uses PostgreSQL's own values, which is allowed, because none of the
+  three has to match the old primary's.
+
+To go back, remove the three settings from `compose.prod.yml` and `compose.smoke.yml` (and the rule
+`postgres-settings`) in a reviewed change and deploy: PostgreSQL restarts once, and nothing is converted.
+
 ## Targets per environment
 
 | Environment | Mechanism | RPO | RTO | Drill |
@@ -402,6 +439,11 @@ drill to the end of those checks, and `--max-rto` makes a slower drill fail. Wit
 fresh server's database `keycloak` as role `keycloak`, and `--expect-keycloak-realm` fails the drill
 unless realm `hookrelay` is present after the restore (`keycloak_realm_rows` = 1 in the report; a
 PITR drill restores database `keycloak` with the cluster).
+
+**Check the free space first.** `restore-drill.sh` does not: unlike `restore-host.sh` it starts whatever
+the room. On a host, `df -h /srv/hookrelay-data` must show at least the backup's size (`database size` in
+`scripts/backup/pgbackrest.sh info`) plus 10 % and 5 GiB, because the drill's volume lies on the disk of
+the running database, and a full disk stops it ([disk-full.md](../runbooks/disk-full.md)).
 
 ```shell
 # dump drill (the dump must be decrypted; an .age file is decrypted with --identity)
@@ -541,7 +583,8 @@ Exit status: `0` PASS, `1` FAIL (a step failed; a line says which volume holds w
   for the deployment, the work directory for their copies passes `check-secret-storage.py`; the
   network `hookrelay-restore` does not exist (one restore or drill at a time); the repository
   answers with at least one backup; and the file system of the new volume has room for the
-  backup's size plus 10 % and 1 GiB, because the previous volume is kept.
+  backup's size plus 10 % and 5 GiB, because the previous volume is kept (5 GiB: 1 GiB of room and up to
+  4 GB of WAL, `max_wal_size`; [below](#memory-and-checkpoint-settings)).
 - **Restore and checks, with archiving off.** It stops the services and, when PostgreSQL still
   answers, switches and archives its current WAL segment first, then stops it. pgBackRest restores
   into the new volume in a container of the deployment's PostgreSQL image; a second container

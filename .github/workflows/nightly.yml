@@ -87,6 +87,10 @@ jobs:
         env:
           HOOKRELAY_RESTORE_POINT_IMAGE: hookrelay-postgres:local
         run: python3 -m unittest -v scripts/test_restore_point_postgres.py
+      - name: Test the deployment's PostgreSQL settings in a real container (active values, recovery after a kill)
+        env:
+          HOOKRELAY_RESTORE_POINT_IMAGE: hookrelay-postgres:local
+        run: python3 -m unittest -v scripts/test_postgres_settings.py
       - name: Run the restore drills (dump and latest with application readiness, point in time, Keycloak's realm) and two real restores to a named restore point
         run: |
           scripts/backup/drill-ci.sh --app-image hookrelay-review:local --postgres-image hookrelay-postgres:local \
