@@ -6325,8 +6325,10 @@ Alertmanager". The host firewall dropped every scrape: only Caddy may open the b
 - *Three more images to patch.* Scans start with four exceptions, approved by the maintainer on
   2026-12-12: x/net's HTML parser is not linked into the Prometheus and Alertmanager binaries;
   Grafana's OpenFGA serves only the Zanzana authorization, which is off; and Grafana's Tempo plugin
-  is disabled. Prometheus v3.17.x carries the x/net fix: its bump is a follow-up before the exceptions
-  expire on 2027-01-12. A later Grafana carries the others.
+  is disabled. Prometheus v3.17.x carries the fix of that HTML parser (not of the later x/net advisory
+  CVE-2026-97044), so its bump is a follow-up. Grafana 13.3.4 no longer reports OpenFGA; the other three
+  exceptions, and the monitoring images' later ones, run until 2027-01-25, renewed by the maintainer on
+  2026-12-27 (docs/dependency-review.md, "Image exceptions renewed on 2026-12-27").
 - *Mandatory upgrade steps for the beta host.* Before its first deployment of a release with this
   change, the operator must do four things: add the three secrets to the SOPS store, set the relay's
   port and `HOOKRELAY_ALERT_HEARTBEAT_EGRESS=true` in `egress.conf` and reload the firewall, set the

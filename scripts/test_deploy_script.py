@@ -176,7 +176,7 @@ class DeployScriptTest(unittest.TestCase):
         self.settings(KEYCLOAK_SMTP_ENABLED='true')
         return self.run_function('check_smtp_premises', f'deploy_dir={self.ignore_file_copy(*statements)}')
 
-    APPROVAL = 'APPROVED by the maintainer on 2026-12-12.'
+    APPROVAL = 'APPROVED by the maintainer on 2026-12-27.'
 
     def committed_ignore_file_copy(self, replacement):
         """A deploy directory holding the committed trivyignore.yaml with the CVE-2026-91403 approval
@@ -197,7 +197,8 @@ class DeployScriptTest(unittest.TestCase):
 
     def test_givenTheCommittedReReviewApprovedByTheMaintainer_whenChecked_thenSmtpAccepted(self):
         # Given: the committed file, whose CVE-2026-91403 statement was re-reviewed for Resend and
-        # approved by the maintainer on 2026-12-12 (the CCADB condition was met)
+        # approved by the maintainer on 2026-12-12 (the CCADB condition was met), and renewed with a
+        # repeated CCADB check on 2026-12-27
         self.settings(KEYCLOAK_SMTP_ENABLED='true')
 
         # When

@@ -42,8 +42,11 @@ Run from the pull request branch, using the committed Wrapper.
 
 CI backs this up: `dependencies` (Dependency-Check, CVSS >= 7; pull requests scan against main's
 verified NVD cache, at most 24 hours old, and the push to `main` scans with live NVD data), `osv-lockfile` (key-less, all pull requests) and the nightly `dependency-provenance`
-and `suppression-expiry` jobs. A new OSV finding is either fixed by the upgrade or recorded as a
-narrow, expiring exception in `backend/osv-scanner.toml` with the AGENTS.md 4.5 fields.
+and `suppression-expiry` jobs. `suppression-expiry` fails from 30 days before a suppression or OSV
+exception expires, and from 7 days before a Trivy exception (every `*trivyignore.yaml`) stops working: those
+are approved for as little as 14 days. A Trivy `expired_at` is the first day (UTC) on which the entry no
+longer works, so the new review must merge before that day. A new OSV finding is either fixed by the
+upgrade or recorded as a narrow, expiring exception in `backend/osv-scanner.toml` with the AGENTS.md 4.5 fields.
 
 ## Documentation-site sample images (manual refresh)
 

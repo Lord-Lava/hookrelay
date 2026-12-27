@@ -17,7 +17,9 @@
 #
 # Approved by the maintainer on 2026-12-26 (decision 432; owner: the maintainer; record:
 # docs/dependency-review.md, "Image and npm advisories of 2026-12-26"): the section "Advisories of
-# 2026-12-26" at the end, which expires on 2027-01-09. Everything before it is unchanged.
+# 2026-12-26" at the end, until 2027-01-09. Everything before it is unchanged. Renewed until 2027-01-25:
+# reviewed and approved by the maintainer on 2026-12-27 (decision 527; record: "Image exceptions renewed on
+# 2026-12-27" there), because no image published by then fixes any of the four.
 #
 # Why none is reachable. The samples run in CI and on a developer's machine only, never in a
 # deployment. run-samples.ts starts every container with --network none, a read-only root file
@@ -27,7 +29,8 @@
 #
 # Removal. A package URL with a version stops matching as soon as an upstream rebuild ships a
 # different version: delete the entry in the digest-update pull request that brings the rebuild.
-# Trivy reports the finding again once expired_at has passed; renew an entry only after a new review.
+# expired_at is the first day (UTC) on which an entry no longer works: Trivy then reports the finding
+# again. Renew an entry only after a new review.
 # Suppressed findings stay visible in the JSON reports (scan-containers.sh passes --show-suppressed).
 vulnerabilities:
   # ---- npm's bundled tar in node:26.15.0-alpine3.25 (no rebuilt image ships tar 8) ----
@@ -123,8 +126,9 @@ vulnerabilities:
       Go run uses BusyBox only as the shell of one fixed command line. Read-only root file system, no
       capabilities. Fixed in 1.38.0-r12. Reviewed 2026-12-26; approved by the maintainer on 2026-12-26
       (decision 432) (owner: maintainer). Removal condition: pin images whose BusyBox is 1.38.0-r12 or
-      later.
-    expired_at: 2027-01-09
+      later. Renewed until 2027-01-25: reviewed and approved by the maintainer on 2026-12-27 (decision
+      527).
+    expired_at: 2027-01-25
   - id: CVE-2026-119586
     purls:
       - pkg:apk/alpine/sqlite-libs@3.54.1-r0
@@ -133,8 +137,9 @@ vulnerabilities:
       (Python image). Not reachable: the image has no sqlite3 shell, and the samples use no SQLite; no
       network, read-only root file system, no capabilities. Fixed in 3.54.1-r1. Reviewed 2026-12-26;
       approved by the maintainer on 2026-12-26 (decision 432) (owner: maintainer). Removal condition:
-      pin a Python image whose sqlite-libs is 3.54.1-r1 or later.
-    expired_at: 2027-01-09
+      pin a Python image whose sqlite-libs is 3.54.1-r1 or later. Renewed until 2027-01-25: reviewed and
+      approved by the maintainer on 2026-12-27 (decision 527).
+    expired_at: 2027-01-25
   - id: CVE-2026-127109
     purls:
       - pkg:npm/promzard@3.0.1
@@ -146,8 +151,9 @@ vulnerabilities:
       no capabilities. No promzard release has a fix (all versions up to 4.0.0 are affected), and
       Node.js 26.15.1 bundles the same 3.0.1. Reviewed 2026-12-26; approved by the maintainer on
       2026-12-26 (decision 432) (owner: maintainer). Removal condition: pin a Node.js image whose npm
-      bundles a fixed promzard.
-    expired_at: 2027-01-09
+      bundles a fixed promzard. Renewed until 2027-01-25: reviewed and approved by the maintainer on
+      2026-12-27 (decision 527).
+    expired_at: 2027-01-25
   - id: CVE-2026-150246
     purls:
       - pkg:deb/ubuntu/login@4.13%2Bdfsg1-4ubuntu3.2
@@ -160,4 +166,5 @@ vulnerabilities:
       1:4.13+dfsg1-4ubuntu3.4; neither the current 25.0.5_8-jdk-noble digest nor 25.0.5.1_2-jdk-noble
       ships it. Reviewed 2026-12-26; approved by the maintainer on 2026-12-26 (decision 432) (owner:
       maintainer). Removal condition: pin a Temurin image that ships 1:4.13+dfsg1-4ubuntu3.4 or later.
-    expired_at: 2027-01-09
+      Renewed until 2027-01-25: reviewed and approved by the maintainer on 2026-12-27 (decision 527).
+    expired_at: 2027-01-25

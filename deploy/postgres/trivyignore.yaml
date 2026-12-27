@@ -10,8 +10,9 @@
 # Source: Trivy 0.76.2 on CI run 47349090431. Every entry is a HIGH or CRITICAL advisory in a package of
 # the official postgres:18.7 (Debian 13) base for which Debian publishes no fix yet ("affected" or
 # "fix_deferred"); fixed packages are upgraded in the Dockerfile instead, with version floors, and
-# GnuPG is removed. Each entry is scoped to the exact package version and expires on 2027-01-04:
-# re-run the scan monthly, upgrade what Debian has fixed, and drop or re-review the rest.
+# GnuPG is removed. Each entry is scoped to the exact package version and names its expiry,
+# the first day (UTC) on which it no longer works: re-run the scan monthly, upgrade what Debian has fixed,
+# and drop or re-review the rest.
 #
 # 2026-12-16 (CI run 49756461568, Trivy database of 2026-12-16 07:07 UTC): shadow's login.defs and
 # passwd (CVE-2026-150246, DSA-6714-1) are upgraded in the Dockerfile with a version floor. The two
@@ -23,6 +24,11 @@
 # docs/dependency-review.md, "Image and npm advisories of 2026-12-26"): the renewal of those two entries
 # until 2027-01-09, and the six entries after them (glibc, krb5 and sqlite3), for which Debian publishes
 # no trixie fix. CI did not show these six: its PostgreSQL scan was skipped after an earlier failure.
+#
+# Renewed on 2026-12-27: all 26 entries, until 2027-01-25, because Debian still lists every one as open in
+# trixie. Reviewed and approved by the maintainer on 2026-12-27 (decision 527; record:
+# docs/dependency-review.md, "Image exceptions renewed on 2026-12-27"). The statements of the seven libxml2
+# entries were corrected and approved the same day (decision 528): the earlier ones left out pgBackRest.
 vulnerabilities:
   - id: CVE-2026-76642
     purls:
@@ -37,7 +43,7 @@ vulnerabilities:
       - pkg:deb/debian/util-linux@2.41.5-0%2Bdeb13u1
     statement: >-
       HIGH, util-linux tools and libraries of the Debian base; PostgreSQL does not execute mount, login or the other util-linux programs at runtime, the container runs as uid 999 with no capabilities and a read-only root file system, and no untrusted input reaches them.
-    expired_at: 2027-01-04
+    expired_at: 2027-01-25
   - id: CVE-2026-78408
     purls:
       - pkg:deb/debian/bsdutils@2.41.5-0%2Bdeb13u1
@@ -51,7 +57,7 @@ vulnerabilities:
       - pkg:deb/debian/util-linux@2.41.5-0%2Bdeb13u1
     statement: >-
       HIGH, util-linux tools and libraries of the Debian base; PostgreSQL does not execute mount, login or the other util-linux programs at runtime, the container runs as uid 999 with no capabilities and a read-only root file system, and no untrusted input reaches them.
-    expired_at: 2027-01-04
+    expired_at: 2027-01-25
   - id: CVE-2026-78409
     purls:
       - pkg:deb/debian/bsdutils@2.41.5-0%2Bdeb13u1
@@ -65,7 +71,7 @@ vulnerabilities:
       - pkg:deb/debian/util-linux@2.41.5-0%2Bdeb13u1
     statement: >-
       HIGH, util-linux tools and libraries of the Debian base; PostgreSQL does not execute mount, login or the other util-linux programs at runtime, the container runs as uid 999 with no capabilities and a read-only root file system, and no untrusted input reaches them.
-    expired_at: 2027-01-04
+    expired_at: 2027-01-25
   - id: CVE-2026-78410
     purls:
       - pkg:deb/debian/bsdutils@2.41.5-0%2Bdeb13u1
@@ -79,13 +85,13 @@ vulnerabilities:
       - pkg:deb/debian/util-linux@2.41.5-0%2Bdeb13u1
     statement: >-
       HIGH, util-linux tools and libraries of the Debian base; PostgreSQL does not execute mount, login or the other util-linux programs at runtime, the container runs as uid 999 with no capabilities and a read-only root file system, and no untrusted input reaches them.
-    expired_at: 2027-01-04
+    expired_at: 2027-01-25
   - id: CVE-2026-54369
     purls:
       - pkg:deb/debian/libacl1@2.3.2-2%2Bb1
     statement: >-
       HIGH, ACL library of the base; no untrusted file-system ACL data is processed, and the data directory is created by the image itself.
-    expired_at: 2027-01-04
+    expired_at: 2027-01-25
   - id: CVE-2025-69720
     purls:
       - pkg:deb/debian/libncursesw6@6.5%2B20250216-2
@@ -94,7 +100,7 @@ vulnerabilities:
       - pkg:deb/debian/ncurses-bin@6.5%2B20250216-2
     statement: >-
       HIGH, terminal libraries used only by interactive psql sessions of the operator; the server never reads terminal input from clients.
-    expired_at: 2027-01-04
+    expired_at: 2027-01-25
   - id: CVE-2026-9538
     purls:
       - pkg:deb/debian/libperl5.40@5.40.1-6%2Bdeb13u1
@@ -103,25 +109,25 @@ vulnerabilities:
       - pkg:deb/debian/perl-modules-5.40@5.40.1-6%2Bdeb13u1
     statement: >-
       HIGH, perl of the Debian base (Debian marks the fix deferred); the image installs no plperl extension and runs no perl scripts at runtime.
-    expired_at: 2027-01-04
+    expired_at: 2027-01-25
   - id: CVE-2026-119373
     purls:
       - pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2
     statement: >-
       HIGH, libsqlite3 is pulled in by liblastlog2 of the base; PostgreSQL does not use SQLite and no untrusted database file is opened.
-    expired_at: 2027-01-04
+    expired_at: 2027-01-25
   - id: CVE-2026-119374
     purls:
       - pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2
     statement: >-
       HIGH, libsqlite3 is pulled in by liblastlog2 of the base; PostgreSQL does not use SQLite and no untrusted database file is opened.
-    expired_at: 2027-01-04
+    expired_at: 2027-01-25
   - id: CVE-2026-119379
     purls:
       - pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2
     statement: >-
       HIGH, libsqlite3 is pulled in by liblastlog2 of the base; PostgreSQL does not use SQLite and no untrusted database file is opened.
-    expired_at: 2027-01-04
+    expired_at: 2027-01-25
   - id: CVE-2026-16742
     purls:
       - pkg:deb/debian/libsystemd-shared@257.13-1~deb13u1
@@ -130,49 +136,78 @@ vulnerabilities:
       - pkg:deb/debian/systemd@257.13-1~deb13u1
     statement: >-
       HIGH, systemd libraries of the Debian base; the container runs no init system, journald or udev, and PostgreSQL does not call systemd at runtime.
-    expired_at: 2027-01-04
+    expired_at: 2027-01-25
   - id: CVE-2026-6653
     purls:
       - pkg:deb/debian/libxml2@2.12.7%2Bdfsg%2Breally2.9.14-2.1%2Bdeb13u3
     statement: >-
-      CRITICAL, libxml2 is linked by PostgreSQL for the xml type and XML functions; HookRelay stores no XML and calls no XML function (event payloads are jsonb), so untrusted XML never reaches the parser.
-    expired_at: 2027-01-04
+      CRITICAL, libxml2 is linked by PostgreSQL (xml type, unused by HookRelay) and by pgBackRest, which
+      parses only Azure Blob Storage's replies over verified TLS; no client of HookRelay can supply XML.
+      The flaw is a use after free in xmlParseInternalSubset. For pgBackRest this rests on trusting
+      Azure's replies over verified TLS: an attacker would have to control such a reply. Whether
+      pgBackRest reaches the affected function was not traced. Reviewed 2026-12-27; approved by the
+      maintainer on 2026-12-27 (wording: decision 528; expiry: decision 527).
+    expired_at: 2027-01-25
   - id: CVE-2026-74860
     purls:
       - pkg:deb/debian/libxml2@2.12.7%2Bdfsg%2Breally2.9.14-2.1%2Bdeb13u3
     statement: >-
-      HIGH, libxml2 is linked by PostgreSQL for the xml type and XML functions; HookRelay stores no XML and calls no XML function (event payloads are jsonb), so untrusted XML never reaches the parser.
-    expired_at: 2027-01-04
+      HIGH, libxml2 is linked by PostgreSQL (xml type, unused by HookRelay) and by pgBackRest, which
+      parses only Azure Blob Storage's replies over verified TLS; no client of HookRelay can supply XML.
+      The flaw needs the Python bindings of libxml2, and the image installs no Python. Reviewed
+      2026-12-27; approved by the maintainer on 2026-12-27 (wording: decision 528; expiry: decision
+      527).
+    expired_at: 2027-01-25
   - id: CVE-2026-86138
     purls:
       - pkg:deb/debian/libxml2@2.12.7%2Bdfsg%2Breally2.9.14-2.1%2Bdeb13u3
     statement: >-
-      HIGH, libxml2 is linked by PostgreSQL for the xml type and XML functions; HookRelay stores no XML and calls no XML function (event payloads are jsonb), so untrusted XML never reaches the parser.
-    expired_at: 2027-01-04
+      HIGH, libxml2 is linked by PostgreSQL (xml type, unused by HookRelay) and by pgBackRest, which
+      parses only Azure Blob Storage's replies over verified TLS; no client of HookRelay can supply XML.
+      The flaw is an integer overflow in xmlDictAddQString. For pgBackRest this rests on trusting
+      Azure's replies over verified TLS: an attacker would have to control such a reply. Whether
+      pgBackRest reaches the affected function was not traced. Reviewed 2026-12-27; approved by the
+      maintainer on 2026-12-27 (wording: decision 528; expiry: decision 527).
+    expired_at: 2027-01-25
   - id: CVE-2026-86140
     purls:
       - pkg:deb/debian/libxml2@2.12.7%2Bdfsg%2Breally2.9.14-2.1%2Bdeb13u3
     statement: >-
-      HIGH, libxml2 is linked by PostgreSQL for the xml type and XML functions; HookRelay stores no XML and calls no XML function (event payloads are jsonb), so untrusted XML never reaches the parser.
-    expired_at: 2027-01-04
+      HIGH, libxml2 is linked by PostgreSQL (xml type, unused by HookRelay) and by pgBackRest, which
+      parses only Azure Blob Storage's replies over verified TLS; no client of HookRelay can supply XML.
+      The flaw is in the validation code (xmlSnprintfElements, valid.c); pgBackRest parses with no
+      parser options, so without validation. Reviewed 2026-12-27; approved by the maintainer on
+      2026-12-27 (wording: decision 528; expiry: decision 527).
+    expired_at: 2027-01-25
   - id: CVE-2026-86142
     purls:
       - pkg:deb/debian/libxml2@2.12.7%2Bdfsg%2Breally2.9.14-2.1%2Bdeb13u3
     statement: >-
-      HIGH, libxml2 is linked by PostgreSQL for the xml type and XML functions; HookRelay stores no XML and calls no XML function (event payloads are jsonb), so untrusted XML never reaches the parser.
-    expired_at: 2027-01-04
+      HIGH, libxml2 is linked by PostgreSQL (xml type, unused by HookRelay) and by pgBackRest, which
+      parses only Azure Blob Storage's replies over verified TLS; no client of HookRelay can supply XML.
+      The flaw is in XPointer evaluation, which pgBackRest's XML code does not use. Reviewed 2026-12-27;
+      approved by the maintainer on 2026-12-27 (wording: decision 528; expiry: decision 527).
+    expired_at: 2027-01-25
   - id: CVE-2026-86143
     purls:
       - pkg:deb/debian/libxml2@2.12.7%2Bdfsg%2Breally2.9.14-2.1%2Bdeb13u3
     statement: >-
-      HIGH, libxml2 is linked by PostgreSQL for the xml type and XML functions; HookRelay stores no XML and calls no XML function (event payloads are jsonb), so untrusted XML never reaches the parser.
-    expired_at: 2027-01-04
+      HIGH, libxml2 is linked by PostgreSQL (xml type, unused by HookRelay) and by pgBackRest, which
+      parses only Azure Blob Storage's replies over verified TLS; no client of HookRelay can supply XML.
+      The flaw is a negative length passed to write callbacks of xmlIO. For pgBackRest this rests on
+      trusting Azure's replies over verified TLS: an attacker would have to control such a reply.
+      Whether pgBackRest reaches the affected function was not traced. Reviewed 2026-12-27; approved by
+      the maintainer on 2026-12-27 (wording: decision 528; expiry: decision 527).
+    expired_at: 2027-01-25
   - id: CVE-2026-86144
     purls:
       - pkg:deb/debian/libxml2@2.12.7%2Bdfsg%2Breally2.9.14-2.1%2Bdeb13u3
     statement: >-
-      HIGH, libxml2 is linked by PostgreSQL for the xml type and XML functions; HookRelay stores no XML and calls no XML function (event payloads are jsonb), so untrusted XML never reaches the parser.
-    expired_at: 2027-01-04
+      HIGH, libxml2 is linked by PostgreSQL (xml type, unused by HookRelay) and by pgBackRest, which
+      parses only Azure Blob Storage's replies over verified TLS; no client of HookRelay can supply XML.
+      The flaw is in XInclude processing, which pgBackRest's XML code does not use. Reviewed 2026-12-27;
+      approved by the maintainer on 2026-12-27 (wording: decision 528; expiry: decision 527).
+    expired_at: 2027-01-25
   - id: CVE-2026-91094
     purls:
       - pkg:deb/debian/dpkg@1.22.22
@@ -185,8 +220,9 @@ vulnerabilities:
       dpkg 1.23.12 (forky/sid). Removal condition: a trixie dpkg with the fix (or a base image carrying
       it) and this entry deleted in that pull request. Reviewed 2026-12-16, re-reviewed 2026-12-26 with
       the same package version and Debian status: approved by the maintainer on 2026-12-26 (decision
-      432).
-    expired_at: 2027-01-09
+      432). Renewed until 2027-01-25: reviewed and approved by the maintainer on 2026-12-27 (decision
+      527).
+    expired_at: 2027-01-25
   - id: CVE-2026-119586
     purls:
       - pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2
@@ -199,8 +235,9 @@ vulnerabilities:
       installed. Debian marks it no-dsa (minor) for trixie; fixed only in 3.55.0-1 (sid). Removal
       condition: a trixie libsqlite3-0 with the fix, or the package gone from the image, and this entry
       deleted in that pull request. Reviewed 2026-12-16, re-reviewed 2026-12-26 with the same package
-      version and Debian status: approved by the maintainer on 2026-12-26 (decision 432).
-    expired_at: 2027-01-09
+      version and Debian status: approved by the maintainer on 2026-12-26 (decision 432). Renewed until
+      2027-01-25: reviewed and approved by the maintainer on 2026-12-27 (decision 527).
+    expired_at: 2027-01-25
   - id: CVE-2026-146838
     purls:
       - pkg:deb/debian/libc-bin@2.41-12%2Bdeb13u6
@@ -215,8 +252,9 @@ vulnerabilities:
       LANG=en_US.utf8, its root file system is read-only, and PostgreSQL accepts only installed locales.
       Debian marks it no-dsa (minor) for trixie; fixed in 2.43-10 (forky and sid). Reviewed 2026-12-26;
       approved by the maintainer on 2026-12-26 (decision 432). Removal condition: a trixie glibc with
-      the fix, taken by the Dockerfile's upgrade step with a raised version floor.
-    expired_at: 2027-01-09
+      the fix, taken by the Dockerfile's upgrade step with a raised version floor. Renewed until
+      2027-01-25: reviewed and approved by the maintainer on 2026-12-27 (decision 527).
+    expired_at: 2027-01-25
   - id: CVE-2026-137717
     purls: &krb5
       - pkg:deb/debian/libgssapi-krb5-2@1.21.3-5%2Bdeb13u2
@@ -229,8 +267,9 @@ vulnerabilities:
       libkdb5); only the client libraries that PostgreSQL, libpq and pgBackRest link are present. Debian
       has no fix in any release yet (upstream krb5 1.22.4). Reviewed 2026-12-26; approved by the
       maintainer on 2026-12-26 (decision 432). Removal condition: a trixie krb5 with the fix, taken by
-      the Dockerfile's upgrade step.
-    expired_at: 2027-01-09
+      the Dockerfile's upgrade step. Renewed until 2027-01-25: reviewed and approved by the maintainer
+      on 2026-12-27 (decision 527).
+    expired_at: 2027-01-25
   - id: CVE-2026-144713
     purls: *krb5
     statement: >-
@@ -240,8 +279,9 @@ vulnerabilities:
       host connections), and neither postgres, libpq nor pgbackrest refers to krb5_aname_to_localname or
       krb5_kuserok. Debian has no fix in any release yet (upstream krb5 1.22.4). Reviewed 2026-12-26;
       approved by the maintainer on 2026-12-26 (decision 432). Removal condition: as for
-      CVE-2026-137717.
-    expired_at: 2027-01-09
+      CVE-2026-137717. Renewed until 2027-01-25: reviewed and approved by the maintainer on 2026-12-27
+      (decision 527).
+    expired_at: 2027-01-25
   - id: CVE-2026-144715
     purls: *krb5
     statement: >-
@@ -249,8 +289,9 @@ vulnerabilities:
       key. Not reachable: the flaw is in the Kerberos database library and its servers (krb5-kdc,
       krb5-admin-server), which the image does not install (no libkdb5, libkadm5, krb5kdc or kadmind).
       Debian has no fix in any release yet (upstream krb5 1.22.4). Reviewed 2026-12-26; approved by the
-      maintainer on 2026-12-26 (decision 432). Removal condition: as for CVE-2026-137717.
-    expired_at: 2027-01-09
+      maintainer on 2026-12-26 (decision 432). Removal condition: as for CVE-2026-137717. Renewed until
+      2027-01-25: reviewed and approved by the maintainer on 2026-12-27 (decision 527).
+    expired_at: 2027-01-25
   - id: CVE-2026-154739
     purls: &sqlite
       - pkg:deb/debian/libsqlite3-0@3.46.1-7%2Bdeb13u2
@@ -261,9 +302,10 @@ vulnerabilities:
       PAM configuration uses lastlog2, and the sqlite3 shell is not installed. Debian marks it no-dsa
       (minor) for trixie and has no fixed version yet. Reviewed 2026-12-26; approved by the maintainer
       on 2026-12-26 (decision 432). Removal condition: a trixie libsqlite3-0 with the fix, or the
-      package gone from the image.
-    expired_at: 2027-01-09
+      package gone from the image. Renewed until 2027-01-25: reviewed and approved by the maintainer on
+      2026-12-27 (decision 527).
+    expired_at: 2027-01-25
   - id: CVE-2026-154740
     purls: *sqlite
     statement: *sqlite-fts5
-    expired_at: 2027-01-09
+    expired_at: 2027-01-25
