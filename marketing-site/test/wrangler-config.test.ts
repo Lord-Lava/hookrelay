@@ -4,7 +4,9 @@
 // workers_dev and preview_urls off, the MW.4 bindings and crons, and no test credential, preview key,
 // mail binding or secret in a configuration that must not have one.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { configProblems, loadTemplate, renderConfig, type WranglerConfig } from '../scripts/wrangler-config.ts';
@@ -140,10 +142,10 @@ describe('preview and production are separate (MW-D24)', () => {
       has(configProblems(on, 'production'), new RegExp(key));
     }
     // And today every production configuration is refused: the site has no domain, no Turnstile widget
-    // of its own and no reviewed texts yet.
+    // of its own and no final texts yet.
     const today = renderConfig(template, { environment: 'production', databaseId: PRODUCTION_ID });
     has(today.problems, /placeholder_origin_on_production/);
-    has(today.problems, /needs the reviewed texts/);
+    has(today.problems, /needs the final texts, accepted by the maintainer/);
     has(today.problems, /needs its own widget's sitekey/);
   });
 
@@ -173,12 +175,35 @@ describe('preview and production are separate (MW-D24)', () => {
     has(configProblems(secret, 'production'), /MAIL_POSTAL_ADDRESS: a secret is set with wrangler secret put/);
   });
 
-  test('givenMaintainerPurposeForProduction_whenRendered_thenRefused', () => {
-    // Remote D1 work from the maintainer's machine is for the preview database only (MW.5 requirement 6).
-    for (const purpose of ['tools', 'migrations', 'migrations-preview'] as const) {
-      const { problems } = renderConfig(loadTemplate(), { environment: 'production', siteOrigin: 'https://final-domain.dev', databaseId: PRODUCTION_ID, purpose });
-      has(problems, /for the preview database only/);
+  test('givenPlaceholderProduction_whenMaintainerPurposeRendered_thenRefused', () => {
+    for (const purpose of ['tools', 'migrations'] as const) {
+      const { problems } = renderConfig(loadTemplate(), { environment: 'production', databaseId: PRODUCTION_ID, purpose });
+      has(problems, /placeholder_origin_on_production/);
+      has(problems, /needs the final texts, accepted by the maintainer/);
+      has(problems, /needs its own widget's sitekey/);
     }
+  });
+
+  test('givenEarlierRenderedFile_whenRenderingIsRefused_thenTheOldFileIsGone', () => {
+    const out = path.join(mkdtempSync(path.join(tmpdir(), 'wrangler-config-')), 'wrangler.json');
+    writeFileSync(out, '{}');
+    const result = spawnSync(process.execPath, [path.join(SITE, 'scripts', 'wrangler-config.ts'), '--environment', 'production', '--purpose', 'tools', '--database-id', PRODUCTION_ID, '--out', out]);
+    assert.equal(result.status, 1);
+    assert.equal(existsSync(out), false);
+  });
+
+  test('givenMaintainerPurposesForProduction_whenRendered_thenOwnDatabaseMigrationsAndNoAssets', () => {
+    const render = (options: { databaseId?: string; previewDatabaseId?: string; purpose: 'tools' | 'migrations' | 'migrations-preview' }) => renderConfig(loadTemplate(), { environment: 'production', ...options });
+    for (const purpose of ['tools', 'migrations'] as const) {
+      const { config, problems } = render({ databaseId: PRODUCTION_ID, previewDatabaseId: PREVIEW_ID, purpose });
+      assert.deepEqual(config.d1_databases, [{ binding: 'DB', database_name: 'waitlist', database_id: PRODUCTION_ID, migrations_dir: path.join(SITE, 'worker', 'migrations'), migrations_table: 'd1_migrations' }]);
+      assert.equal(config.assets, undefined);
+      assert.equal(problems.some((problem) => /preview database|database id/.test(problem)), false);
+    }
+    has(render({ purpose: 'tools' }).problems, /needs the database id/);
+    has(render({ databaseId: PREVIEW_ID, previewDatabaseId: PREVIEW_ID, purpose: 'tools' }).problems, /must never bind the preview database/);
+    // The capture sink exists on the preview only (MW-D23).
+    has(render({ databaseId: PRODUCTION_ID, purpose: 'migrations-preview' }).problems, /for the preview only/);
   });
 
   test('givenMaintainerPurposesForThePreview_whenRendered_thenTheirOwnMigrationsDirAndTableAndNoAssets', () => {
