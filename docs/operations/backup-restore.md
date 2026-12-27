@@ -621,19 +621,48 @@ Exit status: `0` PASS, `1` FAIL (a step failed; a line says which volume holds w
   Tracing is off and no value is printed.
 
 **Restore points.** `scripts/backup/restore-point.sh --name <name> --manifest <file> [--timeout
-<seconds>]` makes a target whose counts are known exactly, also under load: in one transaction of the
-superuser it takes SHARE locks on every table of schema `public` (writers wait; readers do not),
-writes `manifest.sql`'s output to the file and calls `pg_create_restore_point()`. The session sets
-`lock_timeout`, `statement_timeout` and `transaction_timeout` to `--timeout` (default 5 s), so
-writers wait at most that long, the count included, and a run that needs longer fails without a
-restore point and is retried later; its `deadlock_timeout` is 50 ms, so in a deadlock with an
-application transaction this session is the one cancelled. Then it switches the WAL segment, runs
-`pgbackrest.sh check` and reads the segment that holds the point back from the repository
-(`archive-get`). Every write committed before the restore point's WAL record is in the manifest and
-none after it, so `restore-host.sh --target-name <name> --expected <file>` must match it exactly.
-The point must lie after the end of the backup the restore starts from, and a name must be new:
-recovery stops at the first point of that name. It uses the deployment's Compose command and
-superuser as `restore-host.sh` does (`--env-file`, default `deploy/.env.prod`).
+<seconds>] [--lock-wait <ms>]` makes a target whose counts are known exactly, also while the
+application writes. The counting takes seconds on a real database, so it must not happen under locks
+that writers wait for; and a snapshot alone is not enough, because PostgreSQL makes a commit visible
+only after its WAL record is flushed: a commit can be before the restore point in the WAL and still be
+missing from a snapshot taken at the same moment. The script therefore holds SHARE locks on every table
+of schema `public` for that moment only. In one `REPEATABLE READ` transaction of the superuser:
+
+1. `SAVEPOINT`, then `LOCK TABLE ... IN SHARE MODE`. Once it is granted, no transaction that wrote to
+   these tables is still running (a commit releases its locks last, after its WAL record and its
+   visibility), and none can start to write.
+2. `pg_create_restore_point()`. It is the transaction's first query, so it also freezes the snapshot:
+   the snapshot holds every commit before the point and none after it. The function does not wait for a
+   flush.
+3. `ROLLBACK TO SAVEPOINT` releases the locks. The three statements are one query string, so no client
+   round trip happens under the locks. The WAL record and the snapshot stay.
+4. The counts of `manifest.sql` are read in that snapshot, for as long as they take, with ACCESS SHARE
+   locks only: writers do not wait. DDL and `TRUNCATE` do, so do not run it during a deployment.
+
+*What writers notice.* While the script waits for its locks, later writers queue behind it. One attempt
+may take `--lock-wait` (default 250 ms, at most 900 ms) over all tables together; then the locks are
+given up, the writers go on, and the next attempt follows after a second, for `--timeout` seconds in all
+(default 60). A deadlock with a transaction that takes the tables in another order also only ends the
+attempt: the bound is below PostgreSQL's `deadlock_timeout` of 1 s, so a transaction that starts to wait
+during the attempt is not the deadlock's victim. In a rare case an application transaction still can be:
+a session that had already waited for another transaction's row for most of that second when the attempt
+began reaches its own check first, and PostgreSQL rolls its transaction back. (Until v0.4.2 the script counted
+under the locks for up to 5 s. In game day 3, on 1.9 GB at 20 events per second, it failed five times of
+five and writers were answered 503, defect R9.2-GD3-GD4-RP-TIMEOUT.)
+
+*When it fails.* `no restore point was created` means that no attempt got its locks: transactions keep
+them longer than `--lock-wait`, for example because commits are slow. Nothing was created and the same
+name can be used again: run it when there is less load, with `--lock-wait 900`, or with the writers
+stopped (`docker compose stop caddy frontend backend`), when only an operator's own session can still
+hold a lock; the point then lies after the stop, so nothing written before it is lost in a rehearsal's
+RPO. After any other failure choose a new name, because the point may exist. Go on with a
+procedure only after exit status 0.
+
+Then it switches the WAL segment, runs `pgbackrest.sh check` and reads the segment that holds the point
+back from the repository (`archive-get`). `restore-host.sh --target-name <name> --expected <file>` must
+match the manifest exactly. The point must lie after the end of the backup the restore starts from, and a
+name must be new: recovery stops at the first point of that name. It uses the deployment's Compose
+command and superuser as `restore-host.sh` does (`--env-file`, default `deploy/.env.prod`).
 
 **From a dump.** The script restores from the repository only. A dump is the second copy for a lost
 repository: first verify it, `cd <dump directory> && sha256sum -c hookrelay-<UTC>.sha256`
@@ -644,7 +673,11 @@ of the same image. Restore `keycloak-<UTC>` of the same stamp with it (the two d
 snapshots), and run the [identity reconciliation](#identity-reconciliation-after-a-logical-restore)
 once the backend and Keycloak run.
 
-**Tested.** `scripts/test_restore_host.py` and `scripts/test_restore_point.py` (fake Docker: every
+**Tested.** `scripts/test_restore_point_postgres.py` (nightly, a real PostgreSQL and pgBackRest) forces
+each order that matters for a restore point: writes between the point and the count, a commit whose WAL
+record is written but not visible, a commit while the locks are awaited, a deadlock, a transaction that
+never ends; two of them end with a real restore to the point whose counts must equal the manifest.
+`scripts/test_restore_host.py` and `scripts/test_restore_point.py` (fake Docker: every
 guard, the target options, the switch of `HOOKRELAY_PG_VOLUME` with the previous volume untouched,
 the switch step failing after the rename, a TERM during the switch, a directory that cannot be
 synced and a short write, the archive that already holds the new timeline, the history push, the

@@ -1,11 +1,14 @@
 """Tests for scripts/backup/restore-point.sh (remediation steps R8.5 and R9.2): the restore point
-and its manifest come from one bounded transaction that holds SHARE locks on every table, nothing is
-written or archived when that transaction fails, and the point's WAL segment is read back from the
+and the snapshot of its manifest come from one bounded barrier of SHARE locks on every table, the locks
+are gone before the rows are counted, a lock wait or a deadlock is retried, nothing is written or
+archived when no point was made, and the point's WAL segment is read back from the
 repository before the script reports success.
 
 HOOKRELAY_COMPOSE points at a fake `docker compose` that records its arguments and standard input
 (pgbackrest.sh uses the same variable), resolves the postgres service's environment for `config`,
 answers psql with a manifest line and the restore point's LSN, and fails the step named in FAKE_FAIL.
+FAKE_ERRORS are the errors of the first sessions, one per attempt.
+scripts/test_restore_point_postgres.py runs the script against a real PostgreSQL.
 One test leaves HOOKRELAY_COMPOSE unset and puts a fake `docker` first on PATH to see the default
 Compose command. No Docker.
 """
@@ -41,11 +44,17 @@ if 'config' in arguments:
     environment = json.loads(settings.get('FAKE_POSTGRES_ENVIRONMENT', '{}'))
     print(json.dumps({'name': 'hookrelay-prod', 'services': {'postgres': {'environment': environment}}}))
 elif stdin is not None:
-    if fail == 'psql':
-        print('ERROR:  canceling statement due to lock timeout', file=sys.stderr)
+    sessions = sum(1 for line in open(os.path.join(here, 'compose.log')) if json.loads(line)['stdin'] is not None)
+    errors = settings.get('FAKE_ERRORS', [])
+    if sessions <= len(errors):
+        print('psql:<stdin>:7: ' + errors[sessions - 1], file=sys.stderr)
+        sys.exit(3)
+    print(settings.get('FAKE_POINT', 'LSN 2026-12-12T10:15:00.123456Z'))
+    if fail == 'count':
+        print('psql:<stdin>:9: ERROR:  57014', file=sys.stderr)
         sys.exit(3)
     print(settings['FAKE_MANIFEST_LINE'])
-    print(settings.get('FAKE_POINT', 'LSN 2026-12-12T10:15:00.123456Z'))
+    print(settings.get('FAKE_SAME_TABLES', 't'))
 elif 'pg_walfile_name' in text:
     if fail == 'walfile':
         sys.exit(1)
@@ -125,37 +134,82 @@ class RestorePointTest(unittest.TestCase):
                 self.assertEqual(2, result.returncode, result.stderr)
                 self.assertEqual([], result.calls)
 
-    # ==================== ONE BOUNDED TRANSACTION ====================
+    def test_givenInvalidLockWait_whenRun_thenUsageErrorBeforeTheDatabase(self):
+        for lock_wait in ('0', '9', '901', '1000', '250ms', ''):
+            with self.subTest(lock_wait=lock_wait):
+                # Given a bound that is not 10 to 900 ms (from 1 s on, the deadlock check of a transaction it blocks runs)
+                # When the script starts
+                result = run(*POINT, '--lock-wait', lock_wait)
 
-    def test_givenRestorePoint_whenRun_thenLocksCountsAndCreatesItInOneBoundedTransaction(self):
-        # Given / When: a restore point with the default timeout
+                # Then it is a usage error and nothing reaches the database
+                self.assertEqual(2, result.returncode, result.stderr)
+                self.assertEqual([], result.calls)
+
+    # ==================== ONE BOUNDED BARRIER ====================
+
+    def test_givenRestorePoint_whenRun_thenThePointIsMadeUnderTheLocksAndTheCountAfterThem(self):
+        # Given / When: a restore point with the defaults
         result = run(*POINT)
 
-        # Then one psql session runs: the bounds, BEGIN, SHARE locks, the manifest, the point, COMMIT
+        # Then one psql session runs: the bound, the locks, the point, their release, and only then the count
         self.assertEqual(0, result.returncode, result.stderr)
         session = result.session()
         self.assertIn('ON_ERROR_STOP=1', session['arguments'])
         statements = session['stdin']
-        order = ["SET deadlock_timeout = '50ms';", "SET lock_timeout = '5s';", "SET statement_timeout = '5s';",
-                 "SET transaction_timeout = '5s';", 'BEGIN;',
-                 " IN SHARE MODE' FROM pg_tables WHERE schemaname = 'public' \\gexec",
-                 'json_build_object(', "pg_create_restore_point(:'point')", 'COMMIT;']
+        # Keep this order assertion: the tests against a real PostgreSQL alone do not catch a point that is
+        # created after the locks are released, because no writer hits that gap of microseconds there.
+        order = ["SET deadlock_timeout = '50ms';", " FROM pg_tables WHERE schemaname = 'public' \\gset",
+                 'BEGIN ISOLATION LEVEL REPEATABLE READ;', "SET LOCAL statement_timeout = '250ms';",
+                 'LOCK TABLE :tables IN ACCESS SHARE MODE;', 'SAVEPOINT barrier', 'LOCK TABLE :tables IN SHARE MODE',
+                 'SET LOCAL statement_timeout = 0', "pg_create_restore_point(:'point')", 'ROLLBACK TO SAVEPOINT barrier;',
+                 'json_build_object(', 'COMMIT;']
         positions = [statements.index(part) for part in order]
         self.assertEqual(sorted(positions), positions)
+        # and the barrier is one query string: no statement ends it between the savepoint and the release
+        barrier = statements[statements.index('SAVEPOINT barrier'):statements.index('ROLLBACK TO SAVEPOINT barrier;')]
+        self.assertEqual(barrier.count(';'), barrier.count('\\;'))
+        # and no query before the locks can freeze the snapshot
+        before = statements[statements.index('BEGIN ISOLATION'):statements.index('LOCK TABLE :tables IN SHARE MODE')]
+        self.assertNotIn('SELECT', before)
         # and the name is a psql variable, never part of the SQL text
         self.assertIn('point=gd4-tb', session['arguments'])
         self.assertNotIn('gd4-tb', statements)
 
-    def test_givenTimeout_whenRun_thenItBoundsTheLocksTheStatementsAndTheTransaction(self):
-        # Given / When: --timeout 12
-        result = run(*POINT, '--timeout', '12')
+    def test_givenLockWait_whenRun_thenItBoundsTheLocks(self):
+        # Given / When: --lock-wait 900
+        result = run(*POINT, '--lock-wait', '900')
 
-        # Then every bound is 12 s, and this session still loses a deadlock first (50 ms)
+        # Then
         self.assertEqual(0, result.returncode, result.stderr)
-        statements = result.session()['stdin']
-        for setting in ("SET lock_timeout = '12s';", "SET statement_timeout = '12s';", "SET transaction_timeout = '12s';",
-                        "SET deadlock_timeout = '50ms';"):
-            self.assertIn(setting, statements)
+        self.assertIn("SET LOCAL statement_timeout = '900ms';", result.session()['stdin'])
+
+    # ==================== RETRIES ====================
+
+    def test_givenLockTimeoutAndDeadlock_whenRun_thenRetriedUntilTheLocksAreHeld(self):
+        # Given two attempts that fail before the point
+        # When the script runs
+        result = run(*POINT, extra={'FAKE_ERRORS': ['ERROR:  57014', 'ERROR:  40P01']})
+
+        # Then the third one makes the point, and each failed one was reported
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(3, len([call for call in result.calls if call['stdin'] is not None]))
+        self.assertIn('attempt 1: a transaction kept a lock for more than 250 ms; the writers were released', result.stderr)
+        self.assertIn('attempt 2: a deadlock with a running transaction; the writers were released', result.stderr)
+        self.assertEqual(MANIFEST_LINE + '\n', result.manifest)
+
+    def test_givenErrorThatIsNoLockFailure_whenRun_thenNoRetryAndANewNameIsAskedFor(self):
+        for error in ('ERROR:  42P01', 'server closed the connection unexpectedly'):
+            with self.subTest(error=error):
+                # Given a session whose end does not say whether the point exists
+                # When the script runs
+                result = run(*POINT, extra={'FAKE_ERRORS': [error] * 5})
+
+                # Then it stops at once
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertEqual(1, len([call for call in result.calls if call['stdin'] is not None]))
+                self.assertIn('choose a new name', result.stderr)
+                self.assertNotIn('no restore point was created', result.stderr)
+                self.assertIsNone(result.manifest)
 
     def test_givenDeploymentRoles_whenRun_thenPsqlUsesTheSuperuserAndDatabaseOfTheComposeConfig(self):
         # Given a postgres service with its own POSTGRES_USER and POSTGRES_DB
@@ -189,7 +243,7 @@ class RestorePointTest(unittest.TestCase):
         # Given / When: a restore point
         result = run(*POINT)
 
-        # Then the manifest is exactly the counts of the locked transaction
+        # Then the manifest is exactly the counts of the point's snapshot
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(MANIFEST_LINE + '\n', result.manifest)
         # and afterwards, in this order: the segment's name, the WAL switch, the repository check, and
@@ -229,10 +283,10 @@ class RestorePointTest(unittest.TestCase):
 
     # ==================== FAILURES ====================
 
-    def test_givenTransactionFails_whenRun_thenExitOneNoManifestAndNothingArchived(self):
-        # Given a transaction that fails (a lock wait, a statement or the transaction above --timeout)
-        # When the script runs
-        result = run(*POINT, fail='psql')
+    def test_givenNoAttemptGetsItsLocks_whenTheTimeoutEnds_thenExitOneNoManifestAndNothingArchived(self):
+        # Given every attempt fails before the point
+        # When the script runs with a timeout of 1 s
+        result = run(*POINT, '--timeout', '1', extra={'FAKE_ERRORS': ['ERROR:  57014'] * 50})
 
         # Then it exits 1, writes no manifest and neither switches nor checks WAL
         self.assertEqual(1, result.returncode, result.stderr)
@@ -240,8 +294,24 @@ class RestorePointTest(unittest.TestCase):
         self.assertIsNone(result.manifest)
         self.assertEqual([], [call for call in result.calls if call['stdin'] is None and 'config' not in call['arguments']])
 
+    def test_givenNoUsableCountAfterThePoint_whenRun_thenExitOneNoRetryAndANewNameIsAskedFor(self):
+        for fail, extra, message in (('count', {}, 'its rows were not counted'),
+                                     ('', {'FAKE_SAME_TABLES': 'f'}, 'the tables of schema public changed'),
+                                     ('', {'FAKE_SAME_TABLES': 't\nmore'}, 'unexpected output from psql')):
+            with self.subTest(message=message):
+                # Given a point that exists, without a manifest that belongs to it
+                # When the script runs
+                result = run(*POINT, fail=fail, extra=extra)
+
+                # Then
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertIn('choose a new name', result.stderr)
+                self.assertEqual(1, len([call for call in result.calls if call['stdin'] is not None]))
+                self.assertIsNone(result.manifest)
+
     def test_givenUnexpectedPointLocation_whenRun_thenExitOneAndNoManifest(self):
-        # Given psql output whose last line is not an LSN and a time
+        # Given psql output whose first line is not an LSN and a time
         # When the script runs
         result = run(*POINT, extra={'FAKE_POINT': 'X/Y 2026-12-12T10:15:00Z'})
 

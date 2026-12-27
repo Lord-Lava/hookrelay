@@ -1934,37 +1934,46 @@ conditions hold, and a re-run needs its own record.
 
    ```bash
    /opt/hookrelay/scripts/backup/pgbackrest.sh backup diff
-   /opt/hookrelay/scripts/backup/pgbackrest.sh info | tail -n 12          # record the newest backup label as LABEL
-   LABEL=<the label just listed>
+   /opt/hookrelay/scripts/backup/pgbackrest.sh info | tail -n 12          # for the evidence file
+   LABEL=$(/opt/hookrelay/scripts/backup/pgbackrest.sh info --output=json \
+     | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["backup"][-1]["label"])'); echo "LABEL=$LABEL"   # the newest backup, as listed above
    RP=gd4-tb                     # a new name for every run: gd4-tb-r2 for the second run, and so on
    /opt/hookrelay/scripts/backup/restore-point.sh --name "$RP" --manifest "$GD_DIR/$RP.manifest.json" \
      | tee "$GD_DIR/$RP.restore-point.txt"; echo "restore-point exit=${PIPESTATUS[0]}"
    python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); print(len(m["tables"]), "tables,", m["tables"].get("events"), "events, flyway", m["flyway"]["version"])' "$GD_DIR/$RP.manifest.json"
    ```
 
-   `restore-point.sh` takes, in one transaction of the superuser, `SHARE` locks on every table of
-   schema `public` (writers wait, readers do not), writes the counts of `manifest.sql` to the
-   manifest file and calls `pg_create_restore_point()`: every write committed before the point's
-   WAL record is in the manifest and none after it (C7). `lock_timeout`, `statement_timeout` and
-   `transaction_timeout` are 5 s (`--timeout`), so writers wait at most 5 s, and its
-   `deadlock_timeout` of 50 ms makes it, not an application transaction, the one cancelled in a
-   deadlock. Then it switches the WAL segment, runs `pgbackrest.sh check` and reads the segment
+   In one transaction of the superuser, `restore-point.sh` takes `SHARE` locks on every table of
+   schema `public`, calls `pg_create_restore_point()`, which also freezes the transaction's snapshot,
+   and releases the locks; then it counts in that snapshot (`manifest.sql`) while writers go on: every
+   write committed before the point's WAL record is in the manifest and none after it (C7;
+   [backup-restore.md, Restore points](backup-restore.md#real-restore-on-the-host)). Writers can only
+   wait while it waits for its locks, at most 250 ms per attempt (`--lock-wait`); it tries again by
+   itself for 60 s (`--timeout`) and prints a line per failed attempt. Do not pass a shorter
+   `--timeout`. Then it switches the WAL segment, runs `pgbackrest.sh check` and reads the segment
    that holds the point back from the repository. Expected: `restore-point: created gd4-tb at
    <LSN> (<UTC>), manifest ...; segment <WAL file> archived` (that UTC is `T_b`), `restore-point
    exit=0`, and the table count, events and Flyway version of the manifest. On `exit=1` with "no
-   restore point was created" (a lock or the count took longer than 5 s), nothing was created: run
-   the same command again a few seconds later and record each attempt. Record any ingest `503` in
-   the lock window. The point lies after the end of `LABEL` (the backup ended before it), as a
+   restore point was created" (no attempt got its locks in 60 s), nothing was created: run
+   the same command again a few seconds later and record each attempt. On `exit=1` with any other
+   message the point may exist: stop. Record any ingest `503` during the attempts. The point lies after the end of `LABEL` (the backup ended before it), as a
    named target requires. Ingest continues until the generators end, more than 5 minutes after
    `T_b`.
-5. **Stop the writers and count** (no race: Caddy, the dashboard and the backend first, then the
-   count):
+5. **Stop the writers and count, only after step 4 succeeded** (no race: Caddy, the dashboard and the
+   backend first, then the count). This is the first step that takes the service down, and it is useless
+   without the restore point, so the block checks step 4's own output first. A script that runs steps 4
+   and 5 keeps this check:
 
    ```bash
-   compose stop caddy frontend backend
-   T_STOP=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "T_stop=$T_STOP"
-   psql_app -c "SELECT count(*) FROM events"
-   psql_app -c "SELECT count(*) FROM events WHERE created_at > '<T_b>'"
+   if [ -n "$RP" ] && [ -s "$GD_DIR/$RP.manifest.json" ] \
+       && grep -qE "^restore-point: created $RP at .* segment [0-9A-F]{24} archived$" "$GD_DIR/$RP.restore-point.txt"; then
+     compose stop caddy frontend backend
+     T_STOP=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "T_stop=$T_STOP"
+     psql_app -c "SELECT count(*) FROM events"
+     psql_app -c "SELECT count(*) FROM events WHERE created_at > '<T_b>'"
+   else
+     echo "STOP: step 4 made no usable restore point; nothing was stopped"
+   fi
    ```
 
    The generators have ended by `T_stop` (their 10 minutes); if one still runs, wait for it before
