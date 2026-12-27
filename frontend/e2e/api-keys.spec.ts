@@ -24,6 +24,7 @@ import {
   uniqueName,
   userFor,
   waitForIdleRead,
+  wordsBrokenAcrossLines,
 } from './support.ts';
 import { expectNoElementHolds, expectNoMatch, expectSecretAbsent, expectShownExactly, expectTextPresent } from './leak-safe.ts';
 import { networkLog, secretCarriers } from './network-log.ts';
@@ -468,4 +469,12 @@ test('givenLongUnbrokenNames_whenProjectAndKeyPagesOpenedAt320_thenNoPageLevelHo
   await expectNoPageScroll(page, 'the revoke dialog at 320 px');
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
+  // and an ordinary key name beside it: broken between its words at most, never inside one
+  // (a long word: the old column's width varied with the user's email, and short words could fit it)
+  await createApiKey(page, 'Administration worker');
+  await page.getByRole('button', { name: 'Done' }).click();
+  const ordinary = page.getByRole('table', { name: 'API keys' }).getByRole('rowheader', { name: 'Administration worker', exact: true });
+  await expect(ordinary).toBeVisible();
+  expect(await ordinary.evaluate(wordsBrokenAcrossLines), 'words of the key name broken across lines').toEqual([]);
+  await expectNoPageScroll(page, 'API keys with two keys at 320 px');
 });

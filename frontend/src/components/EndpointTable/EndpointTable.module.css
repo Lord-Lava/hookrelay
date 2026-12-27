@@ -11,6 +11,8 @@
   --hr-truncate-width: 24rem;
 }
 
+/* A width that ordinary words fit in, as the key names of ApiKeyTable. */
 .description {
+  min-width: 9rem;
   overflow-wrap: anywhere;
 }

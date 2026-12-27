@@ -2,7 +2,10 @@
   min-width: 52rem;
 }
 
+/* A width that ordinary words fit in: `anywhere` alone lets the column shrink to a few letters and
+   breaks every name inside its words. A longer unbroken name still wraps. */
 .name {
+  min-width: 9rem;
   overflow-wrap: anywhere;
 }
 

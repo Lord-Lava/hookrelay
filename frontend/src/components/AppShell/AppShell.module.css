@@ -17,8 +17,11 @@
 }
 
 @media (width < 48em) {
+  /* The top bar keeps its own height and the content takes the rest: two auto rows would share a
+     short page's free height and leave an empty band under the bar. */
   .shell {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
   }
 
   .main {
