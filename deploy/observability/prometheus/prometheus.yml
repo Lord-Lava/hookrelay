@@ -31,7 +31,7 @@ scrape_configs:
     static_configs:
       - targets: ["alertmanager:9093"]
 
-  # RabbitMQ's rabbitmq_prometheus plugin, enabled by default in the rabbitmq:4.4.1-management
+  # RabbitMQ's rabbitmq_prometheus plugin, enabled by default in the rabbitmq:4.4.2-management
   # image (verified with rabbitmq-plugins list). The detailed endpoint with the
   # queue_coarse_metrics family renders rabbitmq_detailed_queue_messages_ready and
   # rabbitmq_detailed_queue_messages_unacked per queue. Port 15692 is not published.

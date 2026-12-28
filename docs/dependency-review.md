@@ -3097,6 +3097,64 @@ approval and dates; several expire on 2027-01-04 and need a review before then. 
 The images were scanned by the digest of each platform's member, as on 2026-12-16. The process list of a
 running RabbitMQ was not repeated: the pinned digest has not changed since it was read.
 
+## RabbitMQ 4.4.2 - 2026-12-28 (62 RabbitMQ security advisories)
+
+Security upgrade of the broker from 4.4.1 to 4.4.2 on every host, in CI and in the tests (AGENTS.md section 2.2). It
+replaces Dependabot #187 and #189, which each changed one Compose file and so failed `check-stack-versions.py`.
+
+**Why now.** RabbitMQ published 62 advisories fixed in 4.4.2 on 2026-12-16: 12 High, 36 Medium and 14 Low
+([list](https://github.com/rabbitmq/rabbitmq-server/security/advisories)). None has a CVE number, so Trivy and
+the GitHub Advisory Database do not report them, and the image reviews of 2026-12-16 to 2026-12-27 recorded 4.4.2 as
+"no gain". That was correct for the packages of the image and wrong for the broker itself.
+
+Which of them concern this deployment, judged from the published titles, conditions and configuration only.
+RabbitMQ keeps the technical details private, and nothing was tested against an advisory.
+
+| Listener | Who can open it on a deployed host | Advisories that need no login |
+|---|---|---|
+| 15672, management | no container: the host firewall drops it, for the backend and Prometheus too | High: GHSA-w78w-54cw-xrmf, GHSA-vmgr-gqxr-xf33, GHSA-qjch-8fgg-7pq6, GHSA-99p7-jr88-98gv; Medium: GHSA-h7vf-vp34-q4xg |
+| 5672, AMQP | the backend | High: GHSA-446f-r29g-95qh, in AMQP 1.0, which RabbitMQ 4 always serves on this port although HookRelay speaks AMQP 0-9-1 |
+| 15692, metrics | Prometheus | Medium: GHSA-pmf5-p45x-rmcc |
+
+GHSA-qx96-78pv-4qqr (High) concerns the delivery of AMQP messages and needs a login; the only user, `hookrelay`, has no
+management tag. The other six High advisories concern Web MQTT, Web STOMP, the HTTP authentication backend, the
+event exchange and TLS listeners, none of which is enabled here.
+
+All of these affect availability: the broker can run out of memory or stop answering. No port is published on
+a deployed host and no customer request or webhook reaches the broker directly, so an attacker must already
+control the backend or Prometheus, and the backend's own credentials allow more than that. Accepted events are
+in PostgreSQL and wait in the outbox while the broker is down. The upgrade therefore belongs in the next regular
+release; it needs no emergency deployment and no workaround before it. That holds only while the host firewall
+is loaded and the ports stay unpublished. The local development stack publishes 5672 and 15672 on the loopback address of the
+developer's machine: update it with `docker compose pull rabbitmq` and `docker compose up -d`.
+
+| Item (AGENTS.md section 2.2) | Record |
+|---|---|
+| Links | [Release notes](https://github.com/rabbitmq/rabbitmq-server/releases/tag/v4.4.2) (2026-12-14); compatibility: a patch of the same series, Erlang 27 or later (in the image) |
+| Image | `rabbitmq:4.4.2-management@sha256:55a4d0c7057da93a9888eaba861745a673c863b6fd161e2bb01f0de4802c1df5`, the official image's index, resolved on 2026-12-28; the same five platforms |
+| Changed behaviour that matters here | A user's connections close when an operator changes that user's permissions; the backend reconnects. The HTTP API rejects unknown fields; HookRelay calls only `rabbitmqctl`. `rabbitmqctl import_definitions` with this repository's file works as before |
+| Data | No new feature flag. An existing data volume upgrades in place, and 4.4.1 starts again on it afterwards (tested on one node with this configuration, not a promise of RabbitMQ) |
+| Operator | No extra step: `deploy.sh` replaces the broker's container and imports the policies again. `deploy.sh --rollback` changes the backend only and leaves the broker on 4.4.2, which is intended; only a deployment of an older checkout brings 4.4.1 back, on the same volume |
+| Pins moved | both Compose files, `verify-compose.py`, `SharedContainers.java`, AGENTS.md, stack-versions.md, the header of `deploy/trivyignore.yaml` and the documentation |
+| Exceptions | none added, changed or widened. The seven approved RabbitMQ entries match the same package versions in 4.4.2, which the reviews of 2026-12-26 and 2026-12-27 had already scanned. Only comments and the wording of two statements that name the pinned image changed |
+
+Verification (2026-12-28, macOS arm64, Docker Engine 29.9.3, Trivy 0.76.2):
+
+| Command | Result |
+|---|---|
+| One data volume, with the deployment's user, configuration and container restrictions: 4.4.1, then 4.4.2, then 4.4.1 | the application user, its permissions, both policies, both queues and the persistent messages survive each step; no error in the log |
+| `scripts/scan-deploy-images.sh` | exit 0; RabbitMQ: 0 findings, 10 suppressed, as for 4.4.1 |
+| `./gradlew --no-daemon --no-build-cache clean check bootJar`, tests against `rabbitmq:4.4.2-management` | passed: `test` 5,417 and `e2eTest` 51 tests, no failure, error or skip |
+| `scripts/verify-compose.py --e2e` with the backend built from this tree | passed: end-to-end delivery, retries, replay and TLS checks |
+| `scripts/verify-compose-prod.py`, static and `--live`, with locally assembled v0.4.3 images | passed: 35 of 35 static rules, and the live production-topology smoke with the broker policies |
+
+Independent review (2026-12-28): the advisory counts, the index digest and its linux/amd64 and linux/arm64 members
+match GitHub and Docker Hub; the data volume test was repeated with 25 persistent messages and identical feature flags;
+Trivy reports 0 findings and 10 suppressed on both platforms; no `pebble` process runs in a 4.4.2 broker.
+
+Not verified here: the tests on linux/amd64, which CI runs, and the upgrade of a deployed host. Plan the broker's
+restart: while it is down, accepted events wait in the outbox and are published afterwards.
+
 ## Site dependencies of 2026-12-27 (Astro, Lighthouse, ESLint tools, Wrangler)
 
 One update of the npm dependencies of the documentation site and the marketing site, both together because

@@ -47,7 +47,7 @@ The project currently targets the following baseline. Treat it as the **approved
 | OWASP Dependency-Check | 13.0.0 | Latest Gradle SCA plugin release on 2026-11-13. |
 | CycloneDX Gradle plugin | 3.6.1 | Pinned in `backend/gradle/libs.versions.toml`; `scripts/check-stack-versions.py` keeps this table in step with the build. |
 | PostgreSQL | 18.7 | Latest 18.x security/bugfix patch on 2026-11-13. |
-| RabbitMQ | 4.4.1 | Latest 4.4.x RabbitMQ patch release. |
+| RabbitMQ | 4.4.2 | Latest 4.4.x RabbitMQ patch release. |
 | Node.js | 26.15.1 LTS | Bug-fix release of 2026-12-17 (moved from 26.15.0 on 2026-12-28). Pinned in `frontend/.nvmrc`, `engines` and `packageManager` (npm 11.21.3), `verify.yml` and the Node.js base of `frontend/Dockerfile` and `postman/newman/Dockerfile`. |
 | Next.js | 16.5.3 | Newest stable 16.5.x patch on 2026-12-27, for the eight security advisories fixed in 16.5.2 (moved from 16.5.0, FRONTEND_PLAN D-F03); canaries/previews are not production baselines. |
 | Build DSL | Kotlin DSL | Keep build logic in `.gradle.kts`; do not introduce Groovy build files. |

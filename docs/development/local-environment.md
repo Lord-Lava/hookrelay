@@ -63,7 +63,7 @@ run locally (see [Reporting checks that did not run](#reporting-checks-that-did-
 Engine must be running and reachable by the current user. The tests start these images:
 
 - `postgres:18.7-alpine`
-- `rabbitmq:4.4.1-management`
+- `rabbitmq:4.4.2-management`
 - the Testcontainers Ryuk image (container clean-up)
 
 The test JVM starts **one** PostgreSQL and **one** RabbitMQ container and shares them across all

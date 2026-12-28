@@ -18,7 +18,7 @@ Admission records for dependencies, plugins and images (identity, maintenance, l
 | Gradle DSL | Kotlin DSL | `build.gradle.kts` and `settings.gradle.kts`. |
 | PostgreSQL | 18.7 | Latest 18.x patch at review date; Docker image `postgres:18.7-alpine` (local development, CI); the beta host runs `postgres:18.7` (Debian) with pgBackRest 2.60.1, built from `deploy/postgres/Dockerfile` (remediation step R8.5). |
 | PostgreSQL JDBC | 42.7.15 | Version selected through Spring Boot's BOM. |
-| RabbitMQ | 4.4.1 | Stable 4.4.x RabbitMQ patch release; use the official management image for local development. |
+| RabbitMQ | 4.4.2 | Newest 4.4.x patch (2026-12-14), adopted for the 62 security advisories it fixes ([dependency-review.md](dependency-review.md), "RabbitMQ 4.4.2"); use the official management image for local development. |
 | Spring AMQP | 4.1.4 line | Boot-managed; do not pin separately. |
 | Flyway | 12.4.0 line | Boot-managed; PostgreSQL support module is a runtime dependency. |
 | Jackson | 3.1.9 line | Boot-managed Jackson 3; core/databind imports use `tools.jackson.*`. Jackson annotations still use `com.fasterxml.jackson.annotation.*`. |
@@ -158,7 +158,7 @@ without a capability, which the non-root edge relies on.
 The other deployment images, with the versions of the baseline table above:
 
 - `postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71`;
-- `rabbitmq:4.4.1-management@sha256:d74949457982b2e9d353f8c983f6b490b3b19b83c75209761c338df4c886fc52`;
+- `rabbitmq:4.4.2-management@sha256:55a4d0c7057da93a9888eaba861745a673c863b6fd161e2bb01f0de4802c1df5`;
 - the receiver and egress-probe image, the smoke receiver's
   `python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5`.
 
@@ -227,7 +227,7 @@ All Spring framework and third-party runtime dependencies should use the Spring 
 - Gradle 9.9.4 supports running on Java 25.
 - Gradle 9.9.4 fixes two disclosed Gradle security issues, 9.9.2 four and 9.9.1 three.
 - PostgreSQL 18.7 was released on 2026-11-12; the official PostgreSQL 18.7 Alpine image tag is available.
-- RabbitMQ 4.4.1 is the current RabbitMQ 4.4.x patch release.
+- RabbitMQ 4.4.2 is the current RabbitMQ 4.4.x patch release (read on 2026-12-28).
 - Next.js 16.5.3 (published 2026-12-17, npm dist-tag `latest`) is the newest stable release on 2026-12-27; no advisory in the Next.js repository affects it (the newest eight are fixed in 16.5.2). 16.6 canary builds are previews and are not used.
 - Node.js 26.15.1 'Lithium' (LTS, 2026-12-17) bundles npm 11.21.3 and contains the fixes of the security releases 26.13.1 and 26.15.0; it is the newest 26.x release (read on 2026-12-28). The Docker Official Image `node:26.15.1-alpine3.24` (Alpine 3.24.4, linux/amd64 and linux/arm64) is pinned by its index digest. Review record: [dependency-review.md](dependency-review.md#nodejs-26151---2026-12-28).
 

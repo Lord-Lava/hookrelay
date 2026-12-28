@@ -39,7 +39,7 @@
 #   caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 #   python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5
 #     (since 2026-12-09 this image is on Alpine 3.25, so the Alpine entries match Caddy only)
-#   rabbitmq:4.4.1-management@sha256:d74949457982b2e9d353f8c983f6b490b3b19b83c75209761c338df4c886fc52
+#   rabbitmq:4.4.2-management@sha256:55a4d0c7057da93a9888eaba861745a673c863b6fd161e2bb01f0de4802c1df5
 #   prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06 (ADR-040)
 #   prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36 (ADR-040)
 #   grafana/grafana:13.3.4@sha256:c6919b5b2ffb5faddc76c9080460a7048ae24b88978458248756841e510121b5 (ADR-040;
@@ -149,7 +149,7 @@ vulnerabilities:
     expired_at: 2027-03-04
   - {id: CVE-2026-97689, purls: *urllib3, statement: *pip-vendored, expired_at: 2027-03-04}
 
-  # ---- RabbitMQ 4.4.1-management (deploy/compose.prod.yml): glibc ----
+  # ---- RabbitMQ 4.4.2-management (deploy/compose.prod.yml): glibc ----
   - id: CVE-2026-136270
     purls:
       - pkg:deb/ubuntu/libc-bin@2.43-2ubuntu2.7
@@ -170,7 +170,7 @@ vulnerabilities:
       (15672 included), and no untrusted user has a shell in it. Reviewed 2026-12-09, re-reviewed
       2026-12-12 (owner: maintainer); the renewal to 2027-01-13 is APPROVED by the
       maintainer on 2026-12-12. Removal condition: pin a
-      rebuilt upstream rabbitmq:4.4.1-management digest shipping 2.43-2ubuntu2.8 (or later), and
+      rebuilt upstream rabbitmq:4.4.x-management digest shipping 2.43-2ubuntu2.8 (or later), and
       delete this entry in that same PR. Renewed until 2027-01-25: reviewed and approved by the
       maintainer on 2026-12-27 (decision 527).
     expired_at: 2027-01-25
@@ -471,7 +471,7 @@ vulnerabilities:
     statement: *grafana-go
     expired_at: 2027-01-25
 
-  # RabbitMQ 4.4.1-management: usr/bin/pebble (go1.27.3) and shadow of the ubuntu:26.04 base layer.
+  # RabbitMQ 4.4.2-management: usr/bin/pebble (go1.27.3) and shadow of the ubuntu:26.04 base layer.
   - id: CVE-2026-97044
     paths: &pebble [usr/bin/pebble]
     purls: &pebble-stdlib ['pkg:golang/stdlib@v1.27.3']
@@ -479,10 +479,9 @@ vulnerabilities:
       HIGH, Go 1.27.3 of pebble, Canonical's service manager, inherited from the ubuntu:26.04 base
       layer. Not reachable: pebble never runs. The entrypoint is docker-entrypoint.sh rabbitmq-server,
       and nothing in the image or in HookRelay starts pebble (process list of a running broker checked
-      on 2026-12-16; same pinned digest). RabbitMQ 4.4.2-management (Dependabot #187 and #189) and the
-      4.4.1-management rebuild sha256:73dca939 carry the same pebble. Reviewed 2026-12-26; approved by
-      the maintainer on 2026-12-26 (decision 432). Removal condition: pin a RabbitMQ 4.4.x digest whose
-      pebble is built with Go 1.27.5 or later, or that no longer ships it. Renewed until 2027-01-25:
+      on 2026-12-16 with 4.4.1 and on 2026-12-28 with the pinned 4.4.2). Both carry the same
+      pebble. Reviewed 2026-12-26; approved by the maintainer on 2026-12-26 (decision 432). Removal
+      condition: pin a RabbitMQ 4.4.x digest whose pebble is built with Go 1.27.5 or later, or that no longer ships it. Renewed until 2027-01-25:
       reviewed and approved by the maintainer on 2026-12-27 (decision 527).
     expired_at: 2027-01-25
   - {id: CVE-2026-97048, paths: *pebble, purls: *pebble-stdlib, statement: *pebble-unused, expired_at: 2027-01-25}

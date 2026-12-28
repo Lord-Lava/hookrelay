@@ -309,7 +309,7 @@ def build_compose(image, password, environment, e2e=None):
                                      '--tuples-only', '--command=SELECT 1'],
                             'interval': '2s', 'timeout': '3s', 'retries': 30}},
         'rabbitmq': {
-            'image': 'rabbitmq:4.4.1-management',
+            'image': 'rabbitmq:4.4.2-management',
             'environment': {'RABBITMQ_DEFAULT_USER': 'hookrelay', 'RABBITMQ_DEFAULT_PASS': password},
             'healthcheck': {'test': ['CMD', 'rabbitmq-diagnostics', '-q', 'ping'],
                             'interval': '5s', 'timeout': '5s', 'retries': 30}},
