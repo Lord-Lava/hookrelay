@@ -1056,13 +1056,13 @@ binaries of other platforms. `scripts/check-frontend.py` enforces these properti
 | `next` | 16.5.0 | runtime | MIT | github.com/vercel/next.js, Vercel | 2026-12-02 | Framework and BFF server. npm provenance attestation. Decision D-F03 (changed 2026-12-07); review below. |
 | `react` | 19.3.1 | runtime | MIT | github.com/react/react, Meta | 2026-10-14 | UI; newest 19.x, within the Next.js peer range. No dependencies. Provenance. |
 | `react-dom` | 19.3.1 | runtime | MIT | same | 2026-10-14 | DOM renderer; one dependency (`scheduler` 0.28.0, MIT). Provenance. |
-| `lucide-react` | 1.89.0 | runtime | ISC (and MIT for the icons derived from Feather) | github.com/lucide-icons/lucide, Eric Fennis and the Lucide contributors | 2026-12-08 | The dashboard's icons (step F.4, decision D-UI4 of [design/dashboard.md](design/dashboard.md)); no dependencies, no install script; only the imported icons reach the bundles. Provenance. Admission: "Dashboard icons and font" below. |
+| `lucide-react` | 1.96.0 | runtime | ISC (and MIT for the icons derived from Feather) | github.com/lucide-icons/lucide, Eric Fennis and the Lucide contributors | 2026-12-23 | The dashboard's icons (step F.4, decision D-UI4 of [design/dashboard.md](design/dashboard.md)); no dependencies, no install script; only the imported icons reach the bundles. Provenance. Admission at 1.89.0: "Dashboard icons and font" below; update: "Dashboard routine npm updates". |
 | `zod` | 4.6.7 | runtime | MIT | github.com/colinhacks/zod, Colin McDonnell | 2026-10-12 | Runtime validation at the BFF's trust boundaries (first used in F.2). No dependencies. Provenance. |
 | `openid-client` | 6.9.1 | runtime | MIT | github.com/panva/openid-client, Filip Skokan | 2026-11-20 | OIDC Authorization Code with PKCE (first used in F.2, D-F05). Dependencies `jose` 6.3.0 and `oauth4webapi` 3.8.9 (both MIT, same maintainer). Provenance. |
 | `server-only` | 0.0.1 | runtime | MIT | React team (Sebastian Markbåge) | 2022-09-03 | Build-time guard: every module under `src/server/` imports it, so a client bundle that reaches one fails (`test/resolution.test.ts`). No code beyond a throw and an empty file; no dependencies. |
 | `typescript` | 5.9.3 | development | Apache-2.0 | github.com/microsoft/TypeScript, Microsoft | 2025-09-30 | Type checking (`tsc --noEmit`, and `next build`). Newest 5.x; TypeScript 6 and 7 are outside the peer ranges of `typescript-eslint` 8.74.0 and `openapi-typescript` 7.13.0 (Q-F02). |
-| `@types/node` | 26.6.11 | development | MIT | DefinitelyTyped | 2026-11-26 | Node.js 26 types. |
-| `@types/react` | 19.3.3 | development | MIT | DefinitelyTyped | 2026-11-25 | React 19 types. |
+| `@types/node` | 26.6.12 | development | MIT | DefinitelyTyped | 2026-12-10 | Node.js 26 types. |
+| `@types/react` | 19.3.4 | development | MIT | DefinitelyTyped | 2026-12-14 | React 19 types. |
 | `@types/react-dom` | 19.3.0 | development | MIT | DefinitelyTyped | 2026-09-09 | React DOM 19 types (peer `@types/react ^19.3.0`). |
 | `eslint` | 9.39.5 | development | MIT | github.com/eslint/eslint, OpenJS Foundation | 2026-07-10 | Lint. npm marks it "no longer supported"; ESLint 10 breaks the peer tree; see below. |
 | `eslint-config-next` | 16.5.0 | development | MIT | github.com/vercel/next.js, Vercel | 2026-12-02 | Next.js lint configuration; pinned to the Next.js version (`check-stack-versions.py` compares them). Provenance. |
@@ -1307,6 +1307,35 @@ deliberate: build-only packages that `next build` does not trace into the image 
 and fails when a runtime lock entry is missing from it or the generator reports a problem; CI runs
 it with `--require-installed`. `test/third-party-notices.test.ts` tests the generator and the
 route; the end-to-end suite follows the link and finds every runtime lock entry in the served file.
+
+## Dashboard routine npm updates - 2026-12-28 (lucide-react, @types/node, @types/react)
+
+Three maintenance updates of the dashboard's direct dependencies, from Dependabot #198. The fourth package of that
+pull request, `@playwright/test`, is a separate change, because the version must be the same in the two sites and in
+the pinned browser image. No update fixes an advisory; GitHub and OSV list none for the new versions.
+
+| Package | Previous | New | Published | What changes |
+|---|---|---|---|---|
+| `lucide-react` | 1.89.0 | 1.96.0 | 2026-12-23 | New icons and seven redrawn ones, none of which the dashboard imports. The base component is the same apart from the version comment; `toKebabCase` now leaves names that are already in kebab case alone. Same licence file, peer range and publisher (GitHub Actions, with provenance); no dependency, no install script |
+| `@types/node` | 26.6.11 | 26.6.12 | 2026-12-10 | Types only; both sites already use this version |
+| `@types/react` | 19.3.3 | 19.3.4 | 2026-12-14 | Types only |
+
+The lock file changes these three entries and nothing else; every version, URL and sha512 value is the registry's, and
+`npm install --package-lock-only` with npm 11.21.3 leaves the file unchanged. The end-to-end test of the third-party
+notices names the lucide-react version, so it moves too; #198 did not change it and would have failed there.
+
+Verification (2026-12-28, macOS arm64; the pinned Node.js 26.15.0 image, offline):
+
+| Check | Result |
+|---|---|
+| `npm ls --all`, lint, type check, build | pass |
+| Unit tests; standalone server | 1,059 of 1,059; 18 of 18 |
+| `scripts/audit-gate.mjs`; `npm audit signatures` | 0 findings; 383 packages verified, 97 with attestations |
+| `check-frontend.py --require-installed` (lock policy, licences, notices) | 0 violations |
+| End-to-end suite, Chromium, full local stack | 110 of 110 and 1 of 1 |
+
+Not verified here: the image built by `frontend/Dockerfile` (this network replaces TLS certificates inside builds; the
+end-to-end run used the same output on the pinned base without the `apk` upgrade), Firefox and linux/amd64. CI runs them.
 
 ## Node.js 26.15.0 and npm 11.21.3 - 2026-12-10
 
