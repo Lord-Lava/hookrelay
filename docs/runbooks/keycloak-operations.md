@@ -11,7 +11,9 @@ procedure is [keycloak-outage.md](keycloak-outage.md).
 Every command runs as root in `/opt/hookrelay` on the beta host. Keycloak has no published port and
 no administrator between procedures: an administrator exists only for the duration of one procedure
 and is deleted at its end. `kcadm.sh` runs inside the container with `--config /tmp/kcadm.config`
-(the root file system is read-only; `/tmp` is a tmpfs) and the file is deleted afterwards. When
+(the root file system is read-only; `/tmp` is a tmpfs that the container's user can always write to,
+unlike `/opt/keycloak/data/tmp` after a restart up to v0.4.3) and the file is deleted afterwards. `exec -T` forwards
+standard input, so the commands that need none get `</dev/null`. When
 `KEYCLOAK_SMTP_ENABLED=true`, Compose commands that create containers (`up`) go through
 `deploy/bin/deploy.sh`, which adds `deploy/compose.smtp.yml`; `exec`, `logs`, `stop`, `start` and
 `run` work with the base file alone.
@@ -133,9 +135,9 @@ dc() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml "$@
 dc exec keycloak /opt/keycloak/bin/kcadm.sh config credentials --config /tmp/kcadm.config \
   --server http://localhost:8080 --realm master --user tmp-admin
 id=$(dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r master -q username=tmp-admin -q exact=true \
-  --fields id --format csv --noquotes --config /tmp/kcadm.config | tr -d '\r')
-dc exec -T keycloak /opt/keycloak/bin/kcadm.sh delete "users/$id" -r master --config /tmp/kcadm.config
-dc exec -T keycloak rm -f /tmp/kcadm.config
+  --fields id --format csv --noquotes --config /tmp/kcadm.config </dev/null | tr -d '\r')
+dc exec -T keycloak /opt/keycloak/bin/kcadm.sh delete "users/$id" -r master --config /tmp/kcadm.config </dev/null
+dc exec -T keycloak rm -f /tmp/kcadm.config </dev/null
 ```
 
 ### First configuration of the realm
@@ -371,7 +373,7 @@ staging during R9.2 (P7).
    set_setting KEYCLOAK_SMTP_USER resend
    set_setting KEYCLOAK_SMTP_FROM no-reply@notify.staging.hook-relay.dev   # notify.beta... on the beta
    set_setting KEYCLOAK_SMTP_REPLY_TO ''
-   deploy/bin/deploy.sh --check
+   deploy/bin/deploy.sh --check </dev/null
    ```
 
    `--check` must pass; it refuses SMTP on production or an unknown environment, an unapproved
@@ -420,7 +422,7 @@ staging during R9.2 (P7).
    ```shell
    test_address='<test address of step 5>'
    dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r hookrelay -q "email=$test_address" -q exact=true \
-     --fields id,username --config /tmp/kcadm.config
+     --fields id,username --config /tmp/kcadm.config </dev/null
    ```
 
 7. Close the window (staging, the same day; on the beta only when the operator turns SMTP off
@@ -457,7 +459,7 @@ dc() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml "$@
 dc exec keycloak /opt/keycloak/bin/kcadm.sh config credentials --config /tmp/kcadm.config \
   --server http://localhost:8080 --realm master --user tmp-admin
 dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r hookrelay -q email=jane@example.com -q exact=true \
-  --fields id,username,email,emailVerified,requiredActions --config /tmp/kcadm.config
+  --fields id,username,email,emailVerified,requiredActions --config /tmp/kcadm.config </dev/null
 ```
 
 If exactly one user is listed and its `requiredActions` is `[ "VERIFY_EMAIL" ]`, set it verified
@@ -465,8 +467,8 @@ with that user's `id`; when other required actions are listed, keep them in the 
 
 ```shell
 dc exec -T keycloak /opt/keycloak/bin/kcadm.sh update users/d62af635-6023-419c-ac60-29cbc4072bd7 -r hookrelay \
-  -s emailVerified=true -s 'requiredActions=[]' --config /tmp/kcadm.config
-dc exec -T keycloak rm -f /tmp/kcadm.config
+  -s emailVerified=true -s 'requiredActions=[]' --config /tmp/kcadm.config </dev/null
+dc exec -T keycloak rm -f /tmp/kcadm.config </dev/null
 ```
 
 The user signs in again; the token's `email_verified` is `true`. Delete the temporary administrator.

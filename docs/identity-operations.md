@@ -321,7 +321,7 @@ a new one. Where SMTP is on, users reset through "Forgot password" themselves (i
    dc exec keycloak /opt/keycloak/bin/kcadm.sh config credentials --config /tmp/kcadm.config \
      --server http://localhost:8080 --realm master --user tmp-admin
    dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r hookrelay -q email=jane@example.com -q exact=true \
-     --fields id,username,email,enabled --config /tmp/kcadm.config
+     --fields id,username,email,enabled --config /tmp/kcadm.config </dev/null
    ```
 
 3. A lost password: set a temporary one. Generate it in the password manager (12 to 128
@@ -341,9 +341,9 @@ a new one. Where SMTP is on, users reset through "Forgot password" themselves (i
 
    ```shell
    dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users/d62af635-6023-419c-ac60-29cbc4072bd7/credentials -r hookrelay \
-     --fields id,type,userLabel --config /tmp/kcadm.config
+     --fields id,type,userLabel --config /tmp/kcadm.config </dev/null
    dc exec -T keycloak /opt/keycloak/bin/kcadm.sh delete users/d62af635-6023-419c-ac60-29cbc4072bd7/credentials/1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d \
-     -r hookrelay --config /tmp/kcadm.config
+     -r hookrelay --config /tmp/kcadm.config </dev/null
    ```
 
 5. End the user's other sessions in the admin console (Users, the user, Sessions, "Sign out"), delete

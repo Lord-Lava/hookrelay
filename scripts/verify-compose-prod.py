@@ -417,6 +417,10 @@ FRONTEND_ENVIRONMENT = {'HOOKRELAY_BACKEND_INTERNAL_URL': 'http://backend:8080',
 HOST_VARIABLES = ('HOOKRELAY_PUBLIC_HOST', 'HOOKRELAY_AUTH_HOST', 'HOOKRELAY_DASHBOARD_HOST')
 KEYCLOAK_COMMAND = ['--config-file=/run/secrets/keycloak.conf', 'start', '--optimized', '--import-realm']
 KEYCLOAK_TMPFS = ('/tmp', '/opt/keycloak/data/tmp', '/opt/keycloak/data/transaction-logs')
+# The image has no directory at these paths, so after a stop and start Docker mounts them owned by root
+# with mode 0755 unless the mount names Keycloak's user (seen on staging, 2026-12-28).
+KEYCLOAK_OWNED_TMPFS = KEYCLOAK_TMPFS[1:]
+KEYCLOAK_TMPFS_OWNER = {'uid=1000', 'mode=0700'}
 KEYCLOAK_ENVIRONMENT = {'KC_DB_URL': 'jdbc:postgresql://postgres:5432/keycloak', 'KC_DB_USERNAME': 'keycloak',
                         'KC_HOSTNAME_ADMIN': 'http://localhost:8081', 'KC_HOSTNAME_STRICT': 'true',
                         'KC_HOSTNAME_BACKCHANNEL_DYNAMIC': 'true', 'KC_HTTP_ENABLED': 'true',
@@ -972,10 +976,13 @@ def check_keycloak(config):
         problem('keycloak root filesystem is writable')
     if keycloak.get('ports'):
         problem(f'keycloak publishes {keycloak.get("ports")}')
-    mounted = {str(entry).split(':', 1)[0] for entry in keycloak.get('tmpfs') or []}
+    mounted = {path: set(options.split(',')) for path, _, options in
+               (str(entry).partition(':') for entry in keycloak.get('tmpfs') or [])}
     for path in KEYCLOAK_TMPFS:
         if path not in mounted:
             problem(f'keycloak has no tmpfs at {path}')
+        elif path in KEYCLOAK_OWNED_TMPFS and not KEYCLOAK_TMPFS_OWNER <= mounted[path]:
+            problem(f'keycloak mounts {path} without uid=1000 and mode=0700: it is not writable after a stop and start')
     environment = environment_of(keycloak)
     for variable, value in KEYCLOAK_ENVIRONMENT.items():
         if environment.get(variable) != value:

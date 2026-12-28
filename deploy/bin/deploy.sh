@@ -1305,6 +1305,10 @@ if [ "${BASH_SOURCE[0]}" != "$0" ]; then
 	return 0
 fi
 
+# No step reads standard input, but Compose's exec -T forwards it: when the caller is a script piped into
+# `bash -s`, deploy.sh would take the rest of that script (staging load trial of 2026-12-28).
+exec </dev/null
+
 [ "$(id -u)" -eq 0 ] || fail "run as root: the secrets directory is readable by root only"
 [ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}" ] ||
 	fail "unset DOCKER_HOST and DOCKER_CONTEXT: deploy.sh checks this host's secrets and firewall and deploys to this host's Docker"

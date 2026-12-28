@@ -160,12 +160,12 @@ psql_app() { compose exec -T postgres psql -U postgres -d hookrelay -At -v ON_ER
    \unset superuser_password
    SQL
    # every timeline history file of pg_wal into the repository, then the new timeline's file read back
-   compose exec -T postgres bash -c 'cd "$PGDATA/pg_wal" && for file in *.history; do [ -e "$file" ] || continue; pgbackrest --stanza=hookrelay archive-push "$PGDATA/pg_wal/$file" && echo "pushed $file"; done'
-   timeline=$(compose exec -T postgres psql --no-psqlrc -U postgres -d hookrelay -At -c 'SELECT timeline_id FROM pg_control_checkpoint()')
-   compose exec -T postgres bash -c 'pgbackrest --stanza=hookrelay archive-get "$1" /tmp/history-check && cmp "$PGDATA/pg_wal/$1" /tmp/history-check && echo "read back $1"; status=$?; rm -f /tmp/history-check; exit $status' bash "$(printf '%08X.history' "$timeline")"
-   scripts/backup/pgbackrest.sh check
-   compose exec -T postgres psql --no-psqlrc -U postgres -d hookrelay -At -c 'SELECT last_archived_wal, last_failed_wal FROM pg_stat_archiver'
-   scripts/backup/pgbackrest.sh backup full
+   compose exec -T postgres bash -c 'cd "$PGDATA/pg_wal" && for file in *.history; do [ -e "$file" ] || continue; pgbackrest --stanza=hookrelay archive-push "$PGDATA/pg_wal/$file" && echo "pushed $file"; done' </dev/null
+   timeline=$(compose exec -T postgres psql --no-psqlrc -U postgres -d hookrelay -At -c 'SELECT timeline_id FROM pg_control_checkpoint()' </dev/null)
+   compose exec -T postgres bash -c 'pgbackrest --stanza=hookrelay archive-get "$1" /tmp/history-check && cmp "$PGDATA/pg_wal/$1" /tmp/history-check && echo "read back $1"; status=$?; rm -f /tmp/history-check; exit $status' bash "$(printf '%08X.history' "$timeline")" </dev/null
+   scripts/backup/pgbackrest.sh check </dev/null
+   compose exec -T postgres psql --no-psqlrc -U postgres -d hookrelay -At -c 'SELECT last_archived_wal, last_failed_wal FROM pg_stat_archiver' </dev/null
+   scripts/backup/pgbackrest.sh backup full </dev/null
    ```
 
    Expected: `pushed 0000000N.history` for each history file and `read back 0000000N.history` for
