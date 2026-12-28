@@ -1,0 +1,24 @@
+---
+title: v0.4.3
+description: Changes in release v0.4.3.
+since: 0.4.3
+release: v0.4.3
+contractVersion: 0.2.0
+slug: changelog/v0.4.3
+---
+
+Contract version `0.2.0`: the documented requests, responses, statuses and headers are unchanged.
+
+## Fixed
+
+- While the service's database is slow, API requests of one project no longer wait for each other to be
+  counted against the request limit. That wait could use up the database connections and cause `503` answers
+  for other projects too. Some requests can still be answered `503` while the database is slow.
+- A short shortage of database connections no longer makes the public edge answer `503` to every request
+  until its next check.
+- On a phone, the dashboard no longer breaks the names of API keys and the descriptions of endpoints inside
+  ordinary words, and no longer shows an empty band under the top bar on short pages.
+
+## Security
+
+- The dashboard's web framework is updated to a release that fixes published vulnerabilities.
