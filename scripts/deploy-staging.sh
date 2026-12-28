@@ -41,9 +41,11 @@ readonly REPO="Lord-Lava/hookrelay"
 # its pinned commit on GitHub (a moved tag is refused). v0.3.2 was pinned from main's merge of #120
 # before or as its tag was pushed; v0.4.0 is f890e6faef2fa1ca288ef735437facb7d923c0c1, the merge of
 # #133 that its annotated tag points to; v0.4.1 is 3a9a89e4cfa2caef36c472343b0e2232d67812ef, the commit its annotated tag points to
-# (game day 3's candidate). Before a run, the maintainer confirms the candidate's and N-1's entries
+# (game day 3's candidate); v0.4.2 is bc62781cbc9cf780bc4aefd88d66924824995280 (N-1 of the next game day)
+# and v0.4.3 is 65194f8df59c4786439733ace07385b94a91750b (its candidate), the commits their annotated tags
+# point to. Before a run, the maintainer confirms the candidate's and N-1's entries
 # against the pushed tags,
-#   git fetch --tags origin && git rev-parse 'v0.4.0^{commit}' 'v0.4.1^{commit}'
+#   git fetch --tags origin && git rev-parse 'v0.4.2^{commit}' 'v0.4.3^{commit}'
 # and, if they differ, corrects the entry in a reviewed change instead of running
 # (staging-deployment.md, "The release table"; test_deploy_staging.py compares every entry with its
 # local tag).
@@ -53,10 +55,12 @@ readonly RELEASE_TABLE=(
   v0.3.2=071beb8c7df6e7165181af8d6c3092c452a06655
   v0.4.0=f890e6faef2fa1ca288ef735437facb7d923c0c1
   v0.4.1=3a9a89e4cfa2caef36c472343b0e2232d67812ef
+  v0.4.2=bc62781cbc9cf780bc4aefd88d66924824995280
+  v0.4.3=65194f8df59c4786439733ace07385b94a91750b
 )
-# The checkpoints that belong to one candidate (its assets, checkout, environment file and
+# The checkpoints that belong to one candidate (its assets, checkout, environment file, receiver and
 # deployment); every other section's result carries over to a later candidate.
-readonly CANDIDATE_STEPS=(06 07 11 13)
+readonly CANDIDATE_STEPS=(06 07 11 12 13)
 readonly STAGING_RG="hookrelay-staging"
 readonly APP_VM="hr-staging"
 readonly RECEIVER_VM="hr-staging-receiver"
@@ -118,13 +122,16 @@ Options:
   --status   Show local checkpoints and the last UTC event.
   --resume   Resume from the first section without a successful checkpoint (default).
   --recover-boot  Explicit operator-assisted recovery after a VM reboot.
-  --upgrade       Move a host deployed with an earlier candidate of the release table to RC: §6 (RC's
+  --upgrade       Move a host deployed with an earlier candidate of the release table to RC: a fresh
+                  dump of the databases, Keycloak's included (the host must be unlocked), §6 (RC's
                   and N1's assets and signatures), §7 (checkout), §11 (the environment file's four image
-                  lines, and staging's email settings when RC adds them; nothing else changes), §13
-                  (firewall reload, the store with resend-api-key when RC turns email on, unlock, deploy,
+                  lines, and staging's email settings when RC adds them; nothing else changes), §12 (the
+                  receiver's Compose project from RC's checkout, with three smoke requests), §13
+                  (firewall reload, Docker's drop-in, the store with resend-api-key when RC turns email on, unlock, deploy,
                   egress and email-provider checks when RC sends email, §13 assertions).
-                  The other sections' checkpoints carry over; the earlier candidate's §6, §7, §11 and §13
-                  move to superseded/<tag>. Resumable; run --recheck 13 afterwards.
+                  The other sections' checkpoints carry over; the earlier candidate's §6, §7, §11, §12 and §13
+                  move to superseded/<tag>. Resumable; do the release's manual steps and
+                  run --recheck 13 afterwards.
   --recheck 13    Re-run only §13's read-only assertions on the started, unlocked host. Changes no
                   deployment state and no checkpoint; only the result is logged.
   --revoke-drill  After an interrupted §19 (the private drill-policy-name marker remains): revoke
@@ -465,7 +472,8 @@ verify_local_identities() {
 #                  deployment (--recheck 13 changes nothing);
 #   operator-ip-check, operator-ip-write
 #                  only the operator address differs from the deployment's inputs (neither the
-#                  candidate nor the store, which the game day may have rotated, is one of them); write
+#                  candidate nor the store and the host identity, which the game day may have rotated,
+#                  is one of them); write
 #                  records the address and changes nothing else;
 #   revoke         --revoke-drill: the deployment's inputs match except the candidate and the store (a
 #                  drill policy belongs to the storage account, and --upgrade refuses until it is
@@ -503,6 +511,10 @@ current = {
 }
 # The reply-to mailbox belongs to the candidate: empty for one without email (v0.3.x), set from v0.4.0.
 CANDIDATE = ("rc", "n1", "rc_commit", "n1_commit", "schema", "email_reply_to")
+# What the game day and its P11 cleanup rotate: the store, and the host identity with its recipient. An
+# upgrade records the current ones; assert_upgrade_hosts proves over SSH that the host's store is
+# HR_STAGING_STORE_FILE, whose recipients are exactly the current two (validate_store).
+ROTATED = ("store_sha256", "host_recipient")
 # A state recorded before an input existed: its value then (a v0.3.x state has no email settings).
 LEGACY = {"email_reply_to": ""}
 different = "deployment state belongs to different inputs; do not reuse it. Choose a new GD_LOCAL after investigating."
@@ -561,7 +573,7 @@ elif mode in ("operator-ip-check", "operator-ip-write"):
     old = load("no deployment manifest; nothing to update")
     if old.get("operator_ip") == operator_ip:
         raise SystemExit("the deployment state already records this operator address")
-    skip = CANDIDATE + ("operator_ip", "store_sha256")
+    skip = CANDIDATE + ROTATED + ("operator_ip",)
     if inputs(old, skip) != inputs(current, skip):
         raise SystemExit("inputs other than the operator address differ from the deployment state; refusing the update")
     if mode == "operator-ip-write":
@@ -593,15 +605,15 @@ elif mode in ("upgrade-check", "upgrade-begin"):
         raise SystemExit("HR_EMAIL_REPLY_TO is not the reply-to mailbox the deployment recorded; an upgrade keeps it: "
                          "set HR_EMAIL_REPLY_TO to the recorded mailbox (changing it is a separate, reviewed edit of the "
                          "host's environment file)")
-    # The store may have been rotated since (the game day): the host must hold this one (checked over
-    # SSH before any change), and the upgrade records it.
-    if inputs(old, CANDIDATE + ("store_sha256",)) != inputs(current, CANDIDATE + ("store_sha256",)):
+    if inputs(old, CANDIDATE + ROTATED) != inputs(current, CANDIDATE + ROTATED):
         raise SystemExit(different)
     if mode == "upgrade-check":
         print("begin")
     else:
         origin = {"rc": previous, "rc_commit": old.get("rc_commit"), "n1": old.get("n1"), "n1_commit": old.get("n1_commit"),
                   "store_sha256": old.get("store_sha256")}
+        if old.get("host_recipient") != host_recipient:
+            origin["host_recipient"] = old.get("host_recipient")
         started = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         write(dict(current, history=old.get("history", []), upgrade={"from": origin, "started_at": started}))
 elif mode == "upgrade-complete":
@@ -639,10 +651,11 @@ plan() {
 §21  Final host security, egress, resource and health checks
 Not included: §22 lock/deallocate; game-day GD-1..GD-7 and identity scenarios.
 
---upgrade (a host deployed with an earlier candidate): §6, §7, §11 (the four image lines, and the
-email settings when RC adds them) and §13 (firewall reload, the store with resend-api-key when RC
+--upgrade (a host deployed with an earlier candidate, started and unlocked): a fresh dump of the
+databases, §6, §7, §11 (the four image lines, and the
+email settings when RC adds them), §12 (the receiver from RC's checkout) and §13 (firewall reload, Docker's drop-in, the store with resend-api-key when RC
 turns email on, unlock, deploy, egress and email-provider checks when RC sends email, §13
-assertions) for RC; then run --recheck 13.
+assertions) for RC; then the release's manual steps and --recheck 13.
 PLAN
 }
 
@@ -1293,13 +1306,13 @@ if sorted(settings)!=expected:
 checks={
  "HOOKRELAY_BACKUP_AZURE_ACCOUNT":account, "HOOKRELAY_DUMP_RECIPIENT":recipient,
  "ACME_EMAIL":email, "HOOKRELAY_ENVIRONMENT":"staging", "HOOKRELAY_ALERT_RECEIVER":"private",
- "KEYCLOAK_SMTP_ENABLED":"false", "HOOKRELAY_PG_VOLUME":"hookrelay-prod_postgres_data",
+ "KEYCLOAK_SMTP_ENABLED":"false",
  "HOOKRELAY_HOST_NAME":"hr-staging", "RETENTION_ENABLED":"false", "HOOKRELAY_CONSOLE_ENABLED":"true"
 }
 from pathlib import Path
 for key, filename in {"HOOKRELAY_IMAGE":"image-digest.txt", "HOOKRELAY_POSTGRES_IMAGE":"postgres-image-digest.txt", "HOOKRELAY_FRONTEND_IMAGE":"frontend-image-digest.txt", "KEYCLOAK_IMAGE":"keycloak-image-digest.txt"}.items():
     checks[key]=(Path(release)/filename).read_text().strip()
-checks.update(HOOKRELAY_PUBLIC_HOST="api.staging.hook-relay.dev", HOOKRELAY_AUTH_HOST="auth.staging.hook-relay.dev", HOOKRELAY_DASHBOARD_HOST="app.staging.hook-relay.dev", HOOKRELAY_SECRETS_DIR="/run/hookrelay/secrets", HOOKRELAY_RUNTIME_DIR="/etc/hookrelay/runtime", FANOUT_ENABLED="true", FANOUT_ROLLOUT_REVIEWED="true", DELIVERY_DISPATCHER_ENABLED="true", SIGNING_KEY_VERSION="v1", SIGNING_REENCRYPT_ON_STARTUP="false", SIGNING_VERIFY_ON_STARTUP="false", HOOKRELAY_PGBACKREST_REPO_PATH="", HOOKRELAY_INSTANCE_ID="staging-1", DB_POOL_MAX_SIZE="24", KEYCLOAK_SMTP_PORT="587")
+checks.update(HOOKRELAY_PUBLIC_HOST="api.staging.hook-relay.dev", HOOKRELAY_AUTH_HOST="auth.staging.hook-relay.dev", HOOKRELAY_DASHBOARD_HOST="app.staging.hook-relay.dev", HOOKRELAY_SECRETS_DIR="/run/hookrelay/secrets", HOOKRELAY_RUNTIME_DIR="/etc/hookrelay/runtime", FANOUT_ENABLED="true", FANOUT_ROLLOUT_REVIEWED="true", DELIVERY_DISPATCHER_ENABLED="true", SIGNING_REENCRYPT_ON_STARTUP="false", SIGNING_VERIFY_ON_STARTUP="false", HOOKRELAY_PGBACKREST_REPO_PATH="", HOOKRELAY_INSTANCE_ID="staging-1", DB_POOL_MAX_SIZE="24", KEYCLOAK_SMTP_PORT="587")
 empty=["HOOKRELAY_ALERT_SMTP_HOST","HOOKRELAY_ALERT_SMTP_PORT","HOOKRELAY_ALERT_SMTP_FROM",
        "HOOKRELAY_ALERT_SMTP_TO","HOOKRELAY_ALERT_SMTP_USERNAME","KEYCLOAK_SMTP_HOST",
        "KEYCLOAK_SMTP_FROM","KEYCLOAK_SMTP_USER"]
@@ -1310,6 +1323,9 @@ if has_email:
     checks.update(HOOKRELAY_EMAIL_ENABLED="true", HOOKRELAY_EMAIL_FROM_ADDRESS=sender, HOOKRELAY_EMAIL_REPLY_TO=reply_to,
                   HOOKRELAY_EMAIL_BUDGET_DAILY=daily, HOOKRELAY_EMAIL_BUDGET_MONTHLY=monthly)
     empty+=["HOOKRELAY_EMAIL_FROM_NAME","KEYCLOAK_SMTP_REPLY_TO"]
+# What a game day changes for good: GD-4's restored volume (restore-host.sh's name) and GD-6's key version.
+for k,pattern in {"HOOKRELAY_PG_VOLUME":r"hookrelay-prod_postgres_data(-\d{8}T\d{6}Z)?", "SIGNING_KEY_VERSION":r"v[1-9]\d{0,3}"}.items():
+    if not re.fullmatch(pattern,settings.get(k,"")): raise SystemExit(f"{k} does not match approved staging value")
 for k,v in checks.items():
     if settings.get(k)!=v: raise SystemExit(f"{k} does not match approved staging value")
 for k in empty:
@@ -1431,6 +1447,12 @@ available=$(awk '/^Mem:/ {print $7}' < <(free -m))
 [ "$available" -ge 200 ] || { echo "receiver has less than 200 MiB available" >&2; exit 1; }
 free -m
 docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}'
+# Caddy runs with the checkout's CPU limit, if it has one (v0.4.2 on), not with one set by hand.
+cpus=$(docker compose --env-file deploy/staging-receiver/.env -f deploy/staging-receiver/compose.yml config --format json |
+  python3 -I -c 'import json,sys; c=json.load(sys.stdin)["services"]["caddy"].get("deploy",{}).get("resources",{}).get("limits",{}).get("cpus"); print(round(float(c)*1e9) if c else 0)')
+caddy=$(docker compose --env-file deploy/staging-receiver/.env -f deploy/staging-receiver/compose.yml ps -q caddy)
+actual=$(docker inspect --format '{{.HostConfig.NanoCpus}}' "$caddy")
+[ "$cpus" = 0 ] || [ "$actual" = "$cpus" ] || { echo "the receiver's Caddy runs with NanoCpus=$actual, not the checkout's $cpus" >&2; exit 1; }
 REMOTE
   wait_for_verified_https "$RECEIVER_HOST"
   local result smoke
@@ -1503,14 +1525,16 @@ REMOTE
 # §13's assertions (runbook section 13), read-only so that --recheck 13 can repeat them on a live
 # host. Every check runs and prints one PASS or FAIL line; any FAIL fails the script. Each check
 # fails explicitly (no errexit inside `if`), and the output holds versions, status lines, counts
-# and fixed messages, never an environment value or a secret. $1 is the candidate's pinned commit.
+# and fixed messages, never an environment value or a secret. The script gets the candidate's pinned
+# commit and $1: "recheck" for --recheck 13, which also checks the release's manual Keycloak step (v0.4.3:
+# configure-realm.sh once after deploy.sh), not yet possible right after the deployment.
 verify_section13() {
-  local commit
+  local commit phase=${1:-deploy}
   commit=$(pinned_commit "$RC")
-  remote_script "$APP_VM" "$commit" <<'REMOTE'
+  remote_script "$APP_VM" "$commit" "$phase" <<'REMOTE'
 set -uo pipefail
 unset PYTHONOPTIMIZE
-release_commit=${1:?}
+release_commit=${1:?} phase=${2:-deploy}
 cd /opt/hookrelay || exit 1
 compose() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml -f deploy/compose.alert-private.yml "$@"; }
 fails=0
@@ -1655,6 +1679,28 @@ c_release_pins() {
   done
   echo "checkout at the release commit and clean; backend, postgres, keycloak, frontend run the pinned images"
 }
+c_caddy_cpu() {
+  # The checkout's CPU limit (v0.4.2 on), applied by the deployment and not left to `docker update`.
+  local limit id actual
+  limit=$(compose config --format json | python3 -I -c 'import json,sys
+c=json.load(sys.stdin)["services"]["caddy"].get("deploy",{}).get("resources",{}).get("limits",{}).get("cpus")
+print(round(float(c)*1e9) if c else 0)') || return 1
+  [ "$limit" != 0 ] || { echo "this release sets no CPU limit for Caddy"; return 0; }
+  id=$(compose ps -q caddy) || return 1
+  [ -n "$id" ] || { echo "caddy is not running"; return 1; }
+  actual=$(docker inspect --format '{{.HostConfig.NanoCpus}}' "$id") || return 1
+  [ "$actual" = "$limit" ] || { echo "Caddy runs with NanoCpus=$actual, the release sets $limit"; return 1; }
+  echo "NanoCpus=$actual, as the release sets it"
+}
+c_keycloak_admin() {
+  local url row
+  url=$(sed -n 's/^readonly admin_console_url=//p' deploy/keycloak/bin/configure-realm.sh) || return 1
+  [ -n "$url" ] || { echo "this release has no manual Keycloak step"; return 0; }
+  row=$(compose exec -T postgres psql -U postgres -d keycloak -At -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM user_entity u JOIN realm r ON r.id = u.realm_id WHERE r.name = 'master' AND u.username = 'tmp-admin'), (SELECT a.value FROM realm_attribute a JOIN realm r ON r.id = a.realm_id WHERE r.name = 'master' AND a.name = 'frontendUrl')") || return 1
+  [ "${row%%|*}" = 0 ] || { echo "the temporary administrator tmp-admin still exists"; return 1; }
+  [ "${row#*|}" = "$url" ] || { echo "realm master has no frontend URL $url: configure-realm.sh has not run since the upgrade"; return 1; }
+  echo "realm master uses $url; no temporary administrator"
+}
 check deploy-check       c_deploy_check
 check flyway             c_flyway
 check keycloak-realm     c_realm
@@ -1673,6 +1719,8 @@ check compose-profiles   c_compose_profiles
 check spring-profile     c_spring_profile
 check amtool-heartbeat   c_amtool_heartbeat
 check release-pins       c_release_pins
+check caddy-cpu          c_caddy_cpu
+if [ "$phase" = recheck ]; then check keycloak-admin c_keycloak_admin; fi
 date -u '+checked at %Y-%m-%dT%H:%M:%SZ'
 if [ "$fails" = 0 ]; then echo 'SECTION 13: ALL PASS'; else echo "SECTION 13: $fails FAILED"; exit 1; fi
 REMOTE
@@ -1864,6 +1912,8 @@ backup_object_exists() {
   # Using a here-string avoids a SIGPIPE from grep's early success under pipefail.
   grep -Fxq -- "$1" <<< "$2"
 }
+# With arguments (an upgrade's Keycloak dump): $1 the PostgreSQL image whose pg_restore reads the dumps,
+# $2 the stamp that must be the newest one off the host.
 verify_logical_backups() {
   remote_script "$APP_VM" <<'REMOTE'
 set -euo pipefail
@@ -1879,6 +1929,7 @@ REMOTE
     --container-name "$CONTAINER_NAME" --prefix logical/ --auth-mode key --query '[].name' --output tsv)
   stamp=$(printf '%s\n' "$blobs" | sed -nE 's#^logical/hookrelay-([0-9]{8}T[0-9]{6}Z)\.dump\.age$#\1#p' | sort | tail -n 1)
   [[ "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || die "no encrypted HookRelay logical dump stamp found in Azure"
+  [ -z "${2:-}" ] || [ "$stamp" = "$2" ] || die "the newest logical dump off the host is of $stamp, not of $2"
   python3 -I - "$stamp" "$STATE_DIR/staging.env" <<'PYCODE'
 from datetime import datetime,timezone,timedelta
 import sys
@@ -1910,7 +1961,7 @@ allowed=required|{f'hookrelay-{stamp}.manifest.json',f'hookrelay-{stamp}.manifes
 assert required<=set(names)<=allowed and len(names)==len(set(names)),'unexpected logical checksum entries'
 PYCODE
   (cd "$check_dir" && sha_check "$check_dir/hookrelay-$stamp.sha256")
-  pg_image=$(cat "$GD_LOCAL/release-$RC/postgres-image-digest.txt")
+  pg_image=${1:-$(cat "$GD_LOCAL/release-$RC/postgres-image-digest.txt")}
   pg_restore_list_command "$pg_image"
   for db in hookrelay keycloak; do
     # Drain the stream even if pg_restore only needs its header: age must authenticate all bytes.
@@ -2321,7 +2372,9 @@ assert_live_prereqs() {
   if is_done 11; then
     make_env_file
     [ "$(ssh -n "$APP_VM" 'sudo -n sha256sum /opt/hookrelay/deploy/.env.prod | cut -d" " -f1')" = "$(sha_file "$STATE_DIR/staging.env")" ] || die "remote environment changed; refuses to run after game-day mutation"
-    ssh -n "$APP_VM" 'sudo -n docker volume inspect hookrelay-prod_postgres_data >/dev/null'
+    local volume
+    volume=$(sed -n 's/^HOOKRELAY_PG_VOLUME=//p' "$STATE_DIR/staging.env")   # its form: validate_env_file
+    ssh -n "$APP_VM" "sudo -n docker volume inspect '$volume' >/dev/null"
   fi
   if is_done 13 && [ "${1:-}" != persistent ]; then
     ssh -n "$APP_VM" 'sudo -n /opt/hookrelay/deploy/bin/deploy.sh --check && sudo -n /opt/hookrelay/deploy/bin/host-state.py status | grep "^host: unlocked"'
@@ -2380,7 +2433,7 @@ recheck_section13() {
   CURRENT_STEP=recheck-13
   event recheck-13 STARTED
   note "§13 re-verification (read-only; no checkpoint changes)"
-  verify_section13
+  verify_section13 recheck
   event recheck-13 PASS
   CURRENT_STEP=""
   printf '\n§13 re-verification passed. No checkpoint or deployment state was changed.\n'
@@ -2391,15 +2444,16 @@ recheck_section13() {
 # and N1's assets, digests, signatures and attestations), §7 (the checkout of RC's pinned commit on both
 # hosts and its digest files), §11 (the environment file with its four image lines changed: no
 # release from v0.3.0 to v0.3.2 adds, removes or changes another key or a secret, their notes; from
-# v0.4.0 on, the seven email settings are added once, as v0.4.0's mandatory steps require) and §13
-# (the checkout's firewall reloaded; for an upgrade that turns email on, the store with resend-api-key
-# installed after the checkout; the normal unlock and deployment; for a candidate that sends email,
+# v0.4.0 on, the seven email settings are added once, as v0.4.0's mandatory steps require), §12 (the
+# receiver's own Compose project, from RC's checkout) and §13
+# (the checkout's firewall reloaded and its Docker drop-in installed; for an upgrade that turns email
+# on, the store with resend-api-key installed after the checkout; the normal unlock and deployment; for a candidate that sends email,
 # verify-egress.sh and the backend's probe of api.resend.com:443; §13's assertions for RC). Every
 # other section's checkpoint carries over: the host, its firewall configuration, the store's other
-# entries, the receiver, Keycloak, the backups, the drill and the synthetic tenants do not depend on
+# entries, Keycloak's realm, the backups, the drill and the synthetic tenants do not depend on
 # the candidate. v0.4.1's mandatory step (HOOKRELAY_DELIVERY_RETRY_SCHEDULE) never applies: that key is
 # not in the example, so the environment file cannot set it.
-# The earlier candidate's §6, §7, §11 and §13 checkpoints move to superseded/<tag> before the manifest
+# The earlier candidate's §6, §7, §11, §12 and §13 checkpoints move to superseded/<tag> before the manifest
 # names RC, so the state never holds checkpoints of two candidates; while the upgrade is in progress
 # every mode except --upgrade and --update-operator-ip refuses the state. Resumable at any point.
 # A reboot since the deployment is expected (auto-shutdown): this run's own boots are guarded, and the
@@ -2448,8 +2502,9 @@ guard_upgrade_boots() {
 
 # Read-only, before the upgrade changes anything ($1 begin or resume): both checkouts clean and at the
 # previous candidate's pinned commit or at RC's (RC's only once the upgrade's own §7 is checkpointed);
-# the host's store is HR_STAGING_STORE_FILE; its environment file is the deployment's recorded one, or
-# the upgraded one an interrupted §11 built.
+# the host's store is HR_STAGING_STORE_FILE; its environment file is the deployment's recorded one, the
+# upgraded one an interrupted §11 built, or, before the upgrade begins, the recorded one with the game
+# day's two lasting changes (reconcile_recorded_env).
 assert_upgrade_hosts() {
   local phase=$1 commit host head dirty env_sha checked_out=0
   commit=$(pinned_commit "$RC")
@@ -2480,9 +2535,70 @@ assert_upgrade_hosts() {
     fi
   fi
   env_sha=$(ssh -n "$APP_VM" 'sudo -n sha256sum /opt/hookrelay/deploy/.env.prod | cut -d" " -f1')
-  [ "$env_sha" = "$(sha_file "$STATE_DIR/staging.env")" ] ||
-    { [ -f "$STATE_DIR/staging.env.next" ] && [ "$env_sha" = "$(sha_file "$STATE_DIR/staging.env.next")" ]; } ||
-    die "the host's environment file is not the one the deployment recorded (changed since, for example by a game-day exercise); reconcile it before --upgrade"
+  rm -f "$STATE_DIR/staging.env.reconciled"
+  if [ "$env_sha" = "$(sha_file "$STATE_DIR/staging.env")" ]; then return 0; fi
+  if [ -f "$STATE_DIR/staging.env.next" ] && [ "$env_sha" = "$(sha_file "$STATE_DIR/staging.env.next")" ]; then return 0; fi
+  [ "$phase" = begin ] || die "the host's environment file is neither the one the deployment recorded nor the upgraded one; investigate"
+  reconcile_recorded_env "$env_sha"
+}
+
+# Read-only on the host. A game day changes two lines of the environment file for good: GD-4's restore
+# names a new PostgreSQL volume (restore-host.sh) and GD-6 a new signing key version. $1 is the SHA-256 of
+# the host's file: it must be exactly the recorded file with the host's values of these two lines, so any
+# other change is still refused. The result waits in staging.env.reconciled until the operator confirms it
+# (adopt_reconciled_env). Neither value is a secret.
+reconcile_recorded_env() {
+  local host_sha=$1 values built="$STATE_DIR/staging.env.reconciled"
+  values=$(remote_script "$APP_VM" <<'REMOTE'
+set -euo pipefail
+unset PYTHONOPTIMIZE
+file=/opt/hookrelay/deploy/.env.prod
+setting() {
+  [ "$(grep -c "^$1=" "$file")" = 1 ] || { echo "$1 is not set exactly once on the host" >&2; exit 1; }
+  sed -n "s/^$1=//p" "$file"
+}
+version=$(setting SIGNING_KEY_VERSION)
+volume=$(setting HOOKRELAY_PG_VOLUME)
+[[ "$version" =~ ^v[1-9][0-9]{0,3}$ ]] || { echo "SIGNING_KEY_VERSION on the host is not a key version" >&2; exit 1; }
+[[ "$volume" =~ ^hookrelay-prod_postgres_data(-[0-9]{8}T[0-9]{6}Z)?$ ]] || { echo "HOOKRELAY_PG_VOLUME on the host is neither the original volume nor a restored one" >&2; exit 1; }
+mountpoint=$(docker volume inspect --format '{{.Mountpoint}}' "$volume")
+[[ "$mountpoint" == /srv/hookrelay-data/docker/volumes/* ]] || { echo "the PostgreSQL volume is not on the data disk" >&2; exit 1; }
+if [ "$volume" != hookrelay-prod_postgres_data ]; then
+  creator=$(docker volume inspect --format '{{index .Labels "com.hookrelay.restore.created-by"}}' "$volume")
+  [ "$creator" = restore-host.sh ] || { echo "restore-host.sh did not create the PostgreSQL volume" >&2; exit 1; }
+fi
+printf '%s %s\n' "$version" "$volume"
+REMOTE
+  ) || die "could not read the settings a game day changes from the host"
+  [[ "$values" =~ ^v[1-9][0-9]{0,3}\ hookrelay-prod_postgres_data(-[0-9]{8}T[0-9]{6}Z)?$ ]] || die "unexpected settings from the host"
+  (umask 077 && sed -e "s/^SIGNING_KEY_VERSION=.*/SIGNING_KEY_VERSION=${values% *}/" \
+    -e "s/^HOOKRELAY_PG_VOLUME=.*/HOOKRELAY_PG_VOLUME=${values#* }/" "$STATE_DIR/staging.env" > "$built")
+  [ "$(sha_file "$built")" = "$host_sha" ] || {
+    rm -f "$built"
+    die "the host's environment file is not the one the deployment recorded, also not with the host's PostgreSQL volume and signing key version (changed since, for example by a game-day exercise); reconcile it before --upgrade"
+  }
+}
+
+# The operator confirms what the host shows of the game day since the deployment, once, before anything
+# changes.
+confirm_game_day_changes() {
+  local found="" file="$STATE_DIR/staging.env.reconciled"
+  if [ -f "$file" ]; then
+    found=" its environment file has $(sed -n 's/^SIGNING_KEY_VERSION=/signing key version /p' "$file") and $(sed -n 's/^HOOKRELAY_PG_VOLUME=/PostgreSQL volume /p' "$file") (nothing else differs from the recorded file);"
+  fi
+  if [ "$(manifest_field host_recipient)" != "$HR_STAGING_HOST_RECIPIENT" ]; then
+    found+=" its store is encrypted to another host identity than the recorded one, and HR_STAGING_HOST_AGEKEY is that identity;"
+  fi
+  [ -z "$found" ] || confirm "hr-staging changed since the deployment was recorded:$found confirm that the last game day and its cleanup did this (its evidence record). The upgrade records it."
+}
+
+adopt_reconciled_env() {
+  local file="$STATE_DIR/staging.env.reconciled" kept="$STATE_DIR/superseded/$UPGRADE_FROM/staging.env.deployed"
+  [ -f "$file" ] || return 0
+  [ ! -L "$file" ] || die "symlinked environment record refused"
+  superseded_dir "$UPGRADE_FROM"
+  if [ ! -e "$kept" ]; then install -m 0600 "$STATE_DIR/staging.env" "$kept"; fi
+  mv -f "$file" "$STATE_DIR/staging.env"
 }
 
 # The shape of an encrypted store: a SHA-256 of its entry names (without the names given after the file)
@@ -2586,6 +2702,82 @@ printf 'encrypted store with resend-api-key installed and hash verified\n'
 REMOTE
 }
 
+# v0.4.2's mandatory step, for every upgrade: a logical dump of the databases (Keycloak's among them)
+# before Keycloak's image changes. A new Keycloak changes its schema at its first start, and the earlier
+# one is not supported on it, so without the dump there is no way back (keycloak-operations.md, "Upgrade" and
+# "Rollback"). The dump is the scheduled job's own (encrypted to HOOKRELAY_DUMP_RECIPIENT, uploaded), run
+# now, while the earlier Keycloak runs; then §18's checks read it off the host with the earlier
+# PostgreSQL image, and the state records it. $1 is begin or resume. On a resume a new dump is taken only
+# while the earlier Keycloak still runs. Once its container has another image, or is not the only one (an
+# interrupted recreation), only the recorded dump counts: a dump of the changed schema is no way back. A
+# locked host cannot dump: exit 75, unless this upgrade recorded one. The operator confirms the use of a
+# recorded dump older than 24 hours.
+require_keycloak_dump() {
+  local phase=$1 env_file="$STATE_DIR/staging.env" marker="$STATE_DIR/keycloak-dump"
+  local keycloak postgres recorded stamp=none sha=none result status=0
+  if [ "$phase" = resume ]; then
+    if [ -f "$STATE_DIR/superseded/$UPGRADE_FROM/staging.env" ]; then env_file="$STATE_DIR/superseded/$UPGRADE_FROM/staging.env"; fi
+    [ ! -L "$marker" ] || die "symlinked dump record refused"
+    recorded=$(cat "$marker" 2>/dev/null || true)
+    if [[ "$recorded" =~ ^(v[0-9.]+)\ ([0-9]{8}T[0-9]{6}Z)\ ([0-9a-f]{64})$ ]] && [ "${BASH_REMATCH[1]}" = "$UPGRADE_FROM" ]; then
+      stamp=${BASH_REMATCH[2]} sha=${BASH_REMATCH[3]}
+    fi
+  fi
+  keycloak=$(sed -n 's/^KEYCLOAK_IMAGE=//p' "$env_file")
+  [[ "$keycloak" =~ ^ghcr\.io/lord-lava/hookrelay-keycloak@sha256:[0-9a-f]{64}$ ]] || die "the recorded environment file names no Keycloak image"
+  result=$(remote_script "$APP_VM" "$keycloak" "$stamp" "$sha" <<'REMOTE'
+set -euo pipefail
+unset PYTHONOPTIMIZE
+cd /opt/hookrelay
+origin=$1 stamp=$2 sha=$3
+dir=/var/backups/hookrelay
+fail() { echo "$1" >&2; exit "${2:-1}"; }
+recorded_dump() {
+  local file="$dir/keycloak-$stamp.dump.age"
+  [ -f "$file" ] && [ ! -L "$file" ] && [ "$(sha256sum "$file" | cut -d ' ' -f 1)" = "$sha" ] ||
+    fail "the recorded pre-upgrade dump keycloak-$stamp.dump.age is missing or changed on the host"
+  echo "$stamp $sha"
+}
+id=$(docker ps --all --quiet --filter label=com.docker.compose.project=hookrelay-prod \
+  --filter label=com.docker.compose.service=keycloak --filter label=com.docker.compose.oneoff=False)
+image=none # an interrupted recreation can leave no container, or the earlier one and its replacement
+if [ -n "$id" ] && [ "$(wc -l <<< "$id")" -eq 1 ]; then image=$(docker inspect --format '{{.Config.Image}}' "$id"); fi
+state=$(deploy/bin/host-state.py status)
+# Every success ends at the script's last line: an `exit 0` would skip remote_script's completion token.
+if [ "$image" != "$origin" ]; then
+  [ "$stamp" != none ] || fail "the earlier release's Keycloak is not the only Keycloak container, and no dump from before is recorded: a dump taken now is no way back; escalate (keycloak-operations.md)"
+elif ! grep -q '^host: unlocked' <<< "$state"; then
+  [ "$stamp" != none ] || fail "the host is locked: PostgreSQL does not run, so no dump can be taken" 75
+else
+  [ "$(docker inspect --format '{{.State.Running}}' "$id")" = true ] || fail "the host is unlocked, but Keycloak does not run; investigate before the upgrade"
+  started=$(date -u +%Y%m%dT%H%M%SZ)
+  deploy/bin/host-state.py run logical-dump >&2 || fail "the logical dump failed (above)"
+  newest=$(find "$dir" -maxdepth 1 -type f -name 'keycloak-*.dump.age' -printf '%f\n' | sort | tail -n 1)
+  stamp=${newest#keycloak-} stamp=${stamp%.dump.age}
+  [[ "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] && [[ ! "$stamp" < "$started" ]] || fail "the job wrote no new dump of the database keycloak"
+  sha=$(sha256sum "$dir/$newest" | cut -d ' ' -f 1)
+  grep -qxF "$sha  $newest" "$dir/hookrelay-$stamp.sha256" || fail "the new Keycloak dump does not match its checksum file"
+fi
+recorded_dump
+REMOTE
+  ) || status=$?
+  if [ "$status" = 75 ] && { [ "$phase" = begin ] || ! is_done 07; }; then
+    die "the pre-upgrade dump of Keycloak's database needs the running stack: unlock $APP_VM with $UPGRADE_FROM (staging-deployment.md, \"Upgrading a deployed host\", has the command), then run --upgrade again"
+  fi
+  [ "$status" = 0 ] || die "no usable pre-upgrade dump of Keycloak's database; the upgrade goes no further (staging-deployment.md, \"Upgrading a deployed host\")"
+  [[ "$result" =~ ^([0-9]{8}T[0-9]{6}Z)\ [0-9a-f]{64}$ ]] || die "unexpected result of the dump check"
+  if [ "$result" != "$stamp $sha" ]; then
+    postgres=$(sed -n 's/^HOOKRELAY_POSTGRES_IMAGE=//p' "$env_file")
+    verify_logical_backups "$postgres" "${result%% *}"
+    printf '%s %s\n' "$UPGRADE_FROM" "$result" > "$marker.tmp"
+    chmod 0600 "$marker.tmp"
+    mv -f "$marker.tmp" "$marker"
+  elif python3 -I -c 'import sys; from datetime import datetime,timedelta,timezone as z; sys.exit(0 if datetime.now(z.utc)-datetime.strptime(sys.argv[1],"%Y%m%dT%H%M%SZ").replace(tzinfo=z.utc)>timedelta(hours=24) else 1)' "$stamp"; then
+    confirm "The recorded pre-upgrade dump of Keycloak's database is of $stamp, more than 24 hours ago. A return to $UPGRADE_FROM's Keycloak would lose the accounts and password changes made since. Go on with it?"
+  fi
+  printf "pre-upgrade dump of Keycloak's database: keycloak-%s.dump.age\n" "${result%% *}"
+}
+
 # §11 of an upgrade. The recorded file with the four image lines set to RC's verified digests and, when
 # RC sends email and the recorded file has no email settings yet, staging's seven email settings
 # appended (email_settings_block; v0.4.0's notes add them at once, right after the checkout), checked
@@ -2661,6 +2853,33 @@ REMOTE
   mv -f "$next" "$env_file"
 }
 
+# v0.4.3's mandatory step 1, for every upgrade: the checkout's drop-in of docker.service (§8 installed the
+# earlier candidate's), then daemon-reload, which restarts neither Docker nor a container. deploy.sh does
+# not check it. A drop-in that sets another stop timeout than v0.4.3's needs a reviewed runner change.
+install_docker_drop_in() {
+  remote_script "$APP_VM" <<'REMOTE'
+set -euo pipefail
+unset PYTHONOPTIMIZE
+source=/opt/hookrelay/deploy/egress/docker-requires-egress.conf
+target=/etc/systemd/system/docker.service.d/hookrelay-egress.conf
+install -D -m 0644 "$source" "$target"
+systemctl daemon-reload
+cmp -s "$source" "$target" || { echo "the installed Docker drop-in is not the checkout's" >&2; exit 1; }
+loaded=$(systemctl show docker.service --property=DropInPaths --value)
+[[ " $loaded " == *" $target "* ]] || { echo "the Docker drop-in is not loaded by systemd" >&2; exit 1; }
+[ "$(systemctl show docker.service --property=NeedDaemonReload --value)" = no ] || { echo "systemd still needs a daemon-reload for docker.service" >&2; exit 1; }
+timeout_line=$(grep '^TimeoutStopSec=' "$source" || true)
+case "$timeout_line" in
+  '') stop="unchanged" ;;
+  TimeoutStopSec=150)
+    stop=$(systemctl show docker.service --property=TimeoutStopUSec --value)
+    [ "$stop" = '2min 30s' ] || { echo "Docker's stop timeout is $stop, not the drop-in's 2min 30s" >&2; exit 1; } ;;
+  *) echo "the drop-in sets a stop timeout this runner does not know; it needs a reviewed runner change" >&2; exit 1 ;;
+esac
+printf 'Docker drop-in of the checkout installed and loaded; stop timeout %s; nothing restarted\n' "$stop"
+REMOTE
+}
+
 # §13 of an upgrade: the later-candidate steps of §7 (reload the checkout's firewall, which deploy.sh
 # requires), then the normal unlock (§17 created the jobs, so nothing is deferred; on an unlocked host
 # it renders again and redeploys), then §13's read-only assertions for RC. The first start's
@@ -2677,6 +2896,7 @@ systemctl reload hookrelay-egress
 printf 'host firewall reloaded from the checkout and verified\n'
 REMOTE
   ssh -n "$APP_VM" true
+  install_docker_drop_in
   # A candidate that turns email on: its store, with resend-api-key, goes to the host now that the host
   # has RC's checkout, and the unlock below renders it (v0.4.0's notes).
   install_upgrade_store
@@ -2716,18 +2936,18 @@ print("\n".join(s+"\t"+t for s,t in v))') || { echo "the caddy service's configu
 # The lock deploy.sh and unlock.sh hold: no other deployment changes the stack meanwhile.
 exec 9>/run/lock/hookrelay-deploy.lock
 flock -n 9 || { echo "another deployment is running" >&2; exit 1; }
+# No `exit 0`: it would skip remote_script's completion token.
 if current; then
   echo "Caddy runs the checkout's configuration files (deploy/caddy)"
-  exit 0
-fi
-if grep -qxF 'apply_caddy_configuration() {' deploy/bin/deploy.sh; then
+elif grep -qxF 'apply_caddy_configuration() {' deploy/bin/deploy.sh; then
   echo "deploy.sh left Caddy on configuration files other than the checkout's (deploy/caddy): its apply_caddy_configuration failed to apply them" >&2
   exit 1
+else
+  echo "Caddy's mounted configuration files differ from the checkout's (a candidate before v0.4.1): recreating Caddy"
+  compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate caddy
+  current || { echo "the recreated Caddy has not mounted the checkout's configuration files" >&2; exit 1; }
+  echo "Caddy recreated with the checkout's configuration files (deploy/caddy)"
 fi
-echo "Caddy's mounted configuration files differ from the checkout's (a candidate before v0.4.1): recreating Caddy"
-compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate caddy
-current || { echo "the recreated Caddy has not mounted the checkout's configuration files" >&2; exit 1; }
-echo "Caddy recreated with the checkout's configuration files (deploy/caddy)"
 REMOTE
 }
 
@@ -2772,10 +2992,15 @@ upgrade_deployment() {
   guard_upgrade_boots
   assert_upgrade_hosts "$phase"
   if [ "$phase" = begin ]; then
+    confirm_game_day_changes
     if store_gains_email_key; then confirm_email_prerequisites; fi
+    require_keycloak_dump begin
+    adopt_reconciled_env
     supersede_candidate_checkpoints "$UPGRADE_FROM"
     initialise_manifest upgrade-begin
     event upgrade STARTED "from=$UPGRADE_FROM"
+  else
+    require_keycloak_dump resume
   fi
   run_step 06 "download and verify $RC's and $N1's release assets" download_and_verify_releases
   assert_release_hashes
@@ -2784,13 +3009,16 @@ upgrade_deployment() {
   if ! is_done 11; then build_upgrade_env_file; fi
   run_step 07 "$RC checkout on both hosts" checkout_hosts
   run_step 11 "environment file: $RC's images and settings" upgrade_env_file
+  # The receiver is a Compose project of its own that deploy.sh never touches: §12 again, from RC's
+  # checkout (v0.4.2 limits its Caddy's CPU). Its environment file must still be the recorded one.
+  run_step 12 "staging webhook receiver of $RC" deploy_receiver
   run_step 13 "firewall reload, store, unlock and deployment of $RC, §13 assertions" upgrade_unlock_and_deploy
   initialise_manifest upgrade-complete
   event upgrade PASS "to=$RC"
   UPGRADING=0
-  printf '\nThe deployment state is now %s (N-1 %s); the %s checkpoints of §6, §7, §11 and §13 are in %s.\n' \
+  printf '\nThe deployment state is now %s (N-1 %s); the %s checkpoints of §6, §7, §11, §12 and §13 are in %s.\n' \
     "$RC" "$N1" "$UPGRADE_FROM" "$STATE_DIR/superseded/$UPGRADE_FROM"
-  printf 'Next: scripts/deploy-staging.sh --recheck 13. The game day still starts with its own session setup.\n'
+  printf 'Next: the manual steps of the release notes that follow deploy.sh (staging-deployment.md, "Upgrading a deployed host"), then scripts/deploy-staging.sh --recheck 13. The game day still starts with its own session setup.\n'
 }
 
 main() {

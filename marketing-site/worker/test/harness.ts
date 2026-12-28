@@ -252,6 +252,15 @@ export class Harness {
   }
 }
 
+/**
+ * The link with another first character in its MAC: still well formed, never the same link. (Ending it in "AA"
+ * instead leaves about one link in 1,024 as it was, because its MAC happens to end that way.)
+ */
+export function forgedLink(token: string): string {
+  const mac = token.lastIndexOf('.') + 1;
+  return `${token.slice(0, mac)}${token[mac] === 'A' ? 'B' : 'A'}${token.slice(mac + 1)}`;
+}
+
 export async function bodyOf(response: Response): Promise<Record<string, unknown>> {
   return (await response.json()) as Record<string, unknown>;
 }

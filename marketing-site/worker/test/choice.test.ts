@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { HOUR, loadConfig } from '../src/config.ts';
 import { applyAfterRestore, exportForRestore, parseExport, type RestoreCounts } from '../src/restore.ts';
-import { bodyOf, Harness } from './harness.ts';
+import { bodyOf, forgedLink, Harness } from './harness.ts';
 import { rewind, snapshot } from './timetravel.ts';
 
 const ROUTE = '/api/v1/waitlist/design-partner-withdrawal';
@@ -159,7 +159,7 @@ describe('who can withdraw the choice', () => {
     await confirmed(h);
     const state = entry(h);
     const manage = await h.link('manage');
-    for (const token of [await h.link('unsubscribe'), await h.link('manage', 2), `${manage.slice(0, -2)}AA`, 'm1.1.x', 'x'.repeat(201)]) {
+    for (const token of [await h.link('unsubscribe'), await h.link('manage', 2), forgedLink(manage), 'm1.1.x', 'x'.repeat(201)]) {
       const response = await withdraw(h, token);
       assert.equal(response.status, 400);
       assert.equal((await bodyOf(response)).code, 'invalid-link');
