@@ -18,7 +18,7 @@ DEPLOYMENT = ROOT / 'docs' / 'operations' / 'staging-deployment.md'
 DEPLOY_SCRIPT = ROOT / 'deploy' / 'bin' / 'deploy.sh'
 DOCUMENTS = (DEPLOYMENT, ROOT / 'docs' / 'operations' / 'staging-game-day.md',
              ROOT / 'docs' / 'operations' / 'staging-load-trial.md',
-             ROOT / 'docs' / 'runbooks' / 'keycloak-operations.md')
+             ROOT / 'docs' / 'runbooks' / 'keycloak-operations.md', ROOT / 'docs' / 'identity-operations.md')
 FORWARDS_INPUT = re.compile(r'\bexec -T\b|(?<![\w-])/?(?:[\w-]+/)*(?:deploy/bin/deploy|scripts/backup/pgbackrest|'
                             r'scripts/backup/restore-(?:point|host|drill))\.sh\b|\bhost-state\.py run-overdue\b')
 NAMES_ITS_INPUT = re.compile(r'</dev/null|<<|(?<!<)< [\w"/$]|\| *(?:compose|dc) exec -T')
