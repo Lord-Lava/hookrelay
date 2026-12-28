@@ -1554,6 +1554,7 @@ assert_upgrade_hosts() { echo "CALL assert_upgrade_hosts $*"; [ -z "${FAIL_HOSTS
 verify_fingerprint() { echo "CALL verify_fingerprint $1"; }
 download_and_verify_releases() { echo CALL download; }
 checkout_hosts() { echo CALL checkout; }
+require_keycloak_dump() { echo "CALL dump $1"; [ -z "${FAIL_DUMP:-}" ] || return 1; }
 build_upgrade_env_file() { echo CALL build-env; }
 upgrade_env_file() { echo "CALL env from=$UPGRADE_FROM"; [ -z "${FAIL_ENV:-}" ] || return 1; }
 deploy_receiver() { echo CALL receiver; }
@@ -1561,10 +1562,10 @@ upgrade_unlock_and_deploy() { echo CALL deploy; }
 confirm() { echo "CALL confirm ${1%% *}"; }
 """
     @staticmethod
-    def upgrade_calls(phase):
+    def upgrade_calls(phase, dump=True):
         """The read-only checks every --upgrade run makes before it changes anything."""
         return ['assert_scope', 'validate_store', 'start_vms', 'verify_fingerprint hr-staging',
-                'verify_fingerprint hr-staging-receiver', 'guard_upgrade_boots', f'assert_upgrade_hosts {phase}']
+                'verify_fingerprint hr-staging-receiver', 'guard_upgrade_boots', f'assert_upgrade_hosts {phase}'] + ([f'dump {phase}'] if dump else [])
 
     def calls(self, r):
         return [line[5:] for line in r.stdout.splitlines() if line.startswith('CALL ')]
@@ -1775,6 +1776,196 @@ remote_script() { printf '%s\n' "$@" > "$FAKE_LOG/remote.args"; cat > "$FAKE_LOG
                 self.assertFalse(list(target.parent.glob('*.upgrade')))
                 if ok:
                     self.assertEqual(oct(target.stat().st_mode & 0o777), '0o600')
+
+    # ==================== KEYCLOAK DUMP BEFORE AN UPGRADE (v0.4.2's mandatory step) ====================
+
+    ORIGIN_KEYCLOAK = 'ghcr.io/lord-lava/hookrelay-keycloak@sha256:' + 'a' * 64
+    NEW_KEYCLOAK = 'ghcr.io/lord-lava/hookrelay-keycloak@sha256:' + 'b' * 64
+
+    def test_givenRefusedKeycloakDump_whenUpgradeWouldBegin_thenTheStateIsByteIdentical(self):
+        # Given
+        env = self.legacy_state()
+        before, manifest = self.checkpoints(), (self.state / 'manifest.json').read_text()
+
+        # When
+        r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', success=False, env=dict(env, FAIL_DUMP='1'))
+
+        # Then
+        self.assertEqual(self.calls(r), self.upgrade_calls('begin'))
+        self.assertEqual(before, self.checkpoints())
+        self.assertEqual(manifest, (self.state / 'manifest.json').read_text())
+        self.assertFalse((self.state / 'superseded').exists())
+
+    def dump_on_host(self, *, stamp='none', sha='none', image=None, unlocked=True, job='ok', dumps=(), running='true', ids='kc-id'):
+        """Runs the real remote script of require_keycloak_dump. host-state.py run logical-dump writes a dump
+        of the current second; dumps are earlier (stamp, content) files. Returns the result and the
+        backup directory."""
+        (self.state / 'staging.env').write_text(f'KEYCLOAK_IMAGE={self.ORIGIN_KEYCLOAK}\n')
+        self.bash('remote_script() { [ "$1" = hr-staging ] && cat > "$FAKE_LOG/dump.sh"; return 1; }; UPGRADE_FROM=v0.4.1; require_keycloak_dump begin',
+                  success=False)
+        host = Path(tempfile.mkdtemp(dir=self.root))
+        backups = host / 'backups'
+        backups.mkdir()
+        import hashlib
+        for old_stamp, content in dumps:
+            (backups / f'keycloak-{old_stamp}.dump.age').write_text(content)
+            (backups / f'hookrelay-{old_stamp}.sha256').write_text(
+                f'{hashlib.sha256(content.encode()).hexdigest()}  keycloak-{old_stamp}.dump.age\n')
+        body = (self.root / 'dump.sh').read_text()
+        self.assertEqual(1, body.count('/var/backups/hookrelay'))
+        body = body.replace('/var/backups/hookrelay', str(backups))
+        fake = r"""
+cd() { if [ "$1" = /opt/hookrelay ]; then builtin cd "$FAKE_HOST"; else builtin cd "$@"; fi; }
+docker() {
+    case "$*" in
+        "ps --all --quiet"*project=hookrelay-prod*service=keycloak*) printf '%s' "${FIX_IDS-kc-id}" ;;
+        "inspect --format {{.Config.Image}} kc-id") echo "$FIX_IMAGE" ;;
+        "inspect --format {{.State.Running}} kc-id") echo "$FIX_RUNNING" ;;
+        *) echo "unexpected docker: $*" >&2; return 92 ;;
+    esac
+}
+"""
+        (host / 'deploy' / 'bin').mkdir(parents=True)
+        tool = host / 'deploy' / 'bin' / 'host-state.py'
+        tool.write_text(r"""#!/usr/bin/env bash
+set -eu
+case "$*" in
+    status) echo "host: $FIX_HOST" ;;
+    'run logical-dump')
+        echo ran >> "$FAKE_HOST/jobs"
+        echo 'pg-dump: wrote a dump'
+        [ "$FIX_JOB" != fails ] || exit 1
+        [ "$FIX_JOB" != no-keycloak ] || exit 0
+        stamp=$(date -u +%Y%m%dT%H%M%SZ)
+        printf 'fresh' > "$FAKE_BACKUPS/keycloak-$stamp.dump.age"
+        cd "$FAKE_BACKUPS"
+        sha256sum "keycloak-$stamp.dump.age" > "hookrelay-$stamp.sha256"
+        [ "$FIX_JOB" != altered ] || printf 'other' > "keycloak-$stamp.dump.age" ;;
+    *) exit 92 ;;
+esac
+""")
+        tool.chmod(0o755)
+        r = subprocess.run(['bash', '-c', fake + body, 'remote-script', self.ORIGIN_KEYCLOAK, stamp, sha], capture_output=True,
+                           text=True, timeout=30, stdin=subprocess.DEVNULL,
+                           env=dict(self.env, FAKE_HOST=str(host), FAKE_BACKUPS=str(backups), FIX_IMAGE=image or self.ORIGIN_KEYCLOAK,
+                                    FIX_RUNNING=running, FIX_JOB=job, FIX_IDS=ids,
+                                    FIX_HOST='unlocked at 2026-12-28T08:00:00Z' if unlocked else 'LOCKED; booted 2026-12-28T07:00:00Z'))
+        return r, host
+
+    @staticmethod
+    def hours_ago(hours):
+        return time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(time.time() - hours * 3600))
+
+    def test_givenUnlockedHostWithTheEarlierKeycloak_whenDumpRequired_thenANewDumpIsTakenAndNamed(self):
+        # Given: a dump of an hour ago does not count when a new one can be taken
+        old = self.hours_ago(1)
+
+        # When
+        r, host = self.dump_on_host(dumps=[(old, 'old')])
+
+        # Then: only the result line is on standard output
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r'^\d{8}T\d{6}Z [0-9a-f]{64}\n$')
+        self.assertNotIn(old, r.stdout)
+        self.assertEqual((host / 'jobs').read_text(), 'ran\n')
+
+    def test_givenDumpThatFailedOrIsNotKeycloaks_whenDumpRequired_thenTheUpgradeIsRefused(self):
+        for job in ('fails', 'no-keycloak', 'altered'):
+            with self.subTest(job=job):
+                r, _ = self.dump_on_host(job=job, dumps=[(self.hours_ago(1), 'old')])
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertEqual(r.stdout, '')
+
+    def test_givenLockedHost_whenDumpRequired_thenOnlyTheRecordedDumpPasses(self):
+        import hashlib
+        recent, old = self.hours_ago(2), self.hours_ago(30)
+        sha = hashlib.sha256(b'kept').hexdigest()
+        cases = {'nothing recorded': (dict(), 75), 'recorded two hours ago': (dict(stamp=recent, sha=sha), 0),
+                 'recorded 30 hours ago (the operator confirms it)': (dict(stamp=old, sha=sha), 0),
+                 'recorded, then altered': (dict(stamp=recent, sha='0' * 64), 1)}
+        for name, (recorded, status) in cases.items():
+            with self.subTest(case=name):
+                r, host = self.dump_on_host(unlocked=False, dumps=[(recent, 'kept'), (old, 'kept')], **recorded)
+                self.assertEqual(r.returncode, status, r.stdout + r.stderr)
+                self.assertFalse((host / 'jobs').exists())
+
+    def test_givenKeycloakAlreadyOnAnotherImage_whenDumpRequired_thenOnlyTheRecordedDumpCountsAndNoneIsTaken(self):
+        import hashlib
+        old = self.hours_ago(30)
+        sha = hashlib.sha256(b'kept').hexdigest()
+        other, gone = dict(image=self.NEW_KEYCLOAK), dict(ids='')
+        for name, recorded, status in (('recorded', dict(other, stamp=old, sha=sha), 0), ('not recorded', other, 1),
+                                       ('no container, recorded', dict(gone, stamp=old, sha=sha), 0),
+                                       ('no container, not recorded', gone, 1), ('two containers', dict(ids='kc-id\nother'), 1)):
+            with self.subTest(case=name):
+                r, host = self.dump_on_host(dumps=[(old, 'kept')], **recorded)
+                self.assertEqual(r.returncode, status, r.stdout + r.stderr)
+                self.assertFalse((host / 'jobs').exists())
+
+    def test_givenUnlockedHostWithoutARunningKeycloak_whenDumpRequired_thenRefused(self):
+        r, host = self.dump_on_host(running='false')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((host / 'jobs').exists())
+
+    DUMP_MOCKS = r"""
+UPGRADE_FROM=v0.4.1
+remote_script() { cat >/dev/null; printf '%s\n' "$*" >> "$FAKE_LOG/remote.calls"; [ "${FIX_STATUS:-0}" = 0 ] || return "$FIX_STATUS"; printf '%s\n' "$FIX_RESULT"; }
+verify_logical_backups() { echo "CALL readable $*"; [ -z "${FAIL_READABLE:-}" ] || return 1; }
+"""
+
+    def recorded_images(self):
+        postgres = 'ghcr.io/lord-lava/hookrelay-postgres@sha256:' + 'a' * 64
+        (self.state / 'staging.env').write_text(f'HOOKRELAY_POSTGRES_IMAGE={postgres}\nKEYCLOAK_IMAGE={self.ORIGIN_KEYCLOAK}\n')
+        return postgres
+
+    def test_givenNewDump_whenDumpRequired_thenItIsReadOffTheHostAndThenRecorded(self):
+        # Given
+        postgres, result = self.recorded_images(), f'20261228T100000Z {"c" * 64}'
+
+        # When: the off-host check fails, then passes
+        self.bash(self.DUMP_MOCKS + 'require_keycloak_dump begin', success=False, env=dict(FIX_RESULT=result, FAIL_READABLE='1'))
+        self.assertFalse((self.state / 'keycloak-dump').exists())
+        r = self.bash(self.DUMP_MOCKS + 'require_keycloak_dump begin', env=dict(FIX_RESULT=result))
+
+        # Then
+        self.assertEqual(self.calls(r), [f'readable {postgres} 20261228T100000Z'])
+        self.assertEqual((self.state / 'keycloak-dump').read_text(), f'v0.4.1 {result}\n')
+        self.assertEqual(oct((self.state / 'keycloak-dump').stat().st_mode & 0o777), '0o600')
+        self.assertEqual((self.root / 'remote.calls').read_text().splitlines()[-1], f'hr-staging {self.ORIGIN_KEYCLOAK} none none')
+
+    def test_givenRecordedDump_whenUpgradeResumes_thenItIsCheckedAgainstTheOriginsImageAndNotReadAgain(self):
+        # Given: §11 already replaced the recorded environment file; the earlier one is superseded
+        self.recorded_images()
+        (self.state / 'superseded' / 'v0.4.1').mkdir(parents=True)
+        (self.state / 'staging.env').rename(self.state / 'superseded' / 'v0.4.1' / 'staging.env')
+        (self.state / 'staging.env').write_text(f'KEYCLOAK_IMAGE={self.NEW_KEYCLOAK}\n')
+        result = f'{self.hours_ago(2)} {"c" * 64}'
+        (self.state / 'keycloak-dump').write_text(f'v0.4.1 {result}\n')
+
+        # When
+        r = self.bash(self.DUMP_MOCKS + 'require_keycloak_dump resume', env=dict(FIX_RESULT=result))
+
+        # Then
+        self.assertEqual(self.calls(r), [])
+        self.assertEqual((self.root / 'remote.calls').read_text(), f'hr-staging {self.ORIGIN_KEYCLOAK} {result}\n')
+
+    def test_givenRecordedDumpOlderThanADay_whenUpgradeResumes_thenTheOperatorMustConfirmIt(self):
+        self.recorded_images()
+        result = f'{self.hours_ago(30)} {"c" * 64}'
+        (self.state / 'keycloak-dump').write_text(f'v0.4.1 {result}\n')
+        for answer, ok in (('YES', True), ('no', False)):
+            with self.subTest(answer=answer):
+                r = self.bash(self.DUMP_MOCKS + f'require_keycloak_dump resume <<< {answer}', success=ok, env=dict(FIX_RESULT=result))
+                self.assertIn('more than 24 hours ago', r.stderr)
+
+    def test_givenLockedHostOrDumpOfAnotherUpgrade_whenDumpRequired_thenRefusedWithTheNextStep(self):
+        self.recorded_images()
+        r = self.bash(self.DUMP_MOCKS + 'require_keycloak_dump begin', success=False, env=dict(FIX_STATUS='75'))
+        self.assertIn('unlock hr-staging with v0.4.1', r.stderr)
+        # An earlier upgrade's record never counts, and a new upgrade starts without one
+        (self.state / 'keycloak-dump').write_text(f'v0.3.2 20261216T094700Z {"c" * 64}\n')
+        self.bash(self.DUMP_MOCKS + 'require_keycloak_dump resume', success=False, env=dict(FIX_STATUS='75'))
+        self.assertEqual((self.root / 'remote.calls').read_text().splitlines()[-1], f'hr-staging {self.ORIGIN_KEYCLOAK} none none')
 
     # ==================== DOCKER DROP-IN OF AN UPGRADE (v0.4.3's mandatory step 1) ====================
 
@@ -2042,7 +2233,7 @@ verify_first_start() { echo CALL first-start; }
         env = self.legacy_state()
         before, manifest = self.checkpoints(), (self.state / 'manifest.json').read_text()
         r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', success=False, env=dict(env, FAIL_HOSTS='1'))
-        self.assertEqual(self.calls(r), self.upgrade_calls('begin'))
+        self.assertEqual(self.calls(r), self.upgrade_calls('begin', dump=False))
         self.assertEqual(before, self.checkpoints())
         self.assertEqual(manifest, (self.state / 'manifest.json').read_text())
         self.assertFalse((self.state / 'superseded').exists())
@@ -2411,7 +2602,7 @@ confirm() { echo "CALL confirm"; }
         r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', success=False, env=dict(env, FAIL_ENV='1'))
 
         # Then: the confirmation comes after the read-only checks and before the state changes
-        self.assertEqual(self.calls(r), self.upgrade_calls('begin') + ['confirm v0.4.0', 'download', 'assert_release_hashes',
+        self.assertEqual(self.calls(r), self.upgrade_calls('begin', dump=False) + ['confirm v0.4.0', 'dump begin', 'download', 'assert_release_hashes',
                                                                        'build-env', 'checkout', 'env from=v0.3.2'])
         r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', env=env)
         self.assertEqual(self.calls(r), self.upgrade_calls('resume') + ['assert_release_hashes', 'build-env',
@@ -2423,7 +2614,7 @@ confirm() { echo "CALL confirm"; }
         before, manifest = self.checkpoints(), (self.state / 'manifest.json').read_text()
         r = self.bash(self.UPGRADE_MOCKS + 'confirm() { echo "CALL confirm ${1%% *}"; return 1; }\nupgrade_deployment',
                       success=False, env=env)
-        self.assertEqual(self.calls(r), self.upgrade_calls('begin') + ['confirm v0.4.0'])
+        self.assertEqual(self.calls(r), self.upgrade_calls('begin', dump=False) + ['confirm v0.4.0'])
         self.assertEqual(before, self.checkpoints())
         self.assertEqual(manifest, (self.state / 'manifest.json').read_text())
         self.assertFalse((self.state / 'superseded').exists())

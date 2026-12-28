@@ -1875,6 +1875,8 @@ backup_object_exists() {
   # Using a here-string avoids a SIGPIPE from grep's early success under pipefail.
   grep -Fxq -- "$1" <<< "$2"
 }
+# With arguments (an upgrade's Keycloak dump): $1 the PostgreSQL image whose pg_restore reads the dumps,
+# $2 the stamp that must be the newest one off the host.
 verify_logical_backups() {
   remote_script "$APP_VM" <<'REMOTE'
 set -euo pipefail
@@ -1890,6 +1892,7 @@ REMOTE
     --container-name "$CONTAINER_NAME" --prefix logical/ --auth-mode key --query '[].name' --output tsv)
   stamp=$(printf '%s\n' "$blobs" | sed -nE 's#^logical/hookrelay-([0-9]{8}T[0-9]{6}Z)\.dump\.age$#\1#p' | sort | tail -n 1)
   [[ "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || die "no encrypted HookRelay logical dump stamp found in Azure"
+  [ -z "${2:-}" ] || [ "$stamp" = "$2" ] || die "the newest logical dump off the host is of $stamp, not of $2"
   python3 -I - "$stamp" "$STATE_DIR/staging.env" <<'PYCODE'
 from datetime import datetime,timezone,timedelta
 import sys
@@ -1921,7 +1924,7 @@ allowed=required|{f'hookrelay-{stamp}.manifest.json',f'hookrelay-{stamp}.manifes
 assert required<=set(names)<=allowed and len(names)==len(set(names)),'unexpected logical checksum entries'
 PYCODE
   (cd "$check_dir" && sha_check "$check_dir/hookrelay-$stamp.sha256")
-  pg_image=$(cat "$GD_LOCAL/release-$RC/postgres-image-digest.txt")
+  pg_image=${1:-$(cat "$GD_LOCAL/release-$RC/postgres-image-digest.txt")}
   pg_restore_list_command "$pg_image"
   for db in hookrelay keycloak; do
     # Drain the stream even if pg_restore only needs its header: age must authenticate all bytes.
@@ -2598,6 +2601,85 @@ printf 'encrypted store with resend-api-key installed and hash verified\n'
 REMOTE
 }
 
+# v0.4.2's mandatory step, for every upgrade: a logical dump of the databases (Keycloak's among them)
+# before Keycloak's image changes. A new Keycloak changes its schema at its first start, and the earlier
+# one cannot run on it, so without the dump there is no way back (keycloak-operations.md, "Upgrade" and
+# "Rollback"). The dump is the scheduled job's own (encrypted to HOOKRELAY_DUMP_RECIPIENT, uploaded), run
+# now, while the earlier Keycloak runs; then §18's checks read it off the host with the earlier
+# PostgreSQL image, and the state records it. $1 is begin or resume. On a resume a new dump is taken only
+# while the earlier Keycloak still runs. Once its container has another image, only the recorded dump
+# counts: a dump of the changed schema is no way back. A locked host cannot dump: exit 75, unless this
+# upgrade recorded one. The operator confirms the use of a recorded dump older than 24 hours.
+require_keycloak_dump() {
+  local phase=$1 env_file="$STATE_DIR/staging.env" marker="$STATE_DIR/keycloak-dump"
+  local keycloak postgres recorded stamp=none sha=none result status=0
+  if [ "$phase" = resume ]; then
+    if [ -f "$STATE_DIR/superseded/$UPGRADE_FROM/staging.env" ]; then env_file="$STATE_DIR/superseded/$UPGRADE_FROM/staging.env"; fi
+    [ ! -L "$marker" ] || die "symlinked dump record refused"
+    recorded=$(cat "$marker" 2>/dev/null || true)
+    if [[ "$recorded" =~ ^(v[0-9.]+)\ ([0-9]{8}T[0-9]{6}Z)\ ([0-9a-f]{64})$ ]] && [ "${BASH_REMATCH[1]}" = "$UPGRADE_FROM" ]; then
+      stamp=${BASH_REMATCH[2]} sha=${BASH_REMATCH[3]}
+    fi
+  fi
+  keycloak=$(sed -n 's/^KEYCLOAK_IMAGE=//p' "$env_file")
+  [[ "$keycloak" =~ ^ghcr\.io/lord-lava/hookrelay-keycloak@sha256:[0-9a-f]{64}$ ]] || die "the recorded environment file names no Keycloak image"
+  result=$(remote_script "$APP_VM" "$keycloak" "$stamp" "$sha" <<'REMOTE'
+set -euo pipefail
+unset PYTHONOPTIMIZE
+cd /opt/hookrelay
+origin=$1 stamp=$2 sha=$3
+dir=/var/backups/hookrelay
+fail() { echo "$1" >&2; exit "${2:-1}"; }
+recorded_dump() {
+  local file="$dir/keycloak-$stamp.dump.age"
+  [ -f "$file" ] && [ ! -L "$file" ] && [ "$(sha256sum "$file" | cut -d ' ' -f 1)" = "$sha" ] ||
+    fail "the recorded pre-upgrade dump keycloak-$stamp.dump.age is missing or changed on the host"
+  echo "$stamp $sha"
+}
+id=$(docker ps --all --quiet --filter label=com.docker.compose.project=hookrelay-prod \
+  --filter label=com.docker.compose.service=keycloak --filter label=com.docker.compose.oneoff=False)
+[ "$(wc -l <<< "$id")" = 1 ] || fail "more than one Keycloak container"
+image=none # a recreation that failed half way can leave no container
+if [ -n "$id" ]; then image=$(docker inspect --format '{{.Config.Image}}' "$id"); fi
+if [ "$image" != "$origin" ]; then
+  [ "$stamp" != none ] || fail "Keycloak's container is not the earlier release's, and no dump from before is recorded: a dump taken now is no way back; escalate (keycloak-operations.md)"
+  recorded_dump
+  exit 0
+fi
+state=$(deploy/bin/host-state.py status)
+if ! grep -q '^host: unlocked' <<< "$state"; then
+  [ "$stamp" != none ] || fail "the host is locked: PostgreSQL does not run, so no dump can be taken" 75
+  recorded_dump
+  exit 0
+fi
+[ "$(docker inspect --format '{{.State.Running}}' "$id")" = true ] || fail "the host is unlocked, but Keycloak does not run; investigate before the upgrade"
+started=$(date -u +%Y%m%dT%H%M%SZ)
+deploy/bin/host-state.py run logical-dump >&2 || fail "the logical dump failed (above)"
+newest=$(find "$dir" -maxdepth 1 -type f -name 'keycloak-*.dump.age' -printf '%f\n' | sort | tail -n 1)
+stamp=${newest#keycloak-} stamp=${stamp%.dump.age}
+[[ "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] && [[ ! "$stamp" < "$started" ]] || fail "the job wrote no new dump of the database keycloak"
+sha=$(sha256sum "$dir/$newest" | cut -d ' ' -f 1)
+grep -qxF "$sha  $newest" "$dir/hookrelay-$stamp.sha256" || fail "the new Keycloak dump does not match its checksum file"
+recorded_dump
+REMOTE
+  ) || status=$?
+  if [ "$status" = 75 ] && { [ "$phase" = begin ] || ! is_done 07; }; then
+    die "the pre-upgrade dump of Keycloak's database needs the running stack: unlock $APP_VM with $UPGRADE_FROM (staging-deployment.md, \"Upgrading a deployed host\", has the command), then run --upgrade again"
+  fi
+  [ "$status" = 0 ] || die "no usable pre-upgrade dump of Keycloak's database; the upgrade goes no further (staging-deployment.md, \"Upgrading a deployed host\")"
+  [[ "$result" =~ ^([0-9]{8}T[0-9]{6}Z)\ [0-9a-f]{64}$ ]] || die "unexpected result of the dump check"
+  if [ "$result" != "$stamp $sha" ]; then
+    postgres=$(sed -n 's/^HOOKRELAY_POSTGRES_IMAGE=//p' "$env_file")
+    verify_logical_backups "$postgres" "${result%% *}"
+    printf '%s %s\n' "$UPGRADE_FROM" "$result" > "$marker.tmp"
+    chmod 0600 "$marker.tmp"
+    mv -f "$marker.tmp" "$marker"
+  elif python3 -I -c 'import sys; from datetime import datetime,timedelta,timezone as z; sys.exit(0 if datetime.now(z.utc)-datetime.strptime(sys.argv[1],"%Y%m%dT%H%M%SZ").replace(tzinfo=z.utc)>timedelta(hours=24) else 1)' "$stamp"; then
+    confirm "The recorded pre-upgrade dump of Keycloak's database is of $stamp, more than 24 hours ago. A return to $UPGRADE_FROM's Keycloak would lose the accounts and password changes made since. Go on with it?"
+  fi
+  printf "pre-upgrade dump of Keycloak's database: keycloak-%s.dump.age\n" "${result%% *}"
+}
+
 # §11 of an upgrade. The recorded file with the four image lines set to RC's verified digests and, when
 # RC sends email and the recorded file has no email settings yet, staging's seven email settings
 # appended (email_settings_block; v0.4.0's notes add them at once, right after the checkout), checked
@@ -2813,9 +2895,12 @@ upgrade_deployment() {
   assert_upgrade_hosts "$phase"
   if [ "$phase" = begin ]; then
     if store_gains_email_key; then confirm_email_prerequisites; fi
+    require_keycloak_dump begin
     supersede_candidate_checkpoints "$UPGRADE_FROM"
     initialise_manifest upgrade-begin
     event upgrade STARTED "from=$UPGRADE_FROM"
+  else
+    require_keycloak_dump resume
   fi
   run_step 06 "download and verify $RC's and $N1's release assets" download_and_verify_releases
   assert_release_hashes
