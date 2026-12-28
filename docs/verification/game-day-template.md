@@ -15,16 +15,18 @@ cookie, an identity, the storage account's name or the operator's address.
 | Dates and sessions (UTC) | `<date, start-end per session>` |
 | Conductor, operator (non-author), scribe | conductor: `<the maintainer, or the delegated agent the maintainer authorised (P11, amended 2026-12-16)>`; operator (non-author, P4 as amended 2026-12-15; the runbooks were written by the remediation agents): `<the delegated assistant the maintainer authorised, or the maintainer>`; scribe `<name>` |
 | Authorisation (P4; P11 for a delegated conductor), recorded before slot 1 | `<the maintainer's written authorisation, quoted: the run (game day number and dates), the agent (the session started for the run, with no task of writing runbooks), the roles it covers (conductor, operator, or both), the candidate and N-1, its date; whether it also gives GD-4's authorisation G4-5 in advance (then quoted in section 4 as well); its author, UTC time and the link to its server-timestamped artefact (P11)>` |
-| Release candidate | `<v0.4.1>` at `<commit>` (`git rev-parse 'v0.4.1^{commit}'`, equal to the runner's release table); Release run `<run id>`; N-1 `<v0.4.0>` at `<commit, expected f890e6fa>` |
-| Staging email (P7 as amended 2026-12-15) | EMAIL_PLAN.md E7 steps 1 to 10 recorded in `docs/verification/email-staging.md`: `<date, the release it ran on, the result of each step>` |
+| Release candidate | `<v0.4.3>` at `<commit, expected 65194f8d>` (`git rev-parse 'v0.4.3^{commit}'`, equal to the runner's release table); Release run `<run id>`; N-1 `<v0.4.2>` at `<commit, expected bc62781c>`; the upgrade's steps with their UTC times, `--recheck 13` `<20 checks, ALL PASS>` |
+| Staging email (P7 as amended 2026-12-15) | EMAIL_PLAN.md E7 steps 1 to 10 recorded in `docs/verification/email-staging.md`: `<date, the release it ran on, the result of each step; if that release is not the candidate, the maintainer's decision whether it counts and any repeated step>` |
+| Preparation after an earlier run | the manual Keycloak step: realm `master`'s issuer `<http://localhost:8081/realms/master>`; test users, organizations, keys and endpoints created again `<UTC>`; what the earlier run left (staging-game-day.md, preconditions 7 to 9) `<as listed, or the differences>` |
+| Load and decisions | registered load `<events per second, per tenant>`, decided by the maintainer on `<date>` after the load trial `<link to its record; no trial number is evidence here>`; each item of staging-game-day.md section 14 `<accepted, changed or refused, with its link>` |
 | Images (from the release assets) | backend `<ghcr.io/lord-lava/hookrelay@sha256:...>`, PostgreSQL `<...>`, Keycloak `<...>`, dashboard `<...>`; N-1 backend `<...>` |
 | Signatures | `cosign verify` and `verify-attestation` results (staging-deployment.md section 6): `<six ok lines>` |
 | SBOM, Trivy, Dependency-Check of the candidate | `<links to the release assets and the Verify run>` |
 | Hosts | `hr-staging` (`Standard_B2s_v2`), `hr-staging-receiver` (`Standard_B2ts_v2`), resource group `hookrelay-staging`, `centralindia` zone 2; Docker `<version>`, Compose `<version>`, kernel `<uname -r>` |
 | Clock offsets | `chronyc tracking` "System time": staging `<...>`, receiver `<...>` |
 | Profile and switches | `SPRING_PROFILES_ACTIVE=prod`; the `ports` and `SPRING_PROFILES_ACTIVE` lines of `docker compose ... config`: `<...>`; fan-out, dispatcher and console `true`, retention `false` |
-| Monitoring stack | Prometheus `172.33.0.10`, Alertmanager `172.33.0.20`, Grafana `172.33.0.30` of `deploy/compose.prod.yml` at the candidate (P1, pull request #95, ADR-040, merged in `262fa2f6`); `HOOKRELAY_ALERT_RECEIVER=private` with `compose.alert-private.yml` (receivers `page`, `ticket` and `heartbeat`, no integration; no `alertmanager-heartbeat-url`, no rule in `alert_heartbeat_targets`); SSH tunnel `-L 3000:172.33.0.30:3000 -L 9091:172.33.0.10:9090 -L 9093:172.33.0.20:9093` worked `<yes, or no and the fallback used>` (first use on a host); `HookRelayAlertingHeartbeat` active for `heartbeat` alone at the session start `<UTC>`; deploy smoke line `<...>`; `verify-egress.sh` `[NOT VERIFIED] inconclusive` route lines for `hr-obs` `<none, or the lines>` |
-| Restore scripts | `scripts/backup/restore-host.sh` and `restore-point.sh` at the candidate (P9, pull request #97, merge commit `4548a12c`), run by restore-from-backup.md, step 3, with `--secrets-dir` left at its default `HOOKRELAY_SECRETS_DIR` (G4-2) and the secret-storage check of GD-4 step 3 `<exit 0>`; `.env.prod` keys `<count>` equal to the candidate's `.env.prod.example` (`same keys`), `HOOKRELAY_HOST_NAME=hr-staging`, `HOOKRELAY_PG_VOLUME` `<name before GD-4>`; loaded firewall the checkout's (`load-egress-policy.sh --verify-loaded`) `<...>`; `verify-egress.sh` restore-network probe `<blocked, restore_denied +n>` |
+| Monitoring stack | Prometheus `172.33.0.10`, Alertmanager `172.33.0.20`, Grafana `172.33.0.30` of `deploy/compose.prod.yml` at the candidate (P1, pull request #95, ADR-040, merged in `262fa2f6`); `HOOKRELAY_ALERT_RECEIVER=private` with `compose.alert-private.yml` (receivers `page`, `ticket` and `heartbeat`, no integration; no `alertmanager-heartbeat-url`, no rule in `alert_heartbeat_targets`); SSH tunnel `-L 3000:172.33.0.30:3000 -L 9091:172.33.0.10:9090 -L 9093:172.33.0.20:9093` worked `<yes, or no and the fallback used>`; `HookRelayAlertingHeartbeat` active for `heartbeat` alone at the session start `<UTC>`; deploy smoke line `<...>`; `verify-egress.sh` `[NOT VERIFIED] inconclusive` route lines for `hr-obs` `<none, or the lines>` |
+| Restore scripts | `scripts/backup/restore-host.sh` and `restore-point.sh` at the candidate (P9, pull request #97, merge commit `4548a12c`), run by restore-from-backup.md, step 3, with `--secrets-dir` left at its default `HOOKRELAY_SECRETS_DIR` (G4-2) and the secret-storage check of GD-4 step 3 `<exit 0>`; `.env.prod` keys `<count>` equal to the candidate's `.env.prod.example` (`same keys`), `HOOKRELAY_HOST_NAME=hr-staging`, `HOOKRELAY_PG_VOLUME` `<name before GD-4, expected hookrelay-prod_postgres_data-20261227T090556Z>`; loaded firewall the checkout's (`load-egress-policy.sh --verify-loaded`) `<...>`; `verify-egress.sh` restore-network probe `<blocked, restore_denied +n>` |
 | Generators' slice | `MemoryMax=192M`; baseline `MemoryPeak` `<...>` |
 
 **Access record (P11, a delegated conductor only; staging-game-day.md section 1, Delegated
@@ -39,7 +41,7 @@ here. A rotation counts only when someone other than the agent did it.
 | Azure CLI: VM read, instance view, start, deallocate, auto-shutdown, CPU-credit metric; `hookrelay-staging` only; no run-command, extensions, VM access, network, storage or roles | `<a credential issued for the run; never the maintainer's sign-in (without one the run does not start)>` | `<...>` | `<...>` | `<credential and role assignment deleted by the maintainer; Activity Log of the window reviewed: every operation within the grant>` |
 | Staging host age identity and the store's recipients | unlocks, renders, the store edits of GD-6 and G-A3 | `<...>` | `<...>` | `<secret-compromise.md case 5 steps 2, 3 and 5 by the maintainer, the laptop backup included; decryption with the old identity fails>` |
 | Store values that reach beyond the staging hosts | `resend-api-key`, `keycloak-smtp-password`, `pgbackrest-repo1-azure-key` | held through the identity | | `<rotated by the maintainer, each with its UTC time>` |
-| Signing master keys `v1` and `v2` | held through the identity (`v2` written by the agent in GD-6, so GD-6's rotation does not count) | | | `<rotated by the maintainer after the run, or residual>` |
+| Signing master keys `<v3>` and `<v4>` | held through the identity (`<v4>` written by the agent in GD-6, so GD-6's rotation does not count) | | | `<rotated by the maintainer after the run, or residual>` |
 | Synthetic tenants' API keys and endpoint signing secrets of the last session | held on the receiver's tmpfs and in the agent's 0600 files | | | `<keys revoked by the organizations' deactivation at cleanup (UTC, by the agent); verified by the maintainer: the api_keys count prints 0; endpoint secrets residual>` |
 | Residual (accepted with P11) | during the window the agent could read every staging store value, the staging database and its backups; synthetic data only; case 5 step 4 not run beyond the rows above | | | `<the store values not rotated, by name>` |
 | File-captured values (P11, amended 2026-12-16): tenants' API keys, endpoint secrets, test users' passwords and sign-in addresses, mail links (S-A4's invitation), session cookies and browser storage state, the temporary Keycloak administrator's password | `<kinds and count of files; mode 0600, outside any repository, in the run environment (no path); who wrote each (the agent, or the maintainer before slot 1 for the passwords and addresses); the Keycloak interfaces used (--password:env, KC_CLI_PASSWORD by name) and the maintainer's written acceptance of that exception (quoted, with its link; without it these steps were the maintainer's); the Playwright image digest, its configuration (trace, video, screenshot, HAR off) and the SHA-256 of the reviewed browser, mail and Keycloak scripts>` | `<UTC of each capture; superseded files deleted at each re-keying>` | | `<deleted by the agent at cleanup (UTC), with a name-only listing showing none remains>` |
@@ -86,7 +88,7 @@ here. A rotation counts only when someone other than the agent did it.
   and staying there for 2 minutes, `P = r*T/(d - r) + 60 s`, `d` = 2,426 messages/s.
 - C2 TTA: condition-true to firing, against `for` + 30 s; TTD: injection to condition-true. Evidence:
   Prometheus's `activeAt`, Alertmanager's `startsAt`, `updatedAt` and receiver (`alerts.log`).
-- C7 restore to the named restore point `gd4-tb`, taken by `restore-point.sh` with the counts in one
+- C7 restore to the named restore point `<gd4-tb-r2>` (a new name for every run), taken by `restore-point.sh` with the counts in one
   transaction; `restore-host.sh --target-name --expected`; counts equal (the report's `comparison`
   `exact`, no problem); checksum = `pgbackrest verify` (`repository_verified` `true`) plus the
   recorded SHA-256 of the backup manifest (`backup_manifest_sha256`).
@@ -193,12 +195,12 @@ either, the run did not resume.
 |---|---|---|
 | GD-4 written authorisation (G4-5), recorded before step 0 | `<the maintainer's text, quoted, its author and UTC time; or none, and GD-4 not run>` | GD-4, authorisation record |
 | GD-4 backup label, restore point and `T_b`, `T_stop` | `<...>` | GD-4 steps 4 and 5 |
-| Restore exit and report `status`, `mode`, `recovery_target` | `<0, PASS, name, gd4-tb>` | GD-4 step 6 |
+| Restore exit and report `status`, `mode`, `recovery_target` | `<0, PASS, name, gd4-tb-r2>` | GD-4 step 6 |
 | Report `set` and `backup_label` (both `LABEL`) | `<...>` | GD-4 step 6 |
 | Report `repository_verified` (`pgbackrest verify`), `backup_manifest_sha256` | `<true, sha256>` | GD-4 step 6 |
 | Report `comparison`, `problems`, counts equal the restore point's manifest | `<exact, [], True>` | GD-4 step 6 |
 | Report `volume`, `previous_volume` | `<new volume (hookrelay-prod_postgres_data-UTC), previous volume>` | GD-4 steps 6 and 9 |
-| Report `timeline`, `history_archived`; `last_archived_wal` of the new timeline | `<2, true, 00000002...>` | GD-4 steps 6 and 9 |
+| Report `timeline`, `history_archived`; `last_archived_wal` of the new timeline | `<3, true, 00000003...>` | GD-4 steps 6 and 9 |
 | Report `started_at`, `restored_at`, `finished_at`, `rto_seconds`, `rto_ends_at`, `state` | `<..., full_backup, switched>` | GD-4 step 6 |
 | `.restore.*` leftover check after the restore (the `find` of step 6) | `<nothing, or the finding>` | GD-4 step 6 |
 | Restore log and report hygiene: pattern grep counts (`restore.log`, `restore-report.json`) | `<0, 0>` | GD-4 step 6a |
@@ -248,8 +250,13 @@ and know of no ambiguity, missing step or changed step of the runbooks executed 
 | ID | Observed (command, output) | Severity | Owner step | Blocking | Fix PR | Re-run |
 |---|---|---|---|---|---|---|
 | `R9.2-D1` | `unlock.sh` passes only `HOOKRELAY_ENV_FILE` to `deploy.sh` (`systemd-run --setenv`), so `HOOKRELAY_REQUIRE_SIGNATURE` cannot be set; no pinned cosign on the host (found in preparation) | medium | R8.2 / R8.4b | no for R9.2; before paid production | | |
-| `R9.2-D2` | Caddy's body-less 503 without `Retry-After` once readiness fails (GD-2 edge samples: `<distribution>`) | `<...>` | R8.3 | no (P2) | | |
-| `R9.2-D3` | no scripted real restore and no named-target restore (found in preparation) | high for GD-4 | R8.5 / R8.6 | yes for GD-4 | #97 (merged 2026-12-12) | `<GD-4 run>` |
+| `R9.2-D2` | Caddy's body-less 503 without `Retry-After` once readiness fails; fixed since v0.4.1, confirmed in game day 3 (GD-2 edge samples of this run: `<distribution>`) | resolved | R8.3 | no (P2) | merged before v0.4.1 | `<GD-2>` |
+| `R9.2-D3` | no scripted real restore and no named-target restore (found in preparation) | high for GD-4 | R8.5 / R8.6 | yes for GD-4 | #97 (merged 2026-12-12) | game day 3 (PASS, writers stopped for the restore point); `<GD-4 run>` |
+| `R9.2-GD3-GD1-POOL` | `503`s when slow commits used up the connection pool (game day 3, GD-1 and GD-3) | high | R5 | yes for GD-1 | #234, #236 (v0.4.3) | `<GD-1, GD-3>` |
+| `R9.2-GD3-C5A-GAPS` | retry gaps outside D-04 of class `other` (game day 3, GD-3 phase a) | high | R3 | `<as the maintainer decided>` | none (not fixed in v0.4.3) | `<GD-3>` |
+| `R9.2-GD3-GD4-RP-TIMEOUT` | no restore point under load (game day 3, GD-4 step 4) | medium | R8.5 | yes for GD-4 | #236 (v0.4.3) | `<GD-4 step 4>` |
+| `R9.2-GD3-GA2-ADMIN-URL` | the admin console could not sign in through the SSH tunnel (game day 3, G-A2) | medium | A.1 / R8.3a | yes for G-A2 | #236 (v0.4.3), with the manual Keycloak step | `<G-A2>` |
+| `R9.2-GD3-SA4-SCRIPT` | the S-A4 script read the audit page too early (game day 3) | low | R9.2 | no | #236 (v0.4.3) | `<S-A4>` |
 | `R9.2-D<n>` | | | | | | |
 
 ## 9. Not executed or not measured
