@@ -16,13 +16,15 @@ import java.util.random.RandomGenerator;
  * <p>Retry {@code n} of a cycle (the cycle's attempt {@code n} just failed, 1-based) waits {@code
  * step = schedule[min(n, schedule.size()) - 1]}: a cycle whose persisted {@code max_attempts}
  * exceeds the schedule repeats the last step. The delay is drawn uniformly from {@code [ceil(step /
- * 2), step + floor(step / 2) - 1]} whole seconds: equal jitter of +/-50 % with the top second left
- * out. The delay counts from the failure, while D-04's tolerance (and a receiver) measures from one
- * attempt's start to the next, which adds the failed attempt's duration and the claim latency; the
- * second left out is the margin for both, so whenever they take less than one second together the
- * start-to-start gap stays within {@code [step / 2, step + step / 2]} (before a longer Retry-After
- * raises the delay or the deadline clamp applies; staging game day 2, defect R9.2-GD2-ISOLATION;
- * ADR-018 amendment of 2026-12-15). Steps are at least 2 s, so the range is never empty. A positive
+ * 2), step + floor(step / 2) - margin]} whole seconds: equal jitter of +/-50 % with a margin left
+ * out at the top, {@code margin = min(ceil(step / 4), 5)} seconds. The delay counts from the
+ * failure, while D-04's tolerance (and a receiver) measures from one attempt's start to the next,
+ * which adds the failed attempt's duration and the retry's lateness: an endpoint's attempts run one
+ * at a time, so a retry waits while earlier due work of its endpoint is sent. The margin is for
+ * both, so whenever they take no longer than it together the start-to-start gap stays within {@code
+ * [step / 2, step + step / 2]} (before a longer Retry-After raises the delay or the deadline clamp
+ * applies; staging defects R9.2-GD2-ISOLATION and R9.2-GD3-C5A-GAPS; ADR-018 amendments of
+ * 2026-12-15 and 2026-12-29). Steps are at least 2 s, so the range is never empty. A positive
  * Retry-After hint, shortened to {@code maxRetryAfter}, raises the delay when it is longer. The
  * result is clamped to {@code cycleDeadline - deadlineMargin}, so the jitter never costs a cycle
  * its last attempt; when that instant is not after {@code now} no retry fits and the result is
@@ -38,6 +40,12 @@ import java.util.random.RandomGenerator;
  * constructor takes a fixed {@link Random} for deterministic tests.
  */
 public class RetryScheduler {
+
+  /** The start margin is one {@code START_MARGIN_DIVISOR}th of the step, rounded up. */
+  private static final long START_MARGIN_DIVISOR = 4;
+
+  /** Longest start margin: a longer step does not make its retry start later. */
+  private static final long MAX_START_MARGIN_SECONDS = 5;
 
   private final RetryPolicyProperties policy;
   private final Supplier<? extends RandomGenerator> random;
@@ -77,7 +85,9 @@ public class RetryScheduler {
 
     List<Duration> schedule = policy.schedule();
     long stepSeconds = schedule.get(Math.min(cycleAttemptNumber, schedule.size()) - 1).toSeconds();
-    long delaySeconds = random.get().nextLong((stepSeconds + 1) / 2, stepSeconds + stepSeconds / 2);
+    long shortest = Math.ceilDiv(stepSeconds, 2);
+    long longest = stepSeconds + stepSeconds / 2 - startMarginSeconds(stepSeconds);
+    long delaySeconds = random.get().nextLong(shortest, longest + 1);
     if (retryAfterSeconds != null && retryAfterSeconds > 0) {
       long retryAfter = Math.min(retryAfterSeconds, policy.maxRetryAfter().toSeconds());
       delaySeconds = Math.max(delaySeconds, retryAfter);
@@ -99,6 +109,11 @@ public class RetryScheduler {
   /** The retry steps, in order. */
   public List<Duration> schedule() {
     return policy.schedule();
+  }
+
+  /** The seconds left out at the top of a step's jitter range, for a retry that starts late. */
+  private static long startMarginSeconds(long stepSeconds) {
+    return Math.min(Math.ceilDiv(stepSeconds, START_MARGIN_DIVISOR), MAX_START_MARGIN_SECONDS);
   }
 
   private static Supplier<RandomGenerator> constant(Random random) {

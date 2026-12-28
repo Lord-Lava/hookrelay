@@ -184,11 +184,13 @@ documented 24 h retry window was never reached (audit M-05).
   1)`, so a started attempt whose lease expired is retried after its own step (the first attempt
   after step 1). All pass the cycle's persisted `cycle_deadline`, so a replayed cycle starts again
   at step 1.
-- **Equal jitter.** The delay is drawn uniformly from `[ceil(step/2), step + floor(step/2) - 1]`
-  whole seconds (+/-50 %, with the top second left out). It counts from the failure, so the second
-  left out is the margin for the attempt's duration and the claim latency: when both take less
-  than one second, the next attempt starts within +/-50 % of the step after the failed one started,
-  as D-04's tolerance is measured (ADR-018 amendment of 2026-12-15). Each draw uses
+- **Equal jitter.** The delay is drawn uniformly from `[ceil(step/2), step + floor(step/2) - margin]`
+  whole seconds (+/-50 %, with a margin left out at the top: a quarter of the step, rounded up, at
+  most 5 s). It counts from the failure, so the margin is for the attempt's duration and the retry's
+  lateness, mostly its wait behind earlier due work of its endpoint: when both together take no
+  longer than the margin, the next attempt starts within +/-50 % of the step after the failed one
+  started, as D-04's tolerance is measured (ADR-018 amendments of 2026-12-15 and 2026-12-29). Each
+  draw uses
   `ThreadLocalRandom.current()` of the thread that computes it. Until
   R4.1 the scheduler held a `ThreadLocalRandom` obtained on the thread that built the bean, so
   worker threads drew from an uninitialised seed and every application instance computed the same
@@ -214,16 +216,16 @@ most `total-timeout`, 10 s, each) and claim latency.
 | Attempt | Delay before it (step) | Jitter range of the delay | Nominal time | Earliest to latest time |
 |---|---|---|---|---|
 | 1 | due at fan-out | none | 0 | 0 |
-| 2 | 10 s | 5 s to 15 s | 10 s | 5 s to 15 s |
-| 3 | 1 min | 30 s to 90 s | 1 min 10 s | 35 s to 1 min 45 s |
-| 4 | 5 min | 2.5 min to 7.5 min | 6 min 10 s | 3 min 5 s to 9 min 15 s |
-| 5 | 30 min | 15 min to 45 min | 36 min 10 s | 18 min 5 s to 54 min 15 s |
-| 6 | 2 h | 1 h to 3 h | 2 h 36 min | 1 h 18 min to 3 h 54 min |
-| 7 | 5 h | 2.5 h to 7.5 h | 7 h 36 min | 3 h 48 min to 11 h 24 min |
-| 8 | 10 h | 5 h to 15 h | 17 h 36 min | 8 h 48 min to 23 h 59 min (clamped) |
+| 2 | 10 s | 5 s to 12 s | 10 s | 5 s to 12 s |
+| 3 | 1 min | 30 s to 85 s | 1 min 10 s | 35 s to 1 min 37 s |
+| 4 | 5 min | 2.5 min to 7.5 min less 5 s | 6 min 10 s | 3 min 5 s to 9 min 2 s |
+| 5 | 30 min | 15 min to 45 min less 5 s | 36 min 10 s | 18 min 5 s to 53 min 57 s |
+| 6 | 2 h | 1 h to 3 h less 5 s | 2 h 36 min | 1 h 18 min to 3 h 54 min |
+| 7 | 5 h | 2.5 h to 7.5 h less 5 s | 7 h 36 min | 3 h 48 min to 11 h 24 min |
+| 8 | 10 h | 5 h to 15 h less 5 s | 17 h 36 min | 8 h 48 min to 23 h 59 min (clamped) |
 
 - 8 attempts per cycle, about 17.6 h (63,370 s) nominal to the last one, inside the hard 24 h
-  cycle deadline. With every delay at its +50 % maximum the schedule would take 26.4 h; the clamp
+  cycle deadline. With every delay at its maximum the schedule would take 26.4 h; the clamp
   to `deadline - 60 s` keeps the 8th attempt inside the cycle instead of dropping it.
 - A 30-minute receiver outage is survived: nominally attempt 5 is at about 36 minutes, and even
   with every delay at its -50 % minimum attempts 6 to 8 come after the outage (attempt 6 no earlier

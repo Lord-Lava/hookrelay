@@ -766,11 +766,14 @@ HookRelay does not calculate the delay with an exponential formula. It uses an e
 
 These seven steps give 8 attempts per delivery cycle: the first at once, then one per step. The last attempt comes about 17.6 hours after the first failure, inside the 24-hour limit of a cycle.
 
-Random jitter is added to prevent many deliveries from retrying at exactly the same instant. `RetryScheduler` draws each delay at random, in whole seconds, between half the step and one and a half times the step, minus one second:
+Random jitter is added to prevent many deliveries from retrying at exactly the same instant. `RetryScheduler` draws each delay at random, in whole seconds, between half the step and one and a half times the step, minus a margin:
 
 ```text
-delay = random(step / 2, step * 3 / 2 - 1 second)
+delay = random(step / 2, step * 3 / 2 - margin)
+margin = a quarter of the step, rounded up to whole seconds, at most 5 seconds
 ```
+
+The first retry therefore waits 5 to 12 seconds. The margin leaves room for a retry that starts a little late, so that it still starts within half to one and a half times the step after the attempt before it.
 
 A longer `Retry-After` from the receiver raises the delay, up to 1 hour by default. No retry is scheduled later than 60 seconds before the end of the cycle. The delay counts from the failure, and an attempt can start later than its scheduled time, for example when a project reaches its limit of attempt starts per second.
 

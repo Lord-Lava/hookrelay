@@ -6,6 +6,7 @@ import com.hookrelay.bench.BenchmarkReport;
 import com.hookrelay.bench.BenchmarkSupport;
 import com.hookrelay.bench.BenchmarkSupport.Run;
 import com.hookrelay.bench.BenchmarkSupport.RunResult;
+import com.hookrelay.common.logging.LogContext;
 import com.hookrelay.delivery.application.RetryPolicyProperties;
 import com.hookrelay.delivery.application.RetryScheduler;
 import com.hookrelay.delivery.execution.EngineInstance.Claim;
@@ -25,8 +26,10 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Tag;
@@ -34,6 +37,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 
 /**
  * Benchmark B4c, the lane of one hot endpoint (remediation analysis of staging game day 2, defect
@@ -62,7 +66,14 @@ import org.slf4j.LoggerFactory;
  *       second for {@value #PHASE_A_SECONDS} s, as in game day 3. Reports the D-04 gap check of
  *       {@code gd-attempts.py} (docs/operations/staging-game-day.md section 3) for {@code a1} and
  *       {@code b1}'s claim-to-attempt latency.
+ *   <li><b>Phase a at the C5a rate</b>: the same with {@code a1} at {@value
+ *       #C5A_ARRIVALS_PER_SECOND} per second, the load of the game day's decision C5a and of the
+ *       staging load trial, whose retries stay within the start rate (defect R9.2-GD3-C5A-GAPS).
  * </ul>
+ *
+ * <p>Every phase-a run also reports each retry's lateness: its start minus the due time that the
+ * {@link RetryScheduler} returned for it, as {@code gd-attempts.py} reads it from the backend's log
+ * (the due time comes from the JVM's clock, the start from the database's).
  *
  * <p>Each workload runs on the production dispatcher settings and on others. A project with one
  * endpoint can never start more than {@code rate-per-project-per-second} (20 by default) attempts
@@ -86,6 +97,12 @@ class HotEndpointLaneBenchmark extends AbstractExecutionIntegrationTest {
   private static final Logger log = LoggerFactory.getLogger(HotEndpointLaneBenchmark.class);
 
   private static final int ARRIVALS_PER_SECOND = 10;
+
+  /**
+   * Tenant A's phase-a rate under decision C5a (docs/operations/staging-game-day.md, section 2).
+   */
+  private static final int C5A_ARRIVALS_PER_SECOND = 4;
+
   private static final int LANE_BACKLOG = 4_000;
   private static final int LANE_RUN_SECONDS = 20;
   private static final int PHASE_A_SECONDS = 600;
@@ -113,9 +130,36 @@ class HotEndpointLaneBenchmark extends AbstractExecutionIntegrationTest {
           + " runner, the capacity game day 3 phase a needs for D-04 at 10 events/s (analysis of"
           + " game day 2, section 2.3); maintainer decision pending";
 
+  /** The due time of each scheduled retry, by {@link #retryKey the attempt that failed}. */
+  private final Map<String, Instant> retryDueTimes = new ConcurrentHashMap<>();
+
+  /**
+   * The production scheduler on the production schedule; it also records each due time it returns
+   * under the identifiers that the worker keeps in the MDC while an attempt runs.
+   */
   @Override
   protected RetryScheduler retryScheduler() {
-    return new RetryScheduler(RetryPolicyProperties.defaults());
+    return new RetryScheduler(RetryPolicyProperties.defaults()) {
+      @Override
+      public Instant nextAttemptAt(
+          int cycleAttemptNumber, Integer retryAfterSeconds, Instant now, Instant cycleDeadline) {
+        Instant due =
+            super.nextAttemptAt(cycleAttemptNumber, retryAfterSeconds, now, cycleDeadline);
+        if (due != null && MDC.get(LogContext.ATTEMPT) != null) {
+          retryDueTimes.put(
+              retryKey(
+                  MDC.get(LogContext.DELIVERY_ID),
+                  MDC.get(LogContext.CYCLE),
+                  MDC.get(LogContext.ATTEMPT)),
+              due);
+        }
+        return due;
+      }
+    };
+  }
+
+  private static String retryKey(Object deliveryId, Object cycle, Object attempt) {
+    return deliveryId + "/" + cycle + "/" + attempt;
   }
 
   // ==================== LANE CYCLE ====================
@@ -149,7 +193,13 @@ class HotEndpointLaneBenchmark extends AbstractExecutionIntegrationTest {
   @Test
   void givenFailingEndpointAtTenPerSecond_whenDispatchingOnProductionSettings_thenGapsRecorded()
       throws Exception {
-    phaseA("hot-endpoint-phase-a", Settings.defaults());
+    phaseA("hot-endpoint-phase-a", Settings.defaults(), ARRIVALS_PER_SECOND);
+  }
+
+  @Test
+  void givenFailingEndpointAtFourPerSecond_whenDispatchingOnProductionSettings_thenGapsRecorded()
+      throws Exception {
+    phaseA("hot-endpoint-phase-a-c5a", Settings.defaults(), C5A_ARRIVALS_PER_SECOND);
   }
 
   @Test
@@ -159,7 +209,8 @@ class HotEndpointLaneBenchmark extends AbstractExecutionIntegrationTest {
         "hot-endpoint-phase-a-rate-50-claim-10ms",
         Settings.defaults()
             .withRatePerProjectPerSecond(CANDIDATE_RATE)
-            .withMinClaimInterval(CANDIDATE_MIN_CLAIM_INTERVAL));
+            .withMinClaimInterval(CANDIDATE_MIN_CLAIM_INTERVAL),
+        ARRIVALS_PER_SECOND);
   }
 
   // ==================== WORKLOADS ====================
@@ -175,7 +226,7 @@ class HotEndpointLaneBenchmark extends AbstractExecutionIntegrationTest {
           reset();
           seed(lanes.projectA(), lanes.hot(), LANE_BACKLOG);
           seed(lanes.projectB(), lanes.healthy(), LANE_RUN_SECONDS * ARRIVALS_PER_SECOND);
-          spaceArrivals(lanes.healthy(), Duration.ZERO);
+          spaceArrivals(lanes.healthy(), Duration.ZERO, ARRIVALS_PER_SECOND);
           return run(engine, lanes, Duration.ofSeconds(LANE_RUN_SECONDS), true);
         });
 
@@ -194,15 +245,17 @@ class HotEndpointLaneBenchmark extends AbstractExecutionIntegrationTest {
     write(report, name, runs);
   }
 
-  private void phaseA(String name, Settings settings) throws Exception {
-    // Given: a1 failing at once, b1 healthy, one engine, both at 10 events/s for ten minutes
+  private void phaseA(String name, Settings settings, int hotArrivalsPerSecond) throws Exception {
+    // Given: a1 failing at once, b1 healthy at 10 events/s, one engine, for ten minutes
     Lanes lanes = lanes(name.replace("-", "").substring(0, 12));
     EngineInstance engine = instance("phase-a", settings);
-    int perEndpoint = PHASE_A_SECONDS * ARRIVALS_PER_SECOND;
-    seed(lanes.projectA(), lanes.hot(), perEndpoint);
-    seed(lanes.projectB(), lanes.healthy(), perEndpoint);
-    spaceArrivals(lanes.hot(), Duration.ZERO);
-    spaceArrivals(lanes.healthy(), Duration.ofMillis(1_000 / ARRIVALS_PER_SECOND / 2));
+    int hotEvents = PHASE_A_SECONDS * hotArrivalsPerSecond;
+    int healthyEvents = PHASE_A_SECONDS * ARRIVALS_PER_SECOND;
+    seed(lanes.projectA(), lanes.hot(), hotEvents);
+    seed(lanes.projectB(), lanes.healthy(), healthyEvents);
+    spaceArrivals(lanes.hot(), Duration.ZERO, hotArrivalsPerSecond);
+    spaceArrivals(
+        lanes.healthy(), Duration.ofMillis(1_000 / ARRIVALS_PER_SECOND / 2), ARRIVALS_PER_SECOND);
 
     // When: one run of game day 3's phase a
     RunResult result = run(engine, lanes, Duration.ofSeconds(PHASE_A_SECONDS), false);
@@ -213,12 +266,17 @@ class HotEndpointLaneBenchmark extends AbstractExecutionIntegrationTest {
         report(
                 name,
                 "B4c phase a: one endpoint answering 503 at once and one healthy endpoint of"
-                    + " another project, 10 events/s each for 600 s, one engine, one run; value ="
-                    + " a1 D-04 gaps outside the tolerance",
-                2L * perEndpoint,
+                    + " another project, "
+                    + hotArrivalsPerSecond
+                    + " and "
+                    + ARRIVALS_PER_SECOND
+                    + " events/s for 600 s, one engine, one run; value = a1 D-04 gaps outside the"
+                    + " tolerance",
+                (long) hotEvents + healthyEvents,
                 settings,
                 runs)
             .configuration("phaseSeconds", PHASE_A_SECONDS)
+            .configuration("hotArrivalsPerSecond", hotArrivalsPerSecond)
             .configuration("measuredRuns", "1 (a ten-minute phase; no warm-up)");
     write(report, name, runs);
   }
@@ -287,6 +345,7 @@ class HotEndpointLaneBenchmark extends AbstractExecutionIntegrationTest {
     if (!laneRun) {
       D04Check d04 = d04Gaps(hot, endsAt);
       details.put("d04", d04.summary());
+      details.put("hotRetryLatenessSeconds", distribution(retryLatenessSeconds(hotInRun)));
       value = d04.outside();
     }
     log.info("B4c run: {}", details);
@@ -422,6 +481,20 @@ class HotEndpointLaneBenchmark extends AbstractExecutionIntegrationTest {
     return new D04Check(outsideLatenessSeconds.size(), result);
   }
 
+  /** Start minus scheduled due time of every retry whose due time was recorded, in seconds. */
+  private List<Double> retryLatenessSeconds(List<Attempt> attempts) {
+    return attempts.stream()
+        .map(attempt -> {
+          Instant due =
+              retryDueTimes.get(
+                  retryKey(
+                      attempt.deliveryId(), attempt.cycleNumber(), attempt.attemptNumber() - 1));
+          return due == null ? null : Duration.between(due, attempt.startedAt()).toNanos() / 1e9;
+        })
+        .filter(Objects::nonNull)
+        .toList();
+  }
+
   /** The D-04 check of one endpoint: the gaps outside the tolerance and the full summary. */
   private record D04Check(int outside, Map<String, Object> summary) {}
 
@@ -458,10 +531,10 @@ class HotEndpointLaneBenchmark extends AbstractExecutionIntegrationTest {
   }
 
   /**
-   * Spaces the due times of the endpoint's deliveries {@code 1 / ARRIVALS_PER_SECOND} apart from
-   * now plus {@code offset}, in creation order: an open-loop arrival of 10 per second.
+   * Spaces the due times of the endpoint's deliveries {@code 1 / perSecond} apart from now plus
+   * {@code offset}, in creation order: an open-loop arrival of {@code perSecond} per second.
    */
-  private void spaceArrivals(UUID endpoint, Duration offset) {
+  private void spaceArrivals(UUID endpoint, Duration offset, int perSecond) {
     int updated =
         jdbc.update(
             """
@@ -477,7 +550,7 @@ class HotEndpointLaneBenchmark extends AbstractExecutionIntegrationTest {
             """,
             endpoint,
             offset.toMillis(),
-            ARRIVALS_PER_SECOND);
+            perSecond);
     assertThat(updated)
         .isEqualTo(
             scenario.count("SELECT count(*) FROM deliveries WHERE endpoint_id = ?", endpoint));
@@ -655,7 +728,7 @@ class HotEndpointLaneBenchmark extends AbstractExecutionIntegrationTest {
         .configuration("retrySchedule", "production default (10 s, 1 min, 5 min, 30 min, ...)")
         .configuration("hotEndpointReply", "503, Retry-After: " + RETRY_AFTER_SECONDS + ", at once")
         .configuration("healthyEndpointReply", "204 at once")
-        .configuration("arrivalsPerSecondPerEndpoint", ARRIVALS_PER_SECOND)
+        .configuration("healthyArrivalsPerSecond", ARRIVALS_PER_SECOND)
         .configuration("proposedTarget", PROPOSED_TARGET)
         .runs(runs, "laneCycleMs")
         .derived(

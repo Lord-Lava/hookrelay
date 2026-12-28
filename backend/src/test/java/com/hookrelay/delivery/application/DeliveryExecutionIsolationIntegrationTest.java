@@ -65,7 +65,7 @@ class DeliveryExecutionIsolationIntegrationTest extends AbstractDispatcherEnable
   /**
    * One retry step of two minutes, so a recovered lease stays {@code RETRY_SCHEDULED} for at least
    * a minute (equal jitter) and the recovery assertion cannot miss it however late it polls; the
-   * default first step (5 to 15 s) let the dispatcher claim and deliver it again first.
+   * default first step (5 to 12 s) let the dispatcher claim and deliver it again first.
    */
   private static final String RETRY_SCHEDULE = "2m";
 

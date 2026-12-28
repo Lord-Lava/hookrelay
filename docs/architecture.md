@@ -1668,7 +1668,8 @@ finding).
 2. **Scheduler.** `nextAttemptAt(cycleAttemptNumber, retryAfterSeconds, now, cycleDeadline)`:
    `step = schedule[min(n, steps) - 1]` (the last step repeats when a persisted `max_attempts`
    exceeds the schedule); `delay` uniform in `[step/2, step + step/2]` whole seconds
-   (`[ceil(step/2), step + floor(step/2) - 1]` since the amendment of 2026-12-15 below); a positive
+   (`[ceil(step/2), step + floor(step/2) - margin]` since the amendments of 2026-12-15 and
+   2026-12-29 below, `margin = min(ceil(step/4), 5)` seconds); a positive
    Retry-After raises it up to `max-retry-after`; the result is `min(now + delay, cycleDeadline -
    deadlineMargin)`, or `null` when `cycleDeadline - deadlineMargin` is not after `now`. Each
    computation draws from `ThreadLocalRandom.current()` of the calling thread; tests inject a
@@ -1810,6 +1811,95 @@ failure-injection class, the worker's Retry-After tests) moved to 2 s.
 3, 10, 11, 60, 61, 300, 1,800 and 36,000 s and every draw, an attempt and claim of 0 or 999 ms give
 a start-to-start gap within `[step/2, step + step/2]` (before: red at 999 ms for every step and at 0
 ms for odd steps). `RetryPolicyPropertiesTest`: a 1 s step fails startup (before: accepted).
+
+### Amendment: a larger start margin (staging game day 3, defect R9.2-GD3-C5A-GAPS, 2026-12-29)
+
+**Status.** Proposed with the fix. Supersedes the size of the margin (one second) of the amendment of
+2026-12-15; everything else there stays.
+
+**Context.** Game day 3's phase a (v0.4.1) had 27 retry gaps outside D-04 of C5a's class `other`:
+lateness p99 3.448 s, maximum 4.203 s. The staging load trial of 2026-12-28 (v0.4.3, 20 events per
+second) had one of 5,366: a first retry due 14.006 s after the failed attempt's start, inside its
+band, that started 1.308 s late, at 15.314 s. Lateness there was 0.167 s at p50, 0.780 s at p99 and
+1.841 s at most, with 26 retries more than one second late.
+
+*Where the lateness comes from.* It is the queue of one endpoint's lane, not a wrong due time.
+
+- An endpoint has one attempt in flight (D-02), so its due work is sent one after the other. In phase
+  a the failing endpoint needs up to 16 attempts per second (4 first attempts and 12 retries). One
+  attempt costs a claim, the preflight reads, the start's commit, the request (about 6 ms in the
+  trial) and the finish's commit; the start and the finish each wait for the disk. In the 1.3 s in
+  which the trial's late retry waited, the lane made 13 attempts per second, 77 ms each. Below 16 per
+  second the queue grows by the difference, and every retry that comes due meanwhile waits behind it.
+- Random bursts add to it: retries come due at random, so more than 20 can fall into one second.
+  Then the start limit (`rate-per-project-per-second`) also holds the lane.
+- The poll adds at most 250 ms, when due work finds the lane idle, and the minimum claim interval
+  (25 ms) runs while the attempt does. Neither explains a second.
+
+*Why it left the band.* The margin was one second. A top draw is one in 10 for the first step, so of
+the trial's 26 retries later than a second about one was expected outside (26 x 0.44, the first
+step's share, / 10 = 1.1), and one was. Any lane that is ever more than a second behind fails sooner
+or later.
+
+**Decision.** The margin left out at the top of the jitter range is a quarter of the step, rounded up
+to whole seconds, and at most 5 s: `[ceil(step/2), step + floor(step/2) - min(ceil(step/4), 5)]`.
+
+| Step | Delay drawn before | Delay drawn now | Margin | Mean delay before, now |
+|---|---|---|---|---|
+| 10 s | 5 to 14 s | 5 to 12 s | 3 s | 9.5 s, 8.5 s |
+| 1 min | 30 to 89 s | 30 to 85 s | 5 s | 59.5 s, 57.5 s |
+| 5 min | 150 to 449 s | 150 to 445 s | 5 s | 299.5 s, 297.5 s |
+| 30 min and longer | up to `1.5 x step - 1 s` | up to `1.5 x step - 5 s` | 5 s | 2 s less |
+
+Whenever the failed attempt's duration and the retry's lateness are together no longer than the
+margin, the start-to-start gap lies within `step +/- 50 %` for every draw. The margin is bounded on
+both sides: a quarter of a short step, so that a 2 to 4 s step keeps the former second and the range
+is never empty, and 5 s for a long one, because lateness depends on the lane and not on the step. The
+published tolerance, C5a's bounds, the lower bound of the range, Retry-After, the deadline clamp, the
+whole-second draw, `policy-version` and the persisted data are unchanged. No migration.
+
+**Alternatives.**
+
+- *Two seconds for the 10 s step.* It covers the trial's largest lateness (1.841 s) by 0.15 s only.
+  An exploratory queue model of the lane (not committed; 20 assumed lane speeds, 100 runs each, median
+  lateness p99 0.6 to 1.7 s) still had a gap outside in 4 to 46 of 100 runs with it, in 0 to 19 with
+  the chosen margin and in 49 to 94 with the former one. A model, not a measurement.
+- *Five seconds for every step.* It covers game day 3's 4.203 s, but leaves 5 to 10 s for the first
+  retry: a mean of 7.5 s and 6 values instead of 10, so retries of a failed burst come back closer
+  together. An overloaded disk is a capacity fault to fix, not a reason to retry everyone earlier.
+- *Take the lane's due work by the end of its band instead of by its due time.* A late top draw would
+  overtake retries that have slack. It needs a persisted latest start, a new index on `deliveries` and
+  a new claim order, and first attempts would need a rank among retries. Not proportionate.
+- *Remove the poll's wait* by sleeping until the next due time: one more query per round and at most
+  0.25 s less; in the model about a tenth fewer gaps outside.
+- *Draw milliseconds instead of whole seconds.* It spreads retries of a burst better and in the model
+  left about a third fewer gaps outside, but does not cover a late start by itself and changes the
+  drawn unit of the policy and its ports. Possible later.
+- *A faster lane* (fewer commits or statements per attempt): rejected for now in the ADR-017 amendment
+  of 2026-12-15, point 4.
+
+**Consequences.**
+
+- Covered: lateness plus attempt duration up to 3 s for the first default step and up to 5 s for all
+  others. Not covered: a first retry that starts more than 3 s late after a top draw, as game day 3 saw
+  on an overloaded disk (p99 3.448 s). Such a gap still leaves the band and is still counted.
+- Cost: the first retry comes on average 1 s earlier, every later one 2 s earlier. A receiver that is
+  down gets the same number of attempts. The 10 s step has 8 possible delays instead of 10, so a
+  burst that failed at once returns at up to a quarter more per second at that step. The nominal
+  schedule and its 17.6 h are unchanged.
+- `docs/receiving-webhooks.md` section 7 and the published claims stay true as written.
+- The marketing site's simulator stays on its pinned release; the re-port already due when its pin
+  moves now has this range.
+
+**Verification.** `RetrySchedulerTest` (red before): every default step's range; the margin of 15 step
+lengths from 2 s to 10 h; for 17 pairs of a step and an attempt duration plus lateness up to the
+margin, every draw stays within `step +/- 50 %`, among them the trial's 1.314 s at 10 s and game day
+3's 4.203 s at 60 s. `RetryGapLaneModelTest`: the real scheduler and start limit on a model lane in
+virtual time that slows to 13 attempts per second for 5 s of every minute, ten seeds, about 5,400
+retries each, lateness p50 about 0.15 s, p99 0.9 to 1.3 s (the trial: 0.78 s) and at most 1.2 to
+2.1 s: no gap outside (before: 1 to 6 in nine of the ten). `RetrySchedulerParityTest`: the regenerated fixture. Benchmark
+B4c has a scenario at C5a's rate (capacity README section 4.3); it has not been run for this change.
+What only staging can show: that its lateness stays below 3 s.
 
 ## ADR-019: Endpoint lifecycle semantics
 

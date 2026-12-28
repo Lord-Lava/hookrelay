@@ -51,8 +51,8 @@ public record RetryPolicyProperties(
   static final int MAX_STEPS = 99;
 
   /**
-   * Shortest step: the jitter range leaves out its top second as the start-to-start margin ({@link
-   * RetryScheduler}), which needs at least 2 s.
+   * Shortest step: the jitter range leaves out at least its top second as the start-to-start margin
+   * ({@link RetryScheduler}), which needs at least 2 s.
    */
   static final Duration MIN_STEP = Duration.ofSeconds(2);
 
