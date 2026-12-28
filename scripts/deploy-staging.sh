@@ -470,7 +470,8 @@ verify_local_identities() {
 #                  deployment (--recheck 13 changes nothing);
 #   operator-ip-check, operator-ip-write
 #                  only the operator address differs from the deployment's inputs (neither the
-#                  candidate nor the store, which the game day may have rotated, is one of them); write
+#                  candidate nor the store and the host identity, which the game day may have rotated,
+#                  is one of them); write
 #                  records the address and changes nothing else;
 #   revoke         --revoke-drill: the deployment's inputs match except the candidate and the store (a
 #                  drill policy belongs to the storage account, and --upgrade refuses until it is
@@ -508,6 +509,10 @@ current = {
 }
 # The reply-to mailbox belongs to the candidate: empty for one without email (v0.3.x), set from v0.4.0.
 CANDIDATE = ("rc", "n1", "rc_commit", "n1_commit", "schema", "email_reply_to")
+# What the game day and its P11 cleanup rotate: the store, and the host identity with its recipient. An
+# upgrade records the current ones; assert_upgrade_hosts proves over SSH that the host's store is
+# HR_STAGING_STORE_FILE, whose recipients are exactly the current two (validate_store).
+ROTATED = ("store_sha256", "host_recipient")
 # A state recorded before an input existed: its value then (a v0.3.x state has no email settings).
 LEGACY = {"email_reply_to": ""}
 different = "deployment state belongs to different inputs; do not reuse it. Choose a new GD_LOCAL after investigating."
@@ -566,7 +571,7 @@ elif mode in ("operator-ip-check", "operator-ip-write"):
     old = load("no deployment manifest; nothing to update")
     if old.get("operator_ip") == operator_ip:
         raise SystemExit("the deployment state already records this operator address")
-    skip = CANDIDATE + ("operator_ip", "store_sha256")
+    skip = CANDIDATE + ROTATED + ("operator_ip",)
     if inputs(old, skip) != inputs(current, skip):
         raise SystemExit("inputs other than the operator address differ from the deployment state; refusing the update")
     if mode == "operator-ip-write":
@@ -598,15 +603,15 @@ elif mode in ("upgrade-check", "upgrade-begin"):
         raise SystemExit("HR_EMAIL_REPLY_TO is not the reply-to mailbox the deployment recorded; an upgrade keeps it: "
                          "set HR_EMAIL_REPLY_TO to the recorded mailbox (changing it is a separate, reviewed edit of the "
                          "host's environment file)")
-    # The store may have been rotated since (the game day): the host must hold this one (checked over
-    # SSH before any change), and the upgrade records it.
-    if inputs(old, CANDIDATE + ("store_sha256",)) != inputs(current, CANDIDATE + ("store_sha256",)):
+    if inputs(old, CANDIDATE + ROTATED) != inputs(current, CANDIDATE + ROTATED):
         raise SystemExit(different)
     if mode == "upgrade-check":
         print("begin")
     else:
         origin = {"rc": previous, "rc_commit": old.get("rc_commit"), "n1": old.get("n1"), "n1_commit": old.get("n1_commit"),
                   "store_sha256": old.get("store_sha256")}
+        if old.get("host_recipient") != host_recipient:
+            origin["host_recipient"] = old.get("host_recipient")
         started = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         write(dict(current, history=old.get("history", []), upgrade={"from": origin, "started_at": started}))
 elif mode == "upgrade-complete":
@@ -1298,13 +1303,13 @@ if sorted(settings)!=expected:
 checks={
  "HOOKRELAY_BACKUP_AZURE_ACCOUNT":account, "HOOKRELAY_DUMP_RECIPIENT":recipient,
  "ACME_EMAIL":email, "HOOKRELAY_ENVIRONMENT":"staging", "HOOKRELAY_ALERT_RECEIVER":"private",
- "KEYCLOAK_SMTP_ENABLED":"false", "HOOKRELAY_PG_VOLUME":"hookrelay-prod_postgres_data",
+ "KEYCLOAK_SMTP_ENABLED":"false",
  "HOOKRELAY_HOST_NAME":"hr-staging", "RETENTION_ENABLED":"false", "HOOKRELAY_CONSOLE_ENABLED":"true"
 }
 from pathlib import Path
 for key, filename in {"HOOKRELAY_IMAGE":"image-digest.txt", "HOOKRELAY_POSTGRES_IMAGE":"postgres-image-digest.txt", "HOOKRELAY_FRONTEND_IMAGE":"frontend-image-digest.txt", "KEYCLOAK_IMAGE":"keycloak-image-digest.txt"}.items():
     checks[key]=(Path(release)/filename).read_text().strip()
-checks.update(HOOKRELAY_PUBLIC_HOST="api.staging.hook-relay.dev", HOOKRELAY_AUTH_HOST="auth.staging.hook-relay.dev", HOOKRELAY_DASHBOARD_HOST="app.staging.hook-relay.dev", HOOKRELAY_SECRETS_DIR="/run/hookrelay/secrets", HOOKRELAY_RUNTIME_DIR="/etc/hookrelay/runtime", FANOUT_ENABLED="true", FANOUT_ROLLOUT_REVIEWED="true", DELIVERY_DISPATCHER_ENABLED="true", SIGNING_KEY_VERSION="v1", SIGNING_REENCRYPT_ON_STARTUP="false", SIGNING_VERIFY_ON_STARTUP="false", HOOKRELAY_PGBACKREST_REPO_PATH="", HOOKRELAY_INSTANCE_ID="staging-1", DB_POOL_MAX_SIZE="24", KEYCLOAK_SMTP_PORT="587")
+checks.update(HOOKRELAY_PUBLIC_HOST="api.staging.hook-relay.dev", HOOKRELAY_AUTH_HOST="auth.staging.hook-relay.dev", HOOKRELAY_DASHBOARD_HOST="app.staging.hook-relay.dev", HOOKRELAY_SECRETS_DIR="/run/hookrelay/secrets", HOOKRELAY_RUNTIME_DIR="/etc/hookrelay/runtime", FANOUT_ENABLED="true", FANOUT_ROLLOUT_REVIEWED="true", DELIVERY_DISPATCHER_ENABLED="true", SIGNING_REENCRYPT_ON_STARTUP="false", SIGNING_VERIFY_ON_STARTUP="false", HOOKRELAY_PGBACKREST_REPO_PATH="", HOOKRELAY_INSTANCE_ID="staging-1", DB_POOL_MAX_SIZE="24", KEYCLOAK_SMTP_PORT="587")
 empty=["HOOKRELAY_ALERT_SMTP_HOST","HOOKRELAY_ALERT_SMTP_PORT","HOOKRELAY_ALERT_SMTP_FROM",
        "HOOKRELAY_ALERT_SMTP_TO","HOOKRELAY_ALERT_SMTP_USERNAME","KEYCLOAK_SMTP_HOST",
        "KEYCLOAK_SMTP_FROM","KEYCLOAK_SMTP_USER"]
@@ -1315,6 +1320,9 @@ if has_email:
     checks.update(HOOKRELAY_EMAIL_ENABLED="true", HOOKRELAY_EMAIL_FROM_ADDRESS=sender, HOOKRELAY_EMAIL_REPLY_TO=reply_to,
                   HOOKRELAY_EMAIL_BUDGET_DAILY=daily, HOOKRELAY_EMAIL_BUDGET_MONTHLY=monthly)
     empty+=["HOOKRELAY_EMAIL_FROM_NAME","KEYCLOAK_SMTP_REPLY_TO"]
+# What a game day changes for good: GD-4's restored volume (restore-host.sh's name) and GD-6's key version.
+for k,pattern in {"HOOKRELAY_PG_VOLUME":r"hookrelay-prod_postgres_data(-\d{8}T\d{6}Z)?", "SIGNING_KEY_VERSION":r"v[1-9]\d{0,3}"}.items():
+    if not re.fullmatch(pattern,settings.get(k,"")): raise SystemExit(f"{k} does not match approved staging value")
 for k,v in checks.items():
     if settings.get(k)!=v: raise SystemExit(f"{k} does not match approved staging value")
 for k in empty:
@@ -2335,7 +2343,9 @@ assert_live_prereqs() {
   if is_done 11; then
     make_env_file
     [ "$(ssh -n "$APP_VM" 'sudo -n sha256sum /opt/hookrelay/deploy/.env.prod | cut -d" " -f1')" = "$(sha_file "$STATE_DIR/staging.env")" ] || die "remote environment changed; refuses to run after game-day mutation"
-    ssh -n "$APP_VM" 'sudo -n docker volume inspect hookrelay-prod_postgres_data >/dev/null'
+    local volume
+    volume=$(sed -n 's/^HOOKRELAY_PG_VOLUME=//p' "$STATE_DIR/staging.env")   # its form: validate_env_file
+    ssh -n "$APP_VM" "sudo -n docker volume inspect '$volume' >/dev/null"
   fi
   if is_done 13 && [ "${1:-}" != persistent ]; then
     ssh -n "$APP_VM" 'sudo -n /opt/hookrelay/deploy/bin/deploy.sh --check && sudo -n /opt/hookrelay/deploy/bin/host-state.py status | grep "^host: unlocked"'
@@ -2463,8 +2473,9 @@ guard_upgrade_boots() {
 
 # Read-only, before the upgrade changes anything ($1 begin or resume): both checkouts clean and at the
 # previous candidate's pinned commit or at RC's (RC's only once the upgrade's own §7 is checkpointed);
-# the host's store is HR_STAGING_STORE_FILE; its environment file is the deployment's recorded one, or
-# the upgraded one an interrupted §11 built.
+# the host's store is HR_STAGING_STORE_FILE; its environment file is the deployment's recorded one, the
+# upgraded one an interrupted §11 built, or, before the upgrade begins, the recorded one with the game
+# day's two lasting changes (reconcile_recorded_env).
 assert_upgrade_hosts() {
   local phase=$1 commit host head dirty env_sha checked_out=0
   commit=$(pinned_commit "$RC")
@@ -2495,9 +2506,70 @@ assert_upgrade_hosts() {
     fi
   fi
   env_sha=$(ssh -n "$APP_VM" 'sudo -n sha256sum /opt/hookrelay/deploy/.env.prod | cut -d" " -f1')
-  [ "$env_sha" = "$(sha_file "$STATE_DIR/staging.env")" ] ||
-    { [ -f "$STATE_DIR/staging.env.next" ] && [ "$env_sha" = "$(sha_file "$STATE_DIR/staging.env.next")" ]; } ||
-    die "the host's environment file is not the one the deployment recorded (changed since, for example by a game-day exercise); reconcile it before --upgrade"
+  rm -f "$STATE_DIR/staging.env.reconciled"
+  if [ "$env_sha" = "$(sha_file "$STATE_DIR/staging.env")" ]; then return 0; fi
+  if [ -f "$STATE_DIR/staging.env.next" ] && [ "$env_sha" = "$(sha_file "$STATE_DIR/staging.env.next")" ]; then return 0; fi
+  [ "$phase" = begin ] || die "the host's environment file is neither the one the deployment recorded nor the upgraded one; investigate"
+  reconcile_recorded_env "$env_sha"
+}
+
+# Read-only on the host. A game day changes two lines of the environment file for good: GD-4's restore
+# names a new PostgreSQL volume (restore-host.sh) and GD-6 a new signing key version. $1 is the SHA-256 of
+# the host's file: it must be exactly the recorded file with the host's values of these two lines, so any
+# other change is still refused. The result waits in staging.env.reconciled until the operator confirms it
+# (adopt_reconciled_env). Neither value is a secret.
+reconcile_recorded_env() {
+  local host_sha=$1 values built="$STATE_DIR/staging.env.reconciled"
+  values=$(remote_script "$APP_VM" <<'REMOTE'
+set -euo pipefail
+unset PYTHONOPTIMIZE
+file=/opt/hookrelay/deploy/.env.prod
+setting() {
+  [ "$(grep -c "^$1=" "$file")" = 1 ] || { echo "$1 is not set exactly once on the host" >&2; exit 1; }
+  sed -n "s/^$1=//p" "$file"
+}
+version=$(setting SIGNING_KEY_VERSION)
+volume=$(setting HOOKRELAY_PG_VOLUME)
+[[ "$version" =~ ^v[1-9][0-9]{0,3}$ ]] || { echo "SIGNING_KEY_VERSION on the host is not a key version" >&2; exit 1; }
+[[ "$volume" =~ ^hookrelay-prod_postgres_data(-[0-9]{8}T[0-9]{6}Z)?$ ]] || { echo "HOOKRELAY_PG_VOLUME on the host is neither the original volume nor a restored one" >&2; exit 1; }
+mountpoint=$(docker volume inspect --format '{{.Mountpoint}}' "$volume")
+[[ "$mountpoint" == /srv/hookrelay-data/docker/volumes/* ]] || { echo "the PostgreSQL volume is not on the data disk" >&2; exit 1; }
+if [ "$volume" != hookrelay-prod_postgres_data ]; then
+  creator=$(docker volume inspect --format '{{index .Labels "com.hookrelay.restore.created-by"}}' "$volume")
+  [ "$creator" = restore-host.sh ] || { echo "restore-host.sh did not create the PostgreSQL volume" >&2; exit 1; }
+fi
+printf '%s %s\n' "$version" "$volume"
+REMOTE
+  ) || die "could not read the settings a game day changes from the host"
+  [[ "$values" =~ ^v[1-9][0-9]{0,3}\ hookrelay-prod_postgres_data(-[0-9]{8}T[0-9]{6}Z)?$ ]] || die "unexpected settings from the host"
+  (umask 077 && sed -e "s/^SIGNING_KEY_VERSION=.*/SIGNING_KEY_VERSION=${values% *}/" \
+    -e "s/^HOOKRELAY_PG_VOLUME=.*/HOOKRELAY_PG_VOLUME=${values#* }/" "$STATE_DIR/staging.env" > "$built")
+  [ "$(sha_file "$built")" = "$host_sha" ] || {
+    rm -f "$built"
+    die "the host's environment file is not the one the deployment recorded, also not with the host's PostgreSQL volume and signing key version (changed since, for example by a game-day exercise); reconcile it before --upgrade"
+  }
+}
+
+# The operator confirms what the host shows of the game day since the deployment, once, before anything
+# changes.
+confirm_game_day_changes() {
+  local found="" file="$STATE_DIR/staging.env.reconciled"
+  if [ -f "$file" ]; then
+    found=" its environment file has $(sed -n 's/^SIGNING_KEY_VERSION=/signing key version /p' "$file") and $(sed -n 's/^HOOKRELAY_PG_VOLUME=/PostgreSQL volume /p' "$file") (nothing else differs from the recorded file);"
+  fi
+  if [ "$(manifest_field host_recipient)" != "$HR_STAGING_HOST_RECIPIENT" ]; then
+    found+=" its store is encrypted to another host identity than the recorded one, and HR_STAGING_HOST_AGEKEY is that identity;"
+  fi
+  [ -z "$found" ] || confirm "hr-staging changed since the deployment was recorded:$found confirm that the last game day and its cleanup did this (its evidence record). The upgrade records it."
+}
+
+adopt_reconciled_env() {
+  local file="$STATE_DIR/staging.env.reconciled" kept="$STATE_DIR/superseded/$UPGRADE_FROM/staging.env.deployed"
+  [ -f "$file" ] || return 0
+  [ ! -L "$file" ] || die "symlinked environment record refused"
+  superseded_dir "$UPGRADE_FROM"
+  if [ ! -e "$kept" ]; then install -m 0600 "$STATE_DIR/staging.env" "$kept"; fi
+  mv -f "$file" "$STATE_DIR/staging.env"
 }
 
 # The shape of an encrypted store: a SHA-256 of its entry names (without the names given after the file)
@@ -2894,8 +2966,10 @@ upgrade_deployment() {
   guard_upgrade_boots
   assert_upgrade_hosts "$phase"
   if [ "$phase" = begin ]; then
+    confirm_game_day_changes
     if store_gains_email_key; then confirm_email_prerequisites; fi
     require_keycloak_dump begin
+    adopt_reconciled_env
     supersede_candidate_checkpoints "$UPGRADE_FROM"
     initialise_manifest upgrade-begin
     event upgrade STARTED "from=$UPGRADE_FROM"

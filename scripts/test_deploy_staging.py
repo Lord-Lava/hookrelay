@@ -1733,7 +1733,9 @@ remote_script() { printf '%s\n' "$@" > "$FAKE_LOG/remote.args"; cat > "$FAKE_LOG
 
     def test_givenRecordedEnvironmentOutsideThePolicy_whenUpgradeEnvironmentBuilt_thenRefusedAndNothingCopied(self):
         cases = {'missing image line': ('KEYCLOAK_IMAGE=', 'DROPPED='),
-                 'game-day key change': ('SIGNING_KEY_VERSION=v1', 'SIGNING_KEY_VERSION=v2')}
+                 'unfinished key rotation': ('SIGNING_REENCRYPT_ON_STARTUP=false', 'SIGNING_REENCRYPT_ON_STARTUP=true'),
+                 'malformed key version': ('SIGNING_KEY_VERSION=v1', 'SIGNING_KEY_VERSION=1'),
+                 "another project's volume": ('HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data', 'HOOKRELAY_PG_VOLUME=other_postgres_data')}
         for name, (old, new) in cases.items():
             with self.subTest(case=name):
                 env, recorded = self.upgrade_env()
@@ -1776,6 +1778,141 @@ remote_script() { printf '%s\n' "$@" > "$FAKE_LOG/remote.args"; cat > "$FAKE_LOG
                 self.assertFalse(list(target.parent.glob('*.upgrade')))
                 if ok:
                     self.assertEqual(oct(target.stat().st_mode & 0o777), '0o600')
+
+    # ==================== GAME-DAY CHANGES BEFORE AN UPGRADE (GD-4, GD-6, P11) ====================
+
+    RESTORED = 'hookrelay-prod_postgres_data-20261227T090556Z'
+
+    def test_givenRotatedHostIdentity_whenUpgradeOrOperatorAddressChecked_thenAcceptedAndRecordedOnlyByTheUpgrade(self):
+        # Given: P11 rotated the host identity after the deployment recorded its recipient
+        rotated = 'age1' + 'f' * 58
+        env = dict(self.legacy_state(), HR_STAGING_HOST_RECIPIENT=rotated)
+
+        # When / Then: a normal run still refuses the state
+        r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest revoke', success=False, env=env)
+        self.assertIn('different inputs', r.stderr)
+        # the operator's address can be recorded, and the upgrade begins
+        moved = dict(env, HR_OPERATOR_IP='198.51.100.20')
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest operator-ip-write', env=moved)
+        self.assertEqual(self.manifest()['host_recipient'], 'age1' + 'a' * 58)
+        self.assertEqual(self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-check', env=moved).stdout.strip(), 'begin')
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-begin', env=moved)
+        self.assertEqual(self.manifest()['host_recipient'], rotated)
+        self.assertEqual(self.manifest()['upgrade']['from']['host_recipient'], 'age1' + 'a' * 58)
+        # from then on that identity belongs to the upgrade
+        r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-check', success=False, env=dict(moved, HR_STAGING_HOST_RECIPIENT='age1' + 'a' * 58))
+        self.assertIn('different inputs', r.stderr)
+
+    def host_setting_script(self, env_text, volumes):
+        """Runs the real remote script that reads the two settings a game day changes. volumes maps a
+        Docker volume to (restore label, mount point)."""
+        self.bash('remote_script() { [ "$1" = hr-staging ] && cat > "$FAKE_LOG/settings.sh"; return 1; }; reconcile_recorded_env x', success=False)
+        host = Path(tempfile.mkdtemp(dir=self.root))
+        (host / 'env').write_text(env_text)
+        body = (self.root / 'settings.sh').read_text().replace('/opt/hookrelay/deploy/.env.prod', str(host / 'env'))
+        fake = r"""
+docker() {
+    [ "$1 $2 $3" = 'volume inspect --format' ] || return 92
+    python3 -I -c 'import json,os,sys; v=json.loads(os.environ["FIX_VOLUMES"]).get(sys.argv[2]); v or sys.exit(1); print(v[1] if "Mountpoint" in sys.argv[1] else v[0])' "$4" "$5"
+}
+"""
+        return subprocess.run(['bash', '-c', fake + body, 'remote-script'], capture_output=True, text=True, timeout=30,
+                              stdin=subprocess.DEVNULL, env=dict(self.env, FIX_VOLUMES=json.dumps(volumes)))
+
+    def test_givenHostSettings_whenRead_thenOnlyARestoredVolumeOnTheDataDiskAndAKeyVersionPass(self):
+        disk = '/srv/hookrelay-data/docker/volumes/x/_data'
+        restored = {self.RESTORED: ('restore-host.sh', disk)}
+        text = lambda version='v3', volume=self.RESTORED: f'SIGNING_KEY_VERSION={version}\nHOOKRELAY_PG_VOLUME={volume}\n'
+        cases = {'restored and rotated': (text(), restored, True), 'original volume': (text(volume='hookrelay-prod_postgres_data'), {'hookrelay-prod_postgres_data': ('<no value>', disk)}, True),
+                 'volume without the restore label': (text(), {self.RESTORED: ('<no value>', disk)}, False),
+                 'volume off the data disk': (text(), {self.RESTORED: ('restore-host.sh', '/var/lib/docker/volumes/x/_data')}, False),
+                 'missing volume': (text(), {}, False), 'other volume name': (text(volume='other'), {'other': ('restore-host.sh', disk)}, False),
+                 'malformed version': (text(version='v3;id'), restored, False), 'duplicate setting': (text() + 'SIGNING_KEY_VERSION=v3\n', restored, False)}
+        for name, (env_text, volumes, ok) in cases.items():
+            with self.subTest(case=name):
+                r = self.host_setting_script(env_text, volumes)
+                self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
+                if ok:
+                    self.assertEqual(r.stdout.split(), env_text.replace('SIGNING_KEY_VERSION=', '').replace('HOOKRELAY_PG_VOLUME=', '').split())
+
+    def test_givenHostFileOfAGameDay_whenReconciled_thenOnlyThoseTwoLinesMayDifferAndNothingIsRecordedYet(self):
+        import hashlib
+        # Given: the file the deployment recorded, and the host's after GD-4's restore and GD-6's rotations
+        _, recorded = self.upgrade_env()
+        host = recorded.replace('SIGNING_KEY_VERSION=v1', 'SIGNING_KEY_VERSION=v3').replace(
+            'HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data\n', f'HOOKRELAY_PG_VOLUME={self.RESTORED}\n')
+        sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
+        mocks = f'remote_script() {{ cat >/dev/null; echo "v3 {self.RESTORED}"; }}\n'
+
+        # When / Then
+        self.bash(mocks + f'reconcile_recorded_env {sha(host)}')
+        self.assertEqual((self.state / 'staging.env.reconciled').read_text(), host)
+        self.assertEqual((self.state / 'staging.env').read_text(), recorded)
+        r = self.bash(mocks + f'reconcile_recorded_env {sha(host + "EXTRA=1")}', success=False)
+        self.assertIn('is not the one the deployment recorded', r.stderr)
+        self.assertFalse((self.state / 'staging.env.reconciled').exists())
+
+    def test_givenReconciledFile_whenAdopted_thenItBecomesTheRecordAndTheDeployedOneIsKept(self):
+        (self.state / 'staging.env').write_text('DEPLOYED=1\n')
+        self.bash('UPGRADE_FROM=v0.4.1; adopt_reconciled_env')
+        self.assertFalse((self.state / 'superseded').exists())
+        for _ in range(2):  # again after an interruption before the manifest names the candidate
+            (self.state / 'staging.env.reconciled').write_text('RECONCILED=1\n')
+            self.bash('UPGRADE_FROM=v0.4.1; adopt_reconciled_env')
+        self.assertEqual((self.state / 'staging.env').read_text(), 'RECONCILED=1\n')
+        self.assertEqual((self.state / 'superseded' / 'v0.4.1' / 'staging.env.deployed').read_text(), 'DEPLOYED=1\n')
+
+    def test_givenGameDayChanges_whenUpgradeWouldBegin_thenTheOperatorConfirmsThemBeforeTheDumpAndAnyChange(self):
+        # Given: a rotated identity and a reconciled environment file
+        env = dict(self.legacy_state(), HR_STAGING_HOST_RECIPIENT='age1' + 'f' * 58)
+        (self.state / 'staging.env').write_text('DEPLOYED=1\n')
+        before, manifest = self.checkpoints(), (self.state / 'manifest.json').read_text()
+        mocks = self.UPGRADE_MOCKS + r"""
+assert_upgrade_hosts() { echo "CALL assert_upgrade_hosts $*"; printf 'RECONCILED=1\n' > "$STATE_DIR/staging.env.reconciled"; }
+"""
+
+        # When: refused
+        r = self.bash(mocks + 'confirm() { echo "CALL confirm"; return 1; }\nupgrade_deployment', success=False, env=env)
+
+        # Then
+        self.assertEqual(self.calls(r), self.upgrade_calls('begin', dump=False) + ['confirm'])
+        self.assertEqual((before, manifest), (self.checkpoints(), (self.state / 'manifest.json').read_text()))
+        self.assertEqual((self.state / 'staging.env').read_text(), 'DEPLOYED=1\n')
+        # and confirmed, both are recorded
+        r = self.bash(mocks + 'confirm() { echo "CALL confirm"; }\nupgrade_deployment', env=env)
+        self.assertEqual(self.calls(r)[len(self.upgrade_calls('begin', dump=False)):][:3], ['confirm', 'dump begin', 'download'])
+        self.assertEqual((self.state / 'staging.env').read_text(), 'RECONCILED=1\n')
+        self.assertEqual(self.manifest()['host_recipient'], 'age1' + 'f' * 58)
+
+    def test_givenUnchangedHost_whenUpgradeWouldBegin_thenAStaleReconciledFileIsNotAdopted(self):
+        # Given: a file an earlier, refused upgrade left; the host's file is the recorded one again
+        import hashlib
+        env = self.legacy_state()
+        (self.state / 'staging.env').write_text('RECORDED=1\n')
+        (self.state / 'staging.env.reconciled').write_text('STALE=1\n')
+        sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+        # When
+        self.bash(self.HOST_STATE_MOCKS + f'UPGRADE_FROM_COMMIT={V030}; assert_upgrade_hosts begin',
+                  env=dict(env, FIX_HEAD=V030, FIX_STORE_SHA=sha(env['HR_STAGING_STORE_FILE']), FIX_ENV_SHA=sha(self.state / 'staging.env')))
+
+        # Then
+        self.assertFalse((self.state / 'staging.env.reconciled').exists())
+
+    def test_givenRestoredVolumeInTheRecord_whenLivePrerequisitesAsserted_thenThatVolumeIsInspected(self):
+        # Given: a recorded file with GD-4's volume and GD-6's key version, §11 checkpointed
+        env = self.staging_env(mutate=lambda text: text.replace('=hookrelay-prod_postgres_data\n', f'={self.RESTORED}\n').replace(
+            'SIGNING_KEY_VERSION=v1', 'SIGNING_KEY_VERSION=v3'))
+        self.checkpoint('11').write_text('2026-12-28T08:11:00Z PASS\n')
+        mocks = r'''
+ssh() { case "$*" in *sha256sum*) sha_file "$STATE_DIR/staging.env" ;; *'volume inspect'*) echo "$3" >> "$FAKE_LOG/volumes" ;; *) return 1 ;; esac; }
+'''
+
+        # When
+        self.bash(mocks + 'assert_live_prereqs', env=env)
+
+        # Then
+        self.assertEqual((self.root / 'volumes').read_text(), f"sudo -n docker volume inspect '{self.RESTORED}' >/dev/null\n")
 
     # ==================== KEYCLOAK DUMP BEFORE AN UPGRADE (v0.4.2's mandatory step) ====================
 
