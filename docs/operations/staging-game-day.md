@@ -177,9 +177,9 @@ preconditions, each recorded in the evidence file before slot 1:
     PY
     ```
 
-    If neither source gives a line with `S 1.05`, record "not computable" with both outputs. The condition of
-    PD-1 is then not met, and C1 is judged with the level `S` instead of `H`, unless the maintainer decides
-    otherwise in writing before slot 1.
+    If neither source gives `S 1.05` with 120 or 121 samples, record "not computable" with both outputs. The
+    condition of PD-1 is then not met: in this run C1's hold level is `S`, the stricter one, and the
+    `hold_level` that `gd-prom.py steady` prints is not used.
 
 **Game day 3 (2026-12-26 and 27)** had the candidate **v0.4.1** (`3a9a89e4cfa2caef36c472343b0e2232d67812ef`) and N-1
 **v0.4.0** (`f890e6faef2fa1ca288ef735437facb7d923c0c1`). Its preconditions had the numbers used above, 1 to 6; its record
@@ -728,7 +728,8 @@ environment's own rootful daemon (otherwise it is a stop). `gd-keycloak.py creat
 Docker daemon holds until the container is removed (`--rm`): part of the accepted Keycloak exception,
 and the reason nothing inspects a container meanwhile. A step that ends on an unexpected page exits 1 with a fixed code (for example
 `rekey failed: find-gd-c`); that is an ambiguity under item 2 and a stop. The one exception is
-`sa4-remove failed: sa4-observation`: S-A4 (section 8) allows one second reading of the page first (PD-4). `gd-hygiene.py` runs
+`sa4-remove failed: sa4-observation` after its line `gd-member's next page of gd-tenant-a: not found`: S-A4
+(section 8) then allows one second reading of the audit page (PD-4). `gd-hygiene.py` runs
 before every `gd-values.py delete --all`, which also deletes the digest index. Local verification of
 the scripts (fakes only; nothing reaches staging, Keycloak or a mailbox): `scripts/test_game_day_*.py`,
 with the browser steps against a local fake of the dashboard and the pinned Keycloak 26.8.4 image when
@@ -1050,13 +1051,16 @@ D) check it again.
 The value is set before slot 1 because of the trial alone, and never changed after a result of the game day
 is known. Game days 1 to 3 had 20 (the plan's default; R5.4 published no different beta target). With 15 or
 10 the game day proves less: its record, and any statement about what the beta host supports, name the lower
-rate. On the receiver, once per session, for every generator command below (GD-3's phase a, S-A1, S-A5 and
+rate. On the receiver, in **every** root shell that starts a generator below (GD-3's phase a, S-A1, S-A5 and
 GD-6 have fixed rates of their own, none above 10 per second in all):
 
 ```bash
 L=<registered load>
 half=$(python3 -c 'import sys; load = int(sys.argv[1]); assert load in (20, 15, 10); print(load / 2)' "$L"); echo "L=$L, $half per tenant"
 ```
+
+Expected: `L=20, 10.0 per tenant` (or `15, 7.5`, or `10, 5.0`). An error and an empty rate mean that no
+registered value was given: start no generator.
 
 It stays below the project request limit
 (1,000 requests per 60 s per project, about 16.7 per second). Each project's API reads count against
@@ -1408,7 +1412,9 @@ The first three queries count the whole database, the rows of game day 3 and of 
 the two with the start time are the baseline's `LEASE_EXPIRED` and dead letters.
 
 Workstation: `python3 "$GD_LOCAL/gd-prom.py" steady <baseline start> <baseline end>` gives C1's
-`S`, `H` and `hold_level` (record all three with the queries it printed, before GD-1).
+`S`, `H` and `hold_level` (record all three with the queries it printed, before GD-1). If precondition 11
+ended with "not computable", the hold level is `S`, whatever the helper prints as `hold_level`. If it prints no
+`hold_level`, there is no baseline and GD-1 does not start.
 
 Record: the generator histograms (all `202`), the ledger analysis per endpoint (p50 and p99
 end-to-end latency, missing 0, duplicates 0, invalid signatures 0), `S`, `H` and the hold level, `LEASE_EXPIRED` 0, dead
@@ -1426,8 +1432,8 @@ conditions, evidence, cleanup. Commands run on the host as root unless marked.
 [capacity/README.md](../capacity/README.md#b5-broker-outage-recovery-drill) at the fixed rate:
 receiver `gen a $half 600 gd1a & gen b $half 600 gd1a &`; after 2 minutes `compose stop rabbitmq`, 180 s
 later `compose start rabbitmq`; from Prometheus (`sum(hookrelay_outbox_backlog)`), the peak backlog,
-the time from the start until the backlog is back at `S`, and the gross drain rate
-`d_staging = (peak - S) / drain time + r`. It does not decide criterion 1; section 12 says why it
+the time from the start until the backlog is back at the hold level, and the gross drain rate
+`d_staging = (peak - hold level) / drain time + r`. It does not decide criterion 1; section 12 says why it
 matters for reading a failure.
 
 **Controller (R9.2-D7).** The operator's stop on the first missed `202` is scripted: `gd_pair`
@@ -1582,7 +1588,7 @@ gives the reset.
 **Recovery and measurements.** Workstation, after the drain (C1, C2):
 
 ```bash
-python3 "$GD_LOCAL/gd-prom.py" drain <T0> <T1> <hold_level> <L>     # criterion 1
+python3 "$GD_LOCAL/gd-prom.py" drain <T0> <T1> <hold level> <L>     # criterion 1; the level recorded with the baseline
 python3 "$GD_LOCAL/gd-prom.py" drain <T0> <T1> <S> <L>              # for the record only
 for a in HookRelayBrokerDisconnected HookRelayOutboxBacklogAgeWarning HookRelayOutboxPublishFailureRatio; do python3 "$GD_LOCAL/gd-prom.py" tta "$a" <T0>; done
 ```
@@ -2111,7 +2117,7 @@ conditions hold, and a re-run needs its own record.
      | tee "$GD_DIR/$RP.restore-point.txt"; echo "restore-point exit=${PIPESTATUS[0]}"
    ```
 
-   Record each command with its output. With 900 ms an attempt can hold writers up for almost a second, so
+   Record each command with its output; after a success, run the manifest line above again. With 900 ms an attempt can hold writers up for almost a second, so
    more requests can be answered `503`. After the third failure GD-4 **stops here, before step 5**. Taking
    the point with the writers stopped needs the maintainer's written instruction; the evidence then says
    that "restore under load" and the loss window (RPO) were not measured. On `exit=1` with any other
@@ -2686,12 +2692,29 @@ sampler).
 | S-A1 | `compose stop keycloak` for 15 minutes with the console loop and `gen a 5 1200 sa1` running, then `compose start keycloak` | generator only `202`; console loop `200` while the access token is valid and the BFF can serve, then the dashboard asks to try again (record when): since 2026-12-15 (defect R9.2-GD2-CONSOLE-REFRESH) the page answers `307` to `/auth/sign-in-unavailable` (which answers `503` with `Retry-After: 10`), within the 4-second refresh deadline for the first request after each 10-second pause and at once otherwise, never `500`; after the start the same session answers `200` again without a sign-in; `https://auth.staging.hook-relay.dev/realms/hookrelay/.well-known/openid-configuration` answers `502` during the stop; `hookrelay_console_jwks_fetch_failures_total` grows only after the 5-minute JWKS cache (sampler); `HookRelayConsoleJwksFetchFailing` (`increase[10m] > 0` for 10m) fires about 10 minutes after the first failed fetch and resolves 10 minutes after the last (`gd-prom.py tta`); in game day 3 the counter stayed at 0, because the dashboard's own refresh failed before it called the backend: then record the rule as `promtool` only; a new sign-in after the start works without a backend restart (`RestartCount` 0) |
 | S-A2 | `docker network disconnect hookrelay-prod_data "$(compose ps -q keycloak)"`; after 5 minutes `docker network connect --ip 172.29.0.12 hookrelay-prod_data "$(compose ps -q keycloak)"` | `compose ps keycloak` shows Keycloak `unhealthy` at most 54 s after the disconnect (since 2026-12-15, defect R9.2-GD2-IDENTITY-READINESS: three failed checks; record the time); sign-in fails; record the time from the reconnect until a sign-in succeeds and whether Keycloak needed a restart ([keycloak-outage.md](../runbooks/keycloak-outage.md)) |
 | S-A3 | delay Keycloak's `edge` interface by 5 s, then a wave of more than 48 console requests with unknown `kid` from inside the dashboard container (block below) while the console loop and the machine API are measured | every unknown-`kid` request `401` in about `jwks-unknown-kid-wait` (100 ms) plus queueing, never after 5 s; cached-`kid` console requests (console loop) and machine requests (`curl -w '%{time_total}'` of `GET /v1/endpoints` with tenant B's key) below 1 s; `hookrelay_console_jwks_unknown_kid_wait_expiries_total` grows; `tomcat_threads_busy_threads` may touch its maximum; no `5xx`. Without `sch_netem` (`modprobe sch_netem` fails on the Azure kernel), record S-A3 as "not executed on staging" with the R9.1 in-process result |
-| S-A4 | `gd-owner` adds `gd-member` to `gd-tenant-a` as a developer; `gd-member` signs in; then `gd-owner` lowers the role to viewer in the dashboard, and later removes the member | `gd-member`'s next console page: `403` `insufficient-role` for a write after the lowering, `404` for the organization after the removal, with the same session. **PASS (PD-4, 2026-12-28) needs all three, seen in this run:** the write after the lowering is refused (`403`); the member's next page is the not-found page; the dashboard's audit page of `gd-tenant-a` shows exactly one role change and one removal more than before the invitation (none before in a new `gd-tenant-a`, so `sa4-remove` prints `role changes 1, removals 1`; the script itself also accepts higher numbers, which are a FAIL here). If only the script's reading of the page fails, the same page is read once more as `gd-owner`, by its table rows, and that is logged as a deviation. The rows of `organization_audit_events` support the result and do not replace the page |
+| S-A4 | `gd-owner` adds `gd-member` to `gd-tenant-a` as a developer; `gd-member` signs in; then `gd-owner` lowers the role to viewer in the dashboard, and later removes the member | `gd-member`'s next console page: `403` `insufficient-role` for a write after the lowering, `404` for the organization after the removal, with the same session. **PASS (PD-4, 2026-12-28) needs all three, seen in this run:** the write after the lowering is refused (`403`); the member's next page is the not-found page; the dashboard's audit page of `gd-tenant-a` shows exactly one role change and one removal more than before the invitation (none before in a new `gd-tenant-a`, so `sa4-remove` prints `role changes 1, removals 1`; the script itself also accepts higher numbers, which are a FAIL here). If only the script's reading of the audit page fails (it printed `not found` for the member's page), the same page is read once more as `gd-owner`, with the command below this table (`sa4-remove` itself cannot run again: the member is gone), and that is logged as a deviation. The rows of `organization_audit_events` support the result and do not replace the page |
 | S-A5 | `gen d 10 300 sa5` (tenant D, which exists only for this scenario); after 2 minutes `gd-owner` deactivates `gd-tenant-d` in the dashboard (the exact name) | the generator's histogram: `202` until the commit, then `401`; no `5xx`; every event answered `202` reaches a terminal delivery (`wait_terminal <start> 900`, then `export_window sa5 <start>` and the status counts for `d1`); the deactivation time from the organization audit log. Tenant C is not touched, so GD-6's stuck-lease injection in tenant C can follow in slot 8 |
 | G-A1 | GD-4 steps 1 and 9 | as GD-4 |
 | G-A2 | [keycloak-operations.md](../runbooks/keycloak-operations.md#bootstrap-administrator): the temporary administrator and the admin console through the SSH tunnel (`ssh -N -L 8081:172.30.0.30:8080 hr-staging`, then `http://localhost:8081/admin/master/console/`), by the operator from the runbook alone. The runbook's check of realm `master`'s issuer comes before the tunnel; when it prints the public host, `configure-realm.sh` runs first, with the same administrator (a delegated conductor: `gd-keycloak.py configure-realm`) | every deviation logged; at the end `kcadm.sh get users -r master -q username=tmp-admin` lists nothing |
 | G-A3 | [keycloak-operations.md, Client-secret rotation](../runbooks/keycloak-operations.md#client-secret-rotation) for `keycloak-dashboard-client-secret`: the conductor edits the staging store; the operator renders (`unlock.sh --render-only` from the conductor's workstation), runs `configure-realm.sh` (a delegated conductor: with the temporary administrator's password from its file, non-interactively, section 1, Delegated conductor, item 3), then `deploy.sh --recreate-frontend` | P8: `gd-owner`'s open dashboard, on its next page, goes through Keycloak and back **without a password prompt**, with a clean redirect (no error page, no `token_exchange_failed` in the dashboard's log) and the Keycloak session intact (the account console at `https://auth.staging.hook-relay.dev/realms/hookrelay/account` still shows the same session) |
 | G-A4 | throughout the day: `resources.log` | `free -m` and `docker stats` at the start, at the peak (GD-1 drain, GD-3 phase a) and at the end; `oom` (section 3) prints `false` for every container; headroom (`available`) at least 512 MiB. The R-A5 contention measurement of phase-a-identity.md section 3.2 needs a scripted console client with 16 racers, which staging does not have: "not measured" unless one exists |
+
+S-A4's one second reading (PD-4), only when it is allowed. It reads the page with the console loop's session
+and counts table rows; it prints no value. The organization's ID, on the host:
+`psql_app -c "SELECT id FROM organizations WHERE name = 'gd-tenant-a' AND deactivated_at IS NULL"` (one line).
+Then on the receiver, root:
+
+```bash
+curl -sS -m 30 -K /run/hr-gameday/console.curlrc -w '\n%{http_code}' "https://app.staging.hook-relay.dev/organizations/<organization ID>/audit" | python3 -c '
+import html, re, sys
+page, _, status = sys.stdin.read().rpartition("\n")
+rows = [html.unescape(re.sub("<[^>]*>", " ", row)) for row in re.findall(r"<tr\b.*?</tr>", page, re.S)]
+print("status", status, "role changes", sum("Changed a member\u0027s role" in r for r in rows), "removals", sum("Removed a member" in r for r in rows))'
+```
+
+Expected: `status 200 role changes 1 removals 1`. Any other counts with `200` are S-A4's FAIL. Another status is
+not a reading: the loop's session has ended, so renew it (`sign-in-owner`, then `push-cookie`, or the
+manual step above) and run the command again.
 
 S-A3's injection (host, root):
 

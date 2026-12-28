@@ -174,7 +174,8 @@ capacity targets and not criteria.
    label such as `lt20b`.
 3. Level 10 fails: no game day. The capacity is then a defect to fix in the software first.
 4. **The start gate (PD-7).** The game day may start only when part 2 passed the whole C5a verdict at the load
-   that is registered. `counted_outside` above 0, `verdict_from_export` `FAIL` or `NOT MET`, or a failed V1 or
+   that is registered. At a level that failed for another reason (decision 2) its result is only recorded, and
+   the next level decides. Otherwise `counted_outside` above 0, `verdict_from_export` `FAIL` or `NOT MET`, or a failed V1 or
    V3 closes the gate: `R9.2-GD3-C5A-GAPS` is then fixed first, in a new release with a new trial. Record the
    value that caused it (C5a names them). Run part 2 once more at the next lower level, only to learn whether
    the load matters; that run does not open the gate, and the load is not lowered for this reason alone.
