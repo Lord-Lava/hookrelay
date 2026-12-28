@@ -119,7 +119,7 @@ COMPLIANT_CONFIG = {
         },
         'rabbitmq': {
             **HARDENED,
-            'image': f'rabbitmq:4.4.1-management@{DIGEST}',
+            'image': f'rabbitmq:4.4.2-management@{DIGEST}',
             'user': '999:999',
             'hostname': 'rabbitmq',
             'secrets': [{'source': 'rabbitmq-application-password.conf',

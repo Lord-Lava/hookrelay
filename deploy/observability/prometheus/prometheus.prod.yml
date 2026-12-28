@@ -47,7 +47,7 @@ scrape_configs:
       - target_label: instance
         replacement: "alertmanager:9093"
 
-  # RabbitMQ's rabbitmq_prometheus plugin on data (enabled by default in rabbitmq:4.4.1-management;
+  # RabbitMQ's rabbitmq_prometheus plugin on data (enabled by default in rabbitmq:4.4.2-management;
   # docs/observability.md, "Running the observability profile").
   - job_name: rabbitmq
     metrics_path: /metrics/detailed

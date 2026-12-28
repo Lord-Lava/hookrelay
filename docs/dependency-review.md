@@ -3097,6 +3097,48 @@ approval and dates; several expire on 2027-01-04 and need a review before then. 
 The images were scanned by the digest of each platform's member, as on 2026-12-16. The process list of a
 running RabbitMQ was not repeated: the pinned digest has not changed since it was read.
 
+## RabbitMQ 4.4.2 - 2026-12-28 (62 RabbitMQ security advisories)
+
+Security upgrade of the broker from 4.4.1 to 4.4.2 on every host, in CI and in the tests (AGENTS.md section 2.2). It
+replaces Dependabot #187 and #189, which each changed one Compose file and so failed `check-stack-versions.py`.
+
+**Why now.** RabbitMQ published 62 advisories fixed in 4.4.2 on 2026-12-16: 12 High, 36 Medium and 14 Low
+([list](https://github.com/rabbitmq/rabbitmq-server/security/advisories)). None has a CVE number, so Trivy and
+the GitHub Advisory Database do not report them, and the image reviews of 2026-12-16 to 2026-12-27 recorded 4.4.2 as
+"no gain". That was correct for the packages of the image and wrong for the broker itself.
+
+Four High advisories need no login and concern the management plugin, which the image enables and
+`rabbitmq-management.conf` opens on all addresses of the container: GHSA-w78w-54cw-xrmf, GHSA-vmgr-gqxr-xf33,
+GHSA-qjch-8fgg-7pq6 and GHSA-99p7-jr88-98gv. A request can exhaust the broker's memory. GHSA-pmf5-p45x-rmcc
+(Medium) does the same through the metrics listener that Prometheus reads. Ports 15672, 15692 and 5672 are
+published on no host, so only a container on the internal `data` network can reach them. That limits the
+damage to an attacker who already controls one of those containers, and it stops working if the port is ever
+published. The other High advisories concern AMQP 1.0, Web MQTT, Web STOMP, the HTTP authentication backend, the event
+exchange and TLS listeners, none of which HookRelay enables or uses. This is a judgement from the
+titles and conditions that RabbitMQ published; it keeps the technical details private, and nothing was tested.
+
+| Item (AGENTS.md section 2.2) | Record |
+|---|---|
+| Links | [Release notes](https://github.com/rabbitmq/rabbitmq-server/releases/tag/v4.4.2) (2026-12-14); compatibility: a patch of the same series, Erlang 27 or later (in the image) |
+| Image | `rabbitmq:4.4.2-management@sha256:55a4d0c7057da93a9888eaba861745a673c863b6fd161e2bb01f0de4802c1df5`, the official image's index, resolved on 2026-12-28; the same five platforms |
+| Changed behaviour that matters here | A user's connections close when an operator changes that user's permissions; the backend reconnects. The HTTP API rejects unknown fields; HookRelay calls only `rabbitmqctl`. `rabbitmqctl import_definitions` with this repository's file works as before |
+| Data | No new feature flag. An existing data volume upgrades in place, and 4.4.1 starts again on it afterwards |
+| Pins moved | both Compose files, `verify-compose.py`, `SharedContainers.java`, AGENTS.md, stack-versions.md, the header of `deploy/trivyignore.yaml` and the documentation |
+| Exceptions | none added, changed or widened. The seven approved RabbitMQ entries match the same package versions in 4.4.2, which the reviews of 2026-12-26 and 2026-12-27 had already scanned. Only comments that name the pinned image changed |
+
+Verification (2026-12-28, macOS arm64, Docker Engine 29.9.3, Trivy 0.76.2):
+
+| Command | Result |
+|---|---|
+| One data volume, with the deployment's user, configuration and container restrictions: 4.4.1, then 4.4.2, then 4.4.1 | the application user, its permissions, both policies, both queues and the persistent messages survive each step; no error in the log |
+| `scripts/scan-deploy-images.sh` | exit 0; RabbitMQ: 0 findings, 10 suppressed, as for 4.4.1 |
+| `./gradlew --no-daemon --no-build-cache clean check bootJar`, tests against `rabbitmq:4.4.2-management` | passed: `test` 5,417 and `e2eTest` 51 tests, no failure, error or skip |
+| `scripts/verify-compose.py --e2e` with the backend built from this tree | passed: end-to-end delivery, retries, replay and TLS checks |
+| `scripts/verify-compose-prod.py`, static and `--live`, with locally assembled v0.4.3 images | passed: 35 of 35 static rules, and the live production-topology smoke with the broker policies |
+
+Not verified here: linux/amd64, which CI runs, and the upgrade of a deployed host. Plan the broker's restart: while
+it is down, accepted events wait in the outbox and are published afterwards.
+
 ## Site dependencies of 2026-12-27 (Astro, Lighthouse, ESLint tools, Wrangler)
 
 One update of the npm dependencies of the documentation site and the marketing site, both together because

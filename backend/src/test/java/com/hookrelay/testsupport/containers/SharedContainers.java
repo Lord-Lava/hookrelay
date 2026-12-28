@@ -30,7 +30,7 @@ import tools.jackson.databind.json.JsonMapper;
 public final class SharedContainers {
 
   public static final String POSTGRES_IMAGE = "postgres:18.7-alpine";
-  public static final String RABBITMQ_IMAGE = "rabbitmq:4.4.1-management";
+  public static final String RABBITMQ_IMAGE = "rabbitmq:4.4.2-management";
 
   private static final Pattern PREFIX = Pattern.compile("[a-z][a-z0-9]{0,15}");
 

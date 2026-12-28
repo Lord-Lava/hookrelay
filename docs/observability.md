@@ -456,8 +456,8 @@ docker compose --profile observability up --build
   (itself), `rabbitmq` (`rabbitmq:15692`, `/metrics/detailed?family=queue_coarse_metrics`) and
   `alertmanager` (`alertmanager:9093/metrics`, Alertmanager's own counters, which
   `HookRelayAlertEmailFailing` reads; decision 47 of ADR-040).
-  The `rabbitmq_prometheus` plugin is enabled by default in `rabbitmq:4.4.1-management`
-  (`rabbitmq-plugins list` shows `[E*] rabbitmq_prometheus 4.4.1`), so no `enabled_plugins` file is
+  The `rabbitmq_prometheus` plugin is enabled by default in `rabbitmq:4.4.2-management`
+  (`rabbitmq-plugins list` shows `[E*] rabbitmq_prometheus 4.4.2`), so no `enabled_plugins` file is
   mounted. The detailed endpoint renders per-queue series as `rabbitmq_detailed_queue_messages_ready`
   and `rabbitmq_detailed_queue_messages_unacked`.
 - Grafana's admin login is `GRAFANA_ADMIN_USER` and `GRAFANA_ADMIN_PASSWORD` (`.env.example`;
