@@ -148,8 +148,8 @@ after the start (stop if `available` falls below 200 MiB). The base performance 
   ```bash
   # In bash on the workstation. The values are in the private record; nothing here is a secret
   # value, but the account name, the paths and the addresses stay out of the public repository.
-  export RC=v0.4.1   # the release candidate tag (game day 3); the runner's release table pins its commit (section 3 checks the release and the tag)
-  export N1=v0.4.0   # the release right before it in the table (the rollback rehearsal of the game day)
+  export RC=v0.4.3   # the release candidate tag (the game day after game day 3); the runner's release table pins its commit (section 3 checks the release and the tag)
+  export N1=v0.4.2   # the release right before it in the table (the rollback rehearsal of the game day)
   export HR_RG=hookrelay-staging
   export HR_STAGING_HOST_AGEKEY=      # local path of the staging host identity
   export HR_STAGING_DUMPS_AGEKEY=     # local path of the staging logical-dump identity
@@ -221,6 +221,8 @@ full commit its annotated tag points to:
 | v0.3.2 | `071beb8c7df6e7165181af8d6c3092c452a06655` | game day 2's candidate (2026-12-14): the merge commit of pull request #120 on `main` |
 | v0.4.0 | `f890e6faef2fa1ca288ef735437facb7d923c0c1` | the first release with transactional email (rule CFG-21: a console needs email); N-1 of game day 3: the merge commit of pull request #133 on `main`. Not a game-day candidate itself: its N-1, v0.3.2, has no email, and v0.4.0's notes forbid that image rollback on a console host ("Going back to v0.3.x"); the runner warns for such a pair |
 | v0.4.1 | `3a9a89e4cfa2caef36c472343b0e2232d67812ef` | game day 3's candidate: the commit its annotated tag points to |
+| v0.4.2 | `bc62781cbc9cf780bc4aefd88d66924824995280` | N-1 of the game day after game day 3: the commit its annotated tag points to. Staging never ran it: `--upgrade` moves v0.4.1 to v0.4.3 directly |
+| v0.4.3 | `65194f8df59c4786439733ace07385b94a91750b` | the candidate of the game day after game day 3: the commit its annotated tag points to |
 
 It refuses an `RC` or `N1` outside the table, an `N1` other than the entry right before `RC`, and a
 tag that GitHub resolves to another commit than its entry (the tag-move protection: sections 3 and
@@ -235,10 +237,10 @@ time (v0.3.2's still pins only v0.3.0).
 confirmation):
 
 ```bash
-git fetch --tags origin && git rev-parse 'v0.4.0^{commit}' 'v0.4.1^{commit}'
+git fetch --tags origin && git rev-parse 'v0.4.2^{commit}' 'v0.4.3^{commit}'
 ```
 
-Expected: `f890e6faef2fa1ca288ef735437facb7d923c0c1` and `3a9a89e4cfa2caef36c472343b0e2232d67812ef`, and for each other entry the run
+Expected: `bc62781cbc9cf780bc4aefd88d66924824995280` and `65194f8df59c4786439733ace07385b94a91750b`, and for each other entry the run
 uses, its commit in the table above. If one differs, do not run: correct the entry
 in a reviewed change (the runner's comment above the table, and this table). With the tag fetched,
 `scripts/test_deploy_staging.py` compares every entry with its local tag and fails on a difference;
