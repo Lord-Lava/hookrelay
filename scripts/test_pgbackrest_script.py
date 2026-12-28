@@ -3,6 +3,7 @@ dropped, so the text output was read as JSON in game day 3), and an argument the
 usage error. HOOKRELAY_COMPOSE is a fake that prints its arguments. No Docker.
 """
 import os
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -36,6 +37,21 @@ class PgbackrestScriptTest(unittest.TestCase):
                 # Then
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(f'exec -T postgres pgbackrest --stanza=hookrelay {command}\n', result.stdout)
+
+    def test_givenScriptPipedToBash_whenRun_thenTheLinesAfterItStillRun(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Given a compose that reads its standard input, as `docker compose exec -T` does
+            fake = Path(directory) / 'compose'
+            fake.write_text('#!/bin/sh\ncat >/dev/null\n')
+            fake.chmod(0o755)
+
+            # When
+            result = subprocess.run(['bash', '-s'], input=f'bash {shlex.quote(str(SCRIPT))} check\necho AFTER\n',
+                                    capture_output=True, text=True, timeout=30, check=False,
+                                    env={'PATH': os.environ['PATH'], 'HOOKRELAY_COMPOSE': str(fake)})
+
+            # Then
+            self.assertEqual('AFTER\n', result.stdout, result.stderr)
 
     def test_givenUnknownArgument_whenRun_thenUsageErrorAndNothingRuns(self):
         for arguments in ((), ('restore',), ('backup',), ('backup', 'incr'), ('backup', 'full', '--dry-run'), ('check', 'now'),

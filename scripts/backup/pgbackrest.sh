@@ -20,9 +20,9 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 read -r -a compose <<<"${HOOKRELAY_COMPOSE:-docker compose --env-file $repo/deploy/.env.prod -f $repo/deploy/compose.prod.yml}"
 service=${HOOKRELAY_PG_SERVICE:-postgres}
 stanza=hookrelay
-run() {
+run() { # exec -T would forward the caller's standard input, for example the rest of a script piped to bash -s
 	set_deadline
-	"${compose[@]}" exec -T "$service" ${deadline[@]+"${deadline[@]}"} pgbackrest --stanza="$stanza" "$@"
+	"${compose[@]}" exec -T "$service" ${deadline[@]+"${deadline[@]}"} pgbackrest --stanza="$stanza" "$@" </dev/null
 }
 usage() {
 	echo "usage: pgbackrest.sh stanza-create | backup full|diff | check | verify | info [--output=text|json] [--set=LABEL]" >&2

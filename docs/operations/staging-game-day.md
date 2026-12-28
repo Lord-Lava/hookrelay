@@ -10,12 +10,16 @@ R9.1 hand to staging (S-A1 to S-A5 on the Compose stack and G-A1 to G-A4,
 and how the evidence file `docs/verification/GAME_DAY_<date>.md` is written from the
 [template](../verification/game-day-template.md).
 
-**Status (2026-12-28): game day 4 is being prepared; it has not run.** Its candidate is **v0.4.3** and
-its N-1 is **v0.4.2** ("Game day 4" below: preconditions). The exercises are named GD-1 to GD-7 in every
+**Status (2026-12-29): game day 4 has not run, and it does not start on v0.4.3.** The load trial ran once,
+on 2026-12-28 with v0.4.3 ([LOAD_TRIAL_2026-12-28.md](../verification/LOAD_TRIAL_2026-12-28.md)): 20 events per
+second passed part 1, but one retry gap closed the start gate (PD-7). `R9.2-GD3-C5A-GAPS` is fixed first, in a
+new release with a new trial. Until a reviewed change names that release, the texts below keep the planned
+pair, candidate **v0.4.3** and N-1 **v0.4.2** ("Game day 4" below: preconditions).
+The exercises are named GD-1 to GD-7 in every
 run; "GD-4" is always the restore exercise, never the fourth game day. The maintainer accepted eight
 decisions for it on 2026-12-28 (PD-1 to PD-8): sections 1 to 13 state them as rules, and
 [section 14](#14-decisions-for-game-day-4-accepted) gives the reasons. The load itself is registered only after the load
-trial (PD-5). Game day 3
+trial (PD-5); the maintainer has not decided it yet. Game day 3
 ran on 2026-12-26 and 27 with v0.4.1 under P11 and failed: criteria 1 (`R9.2-GD3-GD1-POOL`), 5
 (`R9.2-GD3-C5A-GAPS`), 9 (unfixed blocking deviation `R9.2-V12` / `R9.2-GD3-GA2-ADMIN-URL`; log
 attested and signed under P4) and 13 (open defects) failed; criteria 2, 3, 4, 6, 7 (Option A,
@@ -45,7 +49,8 @@ Production defaults do not change. Phases b and c keep their injections and tena
 second, from a second generator; phase c's drain starts smaller. Every other criterion, bound, C3,
 P7 and P11 are unchanged, and the earlier records keep their verdicts.
 
-**Game day 4.** The candidate is **v0.4.3** (`65194f8df59c4786439733ace07385b94a91750b`, the commit its
+**Game day 4.** The planned candidate, on which the game day does not start (precondition 10), is
+**v0.4.3** (`65194f8df59c4786439733ace07385b94a91750b`, the commit its
 annotated tag points to), with fixes for most of game day 3's defects; its
 [release notes](../release-notes/v0.4.3.md) say which, and that none of them has been tried on staging.
 `R9.2-GD3-C5A-GAPS` is **not** fixed. Its N-1, the rollback release of GD-6, is **v0.4.2**
@@ -111,7 +116,7 @@ preconditions, each recorded in the evidence file before slot 1:
    | Left over | Consequence for this run |
    |---|---|
    | the four deactivated organizations with nine endpoints (`c-hold-1` to `c-hold-4` disabled) and no active API key | `organizations` holds each `gd-tenant-*` name twice (GD-4 step 0); GD-6's re-encryption also counts the nine old endpoints; `gd-owner` sees only the new organizations |
-   | about 1,200 dead letters in the old organizations | `HookRelayDeadLetterAge` (`info`, older than one day) is expected to be `firing` from the first session on: section 6 names it as the one exception (PD-8). SQL counts without a start time include them |
+   | about 1,200 dead letters in the old organizations, and about 1,200 of game day 2 (the load trial counted 2,419 older than one day) | `HookRelayDeadLetterAge` (`info`, older than one day) is expected to be `firing` from the first session on: section 6 names it as the one exception (PD-8). SQL counts without a start time include them |
    | the restored volume `hookrelay-prod_postgres_data-20261227T090556Z`, which `HOOKRELAY_PG_VOLUME` names | it is GD-4's **starting** volume; the volume `hookrelay-prod_postgres_data` no longer exists |
    | the database cluster on timeline 2, and the used restore point name `gd4-tb` | GD-4 lands on timeline 3 and uses the new name `gd4-tb-r2` |
    | `SIGNING_KEY_VERSION=v3` and an empty decryption key ring (`v1` and `v2` are in escrow) | GD-6 rotates `v3` to `v4` |
@@ -126,7 +131,15 @@ preconditions, each recorded in the evidence file before slot 1:
       in a new release with a new trial.
 
     The trial's numbers are not evidence for any criterion.
-11. **Game day 3's hold level (PD-1).** C1's new hold level `H` (section 2) was accepted on the condition
+
+    *State (2026-12-29): not met.* The trial of 2026-12-28 on v0.4.3
+    ([LOAD_TRIAL_2026-12-28.md](../verification/LOAD_TRIAL_2026-12-28.md)) passed part 1 at 20 events per second. Part 2
+    at that level had `counted_outside` `1` and `verdict_from_export` `FAIL`, so the gate is closed. The load is
+    not registered. The new release needs its own trial.
+11. **Game day 3's hold level (PD-1): done.** Read on 2026-12-28 at 16:07:36Z: `samples 120`, `S 1.05`, `H 41`.
+    `H` is above 20 rows, so the cap would have applied to game day 3 and its level would have been `S`. The
+    condition of PD-1 is met ([record](../verification/LOAD_TRIAL_2026-12-28.md); the trial's own steady state
+    had `H` 4.0). What was asked for: C1's new hold level `H` (section 2) was accepted on the condition
     that the level game day 3 would have had is computed and recorded first. It changes no verdict of game
     day 3. On the host (root, helpers of staging-deployment.md section 2), read-only, from Prometheus's own
     data; it keeps 15 days, so run this **before 2027-01-10**:
@@ -1404,7 +1417,7 @@ psql_app -c "SELECT status, last_error_code, count(*) FROM deliveries GROUP BY 1
 psql_app -c "SELECT error_code, outcome, count(*) FROM delivery_attempts GROUP BY 1, 2 ORDER BY 1, 2"
 psql_app -c "SELECT count(*) FROM delivery_attempts WHERE error_code = 'LEASE_EXPIRED' AND started_at >= '<baseline start UTC>'"
 psql_app -c "SELECT count(*) FROM deliveries WHERE status = 'DEAD_LETTERED' AND terminal_at >= '<baseline start UTC>'"
-compose exec -T rabbitmq rabbitmqctl list_queues name messages
+compose exec -T rabbitmq rabbitmqctl list_queues name messages </dev/null
 export_window baseline <baseline start UTC>
 ```
 
@@ -1636,7 +1649,7 @@ says when GD-2 may then start without a written instruction. Readiness not `200`
 **Before T0** (host): the broker DLQ depth and the Flyway history:
 
 ```bash
-compose exec -T rabbitmq rabbitmqctl list_queues name messages
+compose exec -T rabbitmq rabbitmqctl list_queues name messages </dev/null
 psql_app -c "SELECT max(installed_rank), count(*) FROM flyway_schema_history"
 ```
 
@@ -1666,7 +1679,7 @@ const worker = async (w) => {
     console.log(at, "w" + w, sample);
   }
 };
-Promise.all([0, 1, 2, 3].map(worker)).then(() => console.log("done"));' > "$GD_DIR/gd2-backend-contract.log"
+Promise.all([0, 1, 2, 3].map(worker)).then(() => console.log("done"));' </dev/null > "$GD_DIR/gd2-backend-contract.log"
 unset HR_GD_KEY HR_GD_UNTIL_MS
 sleep $(( T1_EPOCH - $(date +%s) )); T1=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "T1=$T1"
 compose start postgres
@@ -1708,7 +1721,7 @@ During the outage also:
 
 ```bash
 docker inspect --format '{{.RestartCount}}' "$(compose ps -q backend)"
-compose exec -T rabbitmq rabbitmqctl list_queues name messages
+compose exec -T rabbitmq rabbitmqctl list_queues name messages </dev/null
 compose logs --since 10m backend | grep -c '"log":{"level":"ERROR"'
 ```
 
@@ -1731,7 +1744,7 @@ record either way), possibly `HookRelaySchedulerLoopStalled`; for each that fire
 psql_app -c "SELECT count(*) FROM deliveries WHERE status = 'IN_PROGRESS' AND lease_expires_at < clock_timestamp() - interval '10 seconds'"
 psql_app -c "SELECT count(*) FROM delivery_attempts WHERE error_code = 'LEASE_EXPIRED' AND started_at >= '$T0'"
 psql_app -c "SELECT max(installed_rank), count(*) FROM flyway_schema_history"
-compose exec -T rabbitmq rabbitmqctl list_queues name messages
+compose exec -T rabbitmq rabbitmqctl list_queues name messages </dev/null
 ```
 
 Expected `0` stale rows; the recovered attempts counted (they are re-sent: duplicates in the
@@ -2053,7 +2066,7 @@ conditions hold, and a re-run needs its own record.
 1. **G-A1 counts before:**
 
    ```bash
-   compose exec -T postgres psql -U postgres -d keycloak -At -c "SELECT count(*) FROM user_entity u JOIN realm r ON r.id = u.realm_id WHERE r.name = 'hookrelay'"
+   compose exec -T postgres psql -U postgres -d keycloak -At -c "SELECT count(*) FROM user_entity u JOIN realm r ON r.id = u.realm_id WHERE r.name = 'hookrelay'" </dev/null
    psql_app -c "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM organization_memberships)"
    ```
 
@@ -2088,12 +2101,12 @@ conditions hold, and a re-run needs its own record.
    2 minutes, on the host:
 
    ```bash
-   /opt/hookrelay/scripts/backup/pgbackrest.sh backup diff
-   /opt/hookrelay/scripts/backup/pgbackrest.sh info | tail -n 12          # for the evidence file
-   LABEL=$(/opt/hookrelay/scripts/backup/pgbackrest.sh info --output=json \
+   /opt/hookrelay/scripts/backup/pgbackrest.sh backup diff </dev/null
+   /opt/hookrelay/scripts/backup/pgbackrest.sh info </dev/null | tail -n 12          # for the evidence file
+   LABEL=$(/opt/hookrelay/scripts/backup/pgbackrest.sh info --output=json </dev/null \
      | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["backup"][-1]["label"])'); echo "LABEL=$LABEL"   # the newest backup, as listed above
    RP=gd4-tb-r2                  # a new name for every run: game day 3 used gd4-tb; gd4-tb-r3 for the next run, and so on
-   /opt/hookrelay/scripts/backup/restore-point.sh --name "$RP" --manifest "$GD_DIR/$RP.manifest.json" \
+   /opt/hookrelay/scripts/backup/restore-point.sh --name "$RP" --manifest "$GD_DIR/$RP.manifest.json" </dev/null \
      | tee "$GD_DIR/$RP.restore-point.txt"; echo "restore-point exit=${PIPESTATUS[0]}"
    python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); print(len(m["tables"]), "tables,", m["tables"].get("events"), "events, flyway", m["flyway"]["version"])' "$GD_DIR/$RP.manifest.json"
    ```
@@ -2113,7 +2126,7 @@ conditions hold, and a re-run needs its own record.
    seconds later, now with `--lock-wait 900`, **at most twice**, so three commands in all (RS-9):
 
    ```bash
-   /opt/hookrelay/scripts/backup/restore-point.sh --name "$RP" --manifest "$GD_DIR/$RP.manifest.json" --lock-wait 900 \
+   /opt/hookrelay/scripts/backup/restore-point.sh --name "$RP" --manifest "$GD_DIR/$RP.manifest.json" --lock-wait 900 </dev/null \
      | tee "$GD_DIR/$RP.restore-point.txt"; echo "restore-point exit=${PIPESTATUS[0]}"
    ```
 
@@ -2155,7 +2168,7 @@ conditions hold, and a re-run needs its own record.
    RUN=/run/hookrelay/gameday   # tmpfs (section 2): the log and the report stay here until step 6a is clean
    scripts/backup/restore-host.sh --target-name "$RP" --set "$LABEL" --expected "$GD_DIR/$RP.manifest.json" \
      --stop-services --no-start --confirm-host hr-staging \
-     --report "$RUN/$RP.restore-report.json" 2>&1 | tee "$RUN/$RP.restore.log"; echo "restore exit=${PIPESTATUS[0]}"
+     --report "$RUN/$RP.restore-report.json" </dev/null 2>&1 | tee "$RUN/$RP.restore.log"; echo "restore exit=${PIPESTATUS[0]}"
    find /run/hookrelay -maxdepth 1 -name '.restore.*'
    python3 - "$RUN/$RP.restore-report.json" "$GD_DIR/$RP.manifest.json" <<'PY'
    import json, sys
@@ -2259,7 +2272,7 @@ conditions hold, and a re-run needs its own record.
 8. **Start the stack** (the runbook's step 5):
 
    ```bash
-   /opt/hookrelay/deploy/bin/deploy.sh; echo "deploy exit=$?"
+   /opt/hookrelay/deploy/bin/deploy.sh </dev/null; echo "deploy exit=$?"
    T_READY=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "T_ready=$T_READY"
    python3 -c 'import sys; from datetime import datetime; t = [datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ") for v in sys.argv[1:]]; print("RTO seconds", int((t[1] - t[0]).total_seconds()))' "$T_STOP" "$T_READY"
    ```
@@ -2278,8 +2291,8 @@ conditions hold, and a re-run needs its own record.
    psql_app -c "SELECT count(*) FROM events"
    psql_app -c "SELECT max(version::int), bool_and(success) FROM flyway_schema_history"
    compose logs backend | grep -E 'Successfully validated [0-9]+ migration' | tail -n 1
-   compose exec -T postgres psql -U postgres -d hookrelay -At -c 'SELECT last_archived_wal, last_failed_wal FROM pg_stat_archiver'
-   compose exec -T postgres psql -U postgres -d keycloak -At -c "SELECT count(*) FROM user_entity u JOIN realm r ON r.id = u.realm_id WHERE r.name = 'hookrelay'"
+   compose exec -T postgres psql -U postgres -d hookrelay -At -c 'SELECT last_archived_wal, last_failed_wal FROM pg_stat_archiver' </dev/null
+   compose exec -T postgres psql -U postgres -d keycloak -At -c "SELECT count(*) FROM user_entity u JOIN realm r ON r.id = u.realm_id WHERE r.name = 'hookrelay'" </dev/null
    psql_app -c "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM organization_memberships)"
    ```
 
@@ -2556,17 +2569,17 @@ workstation variables):
 ```bash
 RC=$(git -C /opt/hookrelay describe --tags --exact-match HEAD); N1=v0.4.2; echo "RC=$RC N1=$N1"   # N1: the runner's N1 for this RC (v0.4.2 for v0.4.3)
 git -C /opt/hookrelay diff --stat "$N1".."$RC" -- backend/src/main/resources/db/migration | tail -n 1
-HOOKRELAY_IMAGE="$(cat /var/lib/hookrelay/releases/n1-image-digest.txt)" /opt/hookrelay/deploy/bin/deploy.sh; n1_status=$?; echo "N-1 exit=$n1_status"
+HOOKRELAY_IMAGE="$(cat /var/lib/hookrelay/releases/n1-image-digest.txt)" /opt/hookrelay/deploy/bin/deploy.sh </dev/null; n1_status=$?; echo "N-1 exit=$n1_status"
 mgmt /actuator/health/readiness | head -n 1
 if [ "$n1_status" -eq 0 ]; then
   # N-1 is recorded in .last-good, the candidate in .last-good.previous: --rollback rolls forward
-  /opt/hookrelay/deploy/bin/deploy.sh --rollback; echo "roll-forward exit=$?"
+  /opt/hookrelay/deploy/bin/deploy.sh --rollback </dev/null; echo "roll-forward exit=$?"
 else
   # a failed deployment records nothing, so --rollback would redeploy the release BEFORE the
   # candidate; redeploy the candidate itself, the image .env.prod names (the one deploy.sh printed)
   if [ "$(sed -n 's/^HOOKRELAY_IMAGE=//p' /opt/hookrelay/deploy/.env.prod)" = "$(cat /opt/hookrelay/deploy/.last-good)" ]; then
     echo ".env.prod names the recorded candidate"
-    /opt/hookrelay/deploy/bin/deploy.sh; echo "candidate redeploy exit=$?"
+    /opt/hookrelay/deploy/bin/deploy.sh </dev/null; echo "candidate redeploy exit=$?"
   else
     echo "MISMATCH: stop, nothing redeployed; compare with deploy.sh's printed command"
   fi
@@ -2608,7 +2621,7 @@ UTC date in the evidence file).
 **Restart under load.** Receiver: `gen a $half 600 gd7 & gen b $half 600 gd7 &`. After 2 minutes, T0:
 
 ```bash
-/opt/hookrelay/deploy/bin/deploy.sh --recreate-backend; echo "exit=$?"
+/opt/hookrelay/deploy/bin/deploy.sh --recreate-backend </dev/null; echo "exit=$?"
 docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' "$(compose ps -q backend)"
 docker logs --since 10m "$(docker ps -a --filter name=hookrelay-prod-backend --format '{{.ID}}' | tail -n 1)" 2>&1 | grep -E 'Commencing graceful shutdown|Graceful shutdown (complete|aborted)' | cut -c1-200
 ```
@@ -2737,7 +2750,7 @@ const token = (i) => [b64({ alg: "RS256", typ: "JWT", kid: "gd-unknown-" + i }),
   const by = {}; for (const [s, ms] of results) { (by[s] = by[s] || []).push(ms); }
   for (const s in by) { const v = by[s].sort((x, y) => x - y); console.log(s, "n=" + v.length, "p50=" + v[Math.floor(v.length / 2)], "max=" + v[v.length - 1]); }
   console.log("wave ms", Date.now() - t0);
-})();'
+})();' </dev/null
 nsenter -t "$pid" -n tc qdisc del dev "$iface" root; echo "S-A3 delay removed"
 else
   echo "S-A3 not executed on staging: no netem delay (record the R9.1 in-process result)"
@@ -2865,8 +2878,8 @@ game day; that is possible only for the rules with a live trigger above: record 
   | R9.2-D2 | Caddy answers a body-less `503` without `Retry-After` once the backend's readiness fails, instead of the API's problem response (P2); GD-2's edge samples are its evidence | R8.3 | no (criterion 3 is judged at the backend listener) | fixed since v0.4.1; confirmed in game day 3's GD-2 (9,267 of 9,267 edge samples) |
   | R9.2-D3 | `restore-from-backup.md` gives no restore command and no repository script restores into a persisted volume or to a named restore point (P9, C7) | R8.5 / R8.6 | yes for GD-4 | fixed: pull request #97, merged 2026-12-12 (`restore-host.sh`, `restore-point.sh`, the runbook); first run on a host in game day 3's GD-4: PASS, with the restore point taken while the writers were stopped |
   | R9.2-GD2-SAMPLER | Found on game day 2 (2026-12-14, deviation R9.2-V-GD2-SAMPLER): the backend sampler of section 3 printed the next `== path` marker on the line of a health body without a line feed, so its parser reported the last response's status as `readiness=`, `liveness=none` and no metrics | R9.2 | no (game day 2 kept its independent observation) | fixed by the pull request that adds `scripts/test_game_day_sampler.py` (an `echo` after each body); re-run at the start of game day 3: the codes matched |
-  | R9.2-GD3-GD1-POOL | Game day 3, GD-1 after T1 and GD-3 phase b: requests queued on the project's rate-limit row behind slow commits and used up the connection pool; 8 and 115 answers `503` | R5 | yes for GD-1 | changed in v0.4.3 (pull request #234: the rate-limit write no longer waits for the disk, and readiness no longer needs a pooled connection; pull request #236: PostgreSQL writes less often); not tried on staging, and v0.4.3's notes say that some `503`s remain possible when the disk is at its limit. Re-run: the load trial, then GD-1 and GD-3 |
-  | R9.2-GD3-C5A-GAPS | Game day 3, GD-3 phase a: 27 retry gaps outside D-04 of class `other`; lateness p99 3.4 s | R3 | yes, for criterion 13, until a game day's GD-3 has no counted gap (PD-7, 2026-12-28; game day 3's record had it as not blocking) | **open, not fixed in v0.4.3**; the load trial's part 2 is the start gate (precondition 10) |
+  | R9.2-GD3-GD1-POOL | Game day 3, GD-1 after T1 and GD-3 phase b: requests queued on the project's rate-limit row behind slow commits and used up the connection pool; 8 and 115 answers `503` | R5 | yes for GD-1 | changed in v0.4.3 (pull request #234: the rate-limit write no longer waits for the disk, and readiness no longer needs a pooled connection; pull request #236: PostgreSQL writes less often); v0.4.3's notes say that some `503`s remain possible when the disk is at its limit. The load trial of 2026-12-28 had no refused request and no pool timeout at 20 events per second; it is not evidence for a criterion. Re-run: the next load trial, then GD-1 and GD-3 |
+  | R9.2-GD3-C5A-GAPS | Game day 3, GD-3 phase a: 27 retry gaps outside D-04 of class `other`; lateness p99 3.4 s | R3 | yes, for criterion 13, until a game day's GD-3 has no counted gap (PD-7, 2026-12-28; game day 3's record had it as not blocking) | **open, not fixed in v0.4.3**; the load trial's part 2 is the start gate (precondition 10). On 2026-12-28 it had one counted gap at 20 events per second (class `other`, 1.308 s late) and closed the gate: fix in a new release, then a new trial |
   | R9.2-GD3-GD4-RP-TIMEOUT | Game day 3, GD-4 step 4: `restore-point.sh` got no restore point in five attempts at 20 events per second, and writers were answered `503` | R8.5 | yes for GD-4 | fixed in v0.4.3 (pull request #236); not tried on staging. Re-run: GD-4 step 4 |
   | R9.2-GD3-GA2-ADMIN-URL | Game day 3, G-A2: the admin console sent its sign-in to the public host, where realm `master` is `404` | A.1 / R8.3a | yes for G-A2 | fixed in v0.4.3 (pull request #236), after the manual step of precondition 7; checked locally only. Re-run: G-A2 |
   | R9.2-GD3-SA4-SCRIPT | Game day 3, S-A4: `gd-browser.py sa4-remove` read the audit page before its rows were shown | R9.2 | no | fixed in v0.4.3 (pull request #236): it waits for the rows and for the not-found page. Re-run: S-A4 |
@@ -3036,13 +3049,13 @@ says what to record when the backend fetches no keys (section 8).
 
 | ID | Decision | Status | In force in |
 |---|---|---|---|
-| PD-1 | C1's hold level is `H`, capped at 20 rows; time bound unchanged | Accepted (maintainer, 2026-12-28), on the condition of precondition 11 | C1 (section 2); sections 3, 4, 6; GD-1; precondition 11 |
+| PD-1 | C1's hold level is `H`, capped at 20 rows; time bound unchanged | Accepted (maintainer, 2026-12-28), on the condition of precondition 11, met on 2026-12-28 | C1 (section 2); sections 3, 4, 6; GD-1; precondition 11 |
 | PD-2 | After GD-1's stop, GD-2 may start by rule; the stop and the FAIL stay | Accepted (maintainer, 2026-12-28) | RS-16 (section 1); GD-1, stop conditions |
 | PD-3 | At most three `restore-point.sh` commands; no automatic fallback | Accepted (maintainer, 2026-12-28) | RS-9 (section 1); GD-4 step 4 and stop conditions |
 | PD-4 | S-A4 is proved by this run's own audit entries, seen in the dashboard | Accepted (maintainer, 2026-12-28) | S-A4 (section 8) |
 | PD-5 | The load is registered after the load trial | Accepted (maintainer, 2026-12-28); the value is **to be registered** | section 3, "Registered load"; precondition 10 |
 | PD-6 | The email record of v0.4.1 counts in part; steps 3, 4, 5 and 9 are repeated | Accepted (maintainer, 2026-12-28) | precondition 3; P7 (section 2) |
-| PD-7 | `R9.2-GD3-C5A-GAPS`: the trial's whole C5a verdict is the start gate; the defect is blocking | Accepted (maintainer, 2026-12-28) | precondition 10; section 10, defects |
+| PD-7 | `R9.2-GD3-C5A-GAPS`: the trial's whole C5a verdict is the start gate; the defect is blocking | Accepted (maintainer, 2026-12-28); the gate is **closed** for v0.4.3 since the trial of that day | precondition 10; section 10, defects |
 | PD-8 | `HookRelayDeadLetterAge` from old dead letters is the one named exception | Accepted (maintainer, 2026-12-28) | section 6 |
 
 **PD-1, why.** In game day 3 the backlog fell from 17,774 rows to 2 in about 85 s (bound 101.2 s). Then blips

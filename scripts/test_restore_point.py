@@ -14,6 +14,7 @@ Compose command. No Docker.
 """
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -35,6 +36,8 @@ settings = json.load(open(os.path.join(here, 'settings.json')))
 arguments = sys.argv[1:]
 if arguments[:1] == ['compose']:
     arguments = arguments[1:]
+if 'exec' in arguments and '-f' not in arguments:
+    sys.stdin.read()  # docker compose exec -T forwards standard input
 stdin = sys.stdin.read() if '-f' in arguments and '-' in arguments else None
 with open(os.path.join(here, 'compose.log'), 'a') as log:
     log.write(json.dumps({'arguments': sys.argv[1:], 'stdin': stdin}) + '\\n')
@@ -83,7 +86,7 @@ class Run:
         return next(call for call in self.calls if call['stdin'] is not None)
 
 
-def run(*arguments, fail='', extra=None, compose=True, env_text=None):
+def run(*arguments, fail='', extra=None, compose=True, env_text=None, piped=False):
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
         fake = directory / ('compose' if compose else 'docker')
@@ -100,7 +103,10 @@ def run(*arguments, fail='', extra=None, compose=True, env_text=None):
             (directory / 'env.prod').write_text(env_text)
         substitutions = {'{manifest}': str(directory / 'm.json'), '{env}': str(directory / 'env.prod')}
         command = ['bash', str(SCRIPT)] + [substitutions.get(argument, argument) for argument in arguments]
-        result = subprocess.run(command, env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        script = ''
+        if piped:  # the script is a line of a script piped to `bash -s`
+            command, script = ['bash', '-s'], f'{shlex.join(command)}\necho AFTER\n'
+        result = subprocess.run(command, env=environment, input=script, capture_output=True, text=True,
                                 timeout=30, check=False)
         return Run(directory, result)
 
@@ -338,6 +344,17 @@ class RestorePointTest(unittest.TestCase):
                 self.assertIn(message, result.stderr)
                 self.assertEqual(MANIFEST_LINE + '\n', result.manifest)
                 self.assertNotIn('restore-point: created', result.stdout)
+
+    # ==================== STANDARD INPUT ====================
+
+    def test_givenScriptPipedToBash_whenRun_thenTheLinesAfterItStillRun(self):
+        # Given a script on standard input that calls restore-point.sh
+        # When it runs
+        result = run(*POINT, piped=True)
+
+        # Then the line after the call runs as well
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertRegex(result.stdout, r'restore-point: created gd4-tb .*\nAFTER\n\Z')
 
 
 if __name__ == '__main__':

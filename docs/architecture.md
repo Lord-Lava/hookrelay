@@ -4557,7 +4557,7 @@ Keycloak's OAuth 2.1 confidential-client profile not applied). Procedures:
    `keycloak-image-digest.txt`; `deploy.sh` refuses a `KEYCLOAK_IMAGE` that differs from it.
 2. **Container.** Read-only root file system with three tmpfs mounts (`/tmp`,
    `/opt/keycloak/data/tmp`, and `/opt/keycloak/data/transaction-logs`, without which the
-   transaction manager fails at start with ARJUNA048006), no capability, `no-new-privileges`,
+   transaction manager's recovery modules fail at start with ARJUNA048006), no capability, `no-new-privileges`,
    1,024 MiB and 512 processes. The database password reaches Keycloak only in the file secret
    `keycloak.conf` (`--config-file` before the subcommand; `kc.sh` refuses it after `start`), derived
    by `render-secrets.sh` from `keycloak-db-password`. Hostname v2: `KC_HOSTNAME` is the public
@@ -4569,6 +4569,12 @@ Keycloak's OAuth 2.1 confidential-client profile not applied). Procedures:
    `frontendUrl`) to `http://localhost:8081` as well, and its issuer becomes
    `http://localhost:8081/realms/master`. No client outside the host uses that realm, and Caddy still
    answers 404 for it. Realm `hookrelay` has no such attribute and keeps the public issuer.
+   **Amended 2026-12-29 (load trial of 2026-12-28):** the two mounts under `/opt/keycloak/data` name
+   Keycloak's user (`uid=1000`, `mode=0700`). The image has no such directories, so up to v0.4.3 Docker
+   mounted both owned by root with mode 0755 after a stop and start of the same container. Keycloak then
+   still signed users in, but three recovery modules failed to start (ARJUNA048006), its start took about
+   30 seconds longer (measured locally: 32 s instead of 2 s), and it kept no gzip cache of its theme files.
+   No transaction was at risk, because without an XA datasource nothing is recovered from that directory.
 3. **Realm.** The import file carries the settings that the representation honours; three
    corrections the import does not keep are applied by `deploy/keycloak/bin/configure-realm.sh`
    (with the client secrets and the service-account roles): `offline_access` is removed from

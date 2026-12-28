@@ -189,10 +189,13 @@ after the start (stop if `available` falls below 200 MiB). The base performance 
   ```bash
   cd /opt/hookrelay
   compose() { docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml -f /opt/hookrelay/deploy/compose.alert-private.yml "$@"; }
-  prom() { compose exec -T prometheus wget -qO- "http://127.0.0.1:9090$1"; }   # /api/v1/alerts, /api/v1/targets, /metrics
-  am() { compose exec -T alertmanager wget -qO- "http://127.0.0.1:9093$1"; }   # /api/v2/alerts, /api/v2/alerts/groups, /api/v2/status, /metrics
-  psql_app() { compose exec -T postgres psql -U hookrelay -d hookrelay -At -v ON_ERROR_STOP=1 "$@"; }
-  mgmt() { compose exec -T backend bash -c 'exec 3<>/dev/tcp/127.0.0.1/9090; printf "GET %s HTTP/1.0\r\n\r\n" "$1" >&3; cat <&3' mgmt "$1"; }
+  prom() { compose exec -T prometheus wget -qO- "http://127.0.0.1:9090$1" </dev/null; }   # /api/v1/alerts, /api/v1/targets, /metrics
+  am() { compose exec -T alertmanager wget -qO- "http://127.0.0.1:9093$1" </dev/null; }   # /api/v2/alerts, /api/v2/alerts/groups, /api/v2/status, /metrics
+  psql_app() {  # with arguments (-c) it reads no input; without any it runs the SQL of its standard input (<<'SQL')
+    if [ "$#" -gt 0 ]; then compose exec -T postgres psql -U hookrelay -d hookrelay -At -v ON_ERROR_STOP=1 "$@" </dev/null
+    else compose exec -T postgres psql -U hookrelay -d hookrelay -At -v ON_ERROR_STOP=1; fi
+  }
+  mgmt() { compose exec -T backend bash -c 'exec 3<>/dev/tcp/127.0.0.1/9090; printf "GET %s HTTP/1.0\r\n\r\n" "$1" >&3; cat <&3' mgmt "$1" </dev/null; }
   export GD_DIR="/var/lib/hookrelay/gameday/$(date -u +%F)"; install -d -m 0700 "$GD_DIR"
   install -d -m 0700 /run/hookrelay/gameday   # tmpfs: synthetic credentials only, gone at reboot
   ```
@@ -204,6 +207,24 @@ after the start (stop if `available` falls below 200 MiB). The base performance 
   inside their containers, which publish nothing; `compose exec -T alertmanager amtool alert query
   --alertmanager.url=http://127.0.0.1:9093` lists the alerts, and
   `compose exec -T grafana wget -qO- http://127.0.0.1:3000/api/health` checks Grafana.
+- **A block run through SSH instead of pasted** (an agent, a script): never pipe it into `bash -s`. Bash
+  then reads the script from standard input line by line, and a command that reads standard input as
+  well takes the rest of it: `docker compose exec -T` always forwards it, so `deploy.sh`,
+  `pgbackrest.sh` and the helpers above did. Bash reaches the end of the input and exits 0, and the
+  lines after that command never run (the deployment of 2026-12-13 and the load trial of
+  2026-12-28). The blocks here therefore give such commands `</dev/null`; keep it when you copy one. Send
+  the block, with the helpers it needs in front, as a file through this function, which reads all of it
+  first and runs it without standard input:
+
+  ```bash
+  run_block() {  # run_block <hr-staging|hr-staging-receiver> < block.sh
+    ssh "$1" 'sudo -n bash -c '\''script=$(cat); exec bash -c "$script" </dev/null'\'
+  }
+  ```
+
+  End the file with `echo "block complete"`: without that line in the output, the block did not run to its
+  end. A block that asks for something (section 15, the keys of section 20) needs a terminal: paste it into
+  `ssh -t <host> sudo -i`. The runner's `remote_script` does the same with a token that it checks.
 - **Identities** go from their local file to `unlock.sh` on standard input, never as an argument,
   never through a terminal, never copied to a VM.
 - **Expected output** follows each block. A different output is a stop: record it in the deployment
@@ -222,7 +243,7 @@ full commit its annotated tag points to:
 | v0.4.0 | `f890e6faef2fa1ca288ef735437facb7d923c0c1` | the first release with transactional email (rule CFG-21: a console needs email); N-1 of game day 3: the merge commit of pull request #133 on `main`. Not a game-day candidate itself: its N-1, v0.3.2, has no email, and v0.4.0's notes forbid that image rollback on a console host ("Going back to v0.3.x"); the runner warns for such a pair |
 | v0.4.1 | `3a9a89e4cfa2caef36c472343b0e2232d67812ef` | game day 3's candidate: the commit its annotated tag points to |
 | v0.4.2 | `bc62781cbc9cf780bc4aefd88d66924824995280` | N-1 of the game day after game day 3: the commit its annotated tag points to. Staging never ran it: `--upgrade` moves v0.4.1 to v0.4.3 directly |
-| v0.4.3 | `65194f8df59c4786439733ace07385b94a91750b` | the candidate of the game day after game day 3: the commit its annotated tag points to |
+| v0.4.3 | `65194f8df59c4786439733ace07385b94a91750b` | planned as the candidate of the game day after game day 3; the load trial of 2026-12-28 ran on it and closed the start gate, so the game day does not start on it ([record](../verification/LOAD_TRIAL_2026-12-28.md)): the commit its annotated tag points to |
 
 It refuses an `RC` or `N1` outside the table, an `N1` other than the entry right before `RC`, and a
 tag that GitHub resolves to another commit than its entry (the tag-move protection: sections 3 and
@@ -759,18 +780,18 @@ compose logs keycloak | grep -E "Realm 'hookrelay' (imported|already exists)" | 
 docker volume inspect hookrelay-prod_postgres_data --format '{{.Mountpoint}}'
 psql_app -c "SELECT max(version::int) FROM flyway_schema_history WHERE success"
 mgmt /actuator/health/readiness | head -n 1
-/opt/hookrelay/deploy/bin/deploy.sh --check
+/opt/hookrelay/deploy/bin/deploy.sh --check </dev/null
 /opt/hookrelay/deploy/bin/host-state.py status
 find /run/hookrelay -maxdepth 1 \( -name '.unlock.*' -o -name '.render-secrets.*' -o -name '.restore.*' -o -name '.drill.*' \)
-compose exec -T backend sh -c '[ -z "${JAVA_TOOL_OPTIONS:-}" ] && echo "JAVA_TOOL_OPTIONS empty" || echo "JAVA_TOOL_OPTIONS SET"'
-compose exec -T backend env | grep -c -i -E 'SSLBUNDLE|SSL_BUNDLE|SPRING_SSL|TRUSTSTORE'
+compose exec -T backend sh -c '[ -z "${JAVA_TOOL_OPTIONS:-}" ] && echo "JAVA_TOOL_OPTIONS empty" || echo "JAVA_TOOL_OPTIONS SET"' </dev/null
+compose exec -T backend env </dev/null | grep -c -i -E 'SSLBUNDLE|SSL_BUNDLE|SPRING_SSL|TRUSTSTORE'
 grep -n 'ssl-bundle:' backend/src/main/resources/application*.yml
 compose config | grep -nE "ports|profiles|SPRING_PROFILES_ACTIVE"
 compose config --profiles
 prom /api/v1/targets | python3 -c 'import json, sys; print(sorted((t["labels"]["job"], t["health"]) for t in json.load(sys.stdin)["data"]["activeTargets"]))'
 am /api/v2/alerts | python3 -c 'import json, sys; print([(a["labels"]["alertname"], a["status"]["state"], [r["name"] for r in a["receivers"]]) for a in json.load(sys.stdin) if a["labels"]["alertname"] == "HookRelayAlertingHeartbeat"])'
-compose exec -T alertmanager amtool alert query --alertmanager.url=http://127.0.0.1:9093
-compose exec -T grafana wget -qO- http://127.0.0.1:3000/api/health
+compose exec -T alertmanager amtool alert query --alertmanager.url=http://127.0.0.1:9093 </dev/null
+compose exec -T grafana wget -qO- http://127.0.0.1:3000/api/health </dev/null
 ```
 
 Expected: nine containers (`caddy`, `backend`, `postgres`, `rabbitmq`, `keycloak`, `frontend`,
@@ -1040,9 +1061,9 @@ databases go on from game day 3's state.
 
    ```bash
    dc exec keycloak /opt/keycloak/bin/kcadm.sh config credentials --config /tmp/kcadm.config --server http://localhost:8080 --realm master --user tmp-admin
-   id=$(dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r master -q username=tmp-admin -q exact=true --fields id --format csv --noquotes --config /tmp/kcadm.config | tr -d '\r')
-   dc exec -T keycloak /opt/keycloak/bin/kcadm.sh delete "users/$id" -r master --config /tmp/kcadm.config
-   dc exec -T keycloak rm -f /tmp/kcadm.config
+   id=$(dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r master -q username=tmp-admin -q exact=true --fields id --format csv --noquotes --config /tmp/kcadm.config </dev/null | tr -d '\r')
+   dc exec -T keycloak /opt/keycloak/bin/kcadm.sh delete "users/$id" -r master --config /tmp/kcadm.config </dev/null
+   dc exec -T keycloak rm -f /tmp/kcadm.config </dev/null
    ```
 
 6. **Check.** On the workstation `scripts/deploy-staging.sh --recheck 13`: `SECTION 13: ALL PASS` with 20
@@ -1129,26 +1150,35 @@ D-A26) makes `deploy.sh` accept `KEYCLOAK_SMTP_ENABLED=true` on the beta and the
 refuse it in production, and staging's bounded SMTP verification window (evidence item E7 and
 [keycloak-operations.md, SMTP settings](../runbooks/keycloak-operations.md#smtp-settings-resend-question-q-a03))
 runs only after R9.2. kcadm's configuration goes to
-Keycloak's tmpfs `/opt/keycloak/data/tmp`, which the container mounts:
+`/tmp/kcadm.config`, as in the runbook: `/tmp` is a tmpfs that the container's user can always write to.
+Do not use Keycloak's other tmpfs, `/opt/keycloak/data/tmp`: up to v0.4.3, after a
+stop and start of the container, as in the block above, Docker mounts it owned by root with mode 0755, and
+the sign-in fails (load trial, 2026-12-28).
 
 ```bash
 dc() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml "$@"; }
-kc=/opt/keycloak/data/tmp/kcadm.config
+kc=/tmp/kcadm.config
 dc exec keycloak /opt/keycloak/bin/kcadm.sh config credentials --config "$kc" --server http://localhost:8080 --realm master --user tmp-admin
 for u in gd-owner gd-member; do
   read -r -p "address for $u: " address
   dc exec -T keycloak /opt/keycloak/bin/kcadm.sh create users -r hookrelay --config "$kc" \
-    -s "username=$u" -s "email=$address" -s emailVerified=true -s enabled=true
+    -s "username=$u" -s "email=$address" -s emailVerified=true -s enabled=true \
+    -s firstName=Synthetic -s "lastName=$u" </dev/null
   dc exec keycloak /opt/keycloak/bin/kcadm.sh set-password -r hookrelay --username "$address" --config "$kc"
-  dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r hookrelay -q email="$address" --fields username,emailVerified,requiredActions --config "$kc"
+  dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r hookrelay -q email="$address" --fields username,firstName,lastName,emailVerified,requiredActions --config "$kc" </dev/null
 done
-dc exec -T keycloak rm -f "$kc"
+dc exec -T keycloak rm -f "$kc" </dev/null
 ```
 
 `set-password` without `--new-password` prompts for the password on the terminal (no argument, no
 log); if the installed kcadm does not prompt, stop and record the deviation instead of putting a
 password on a command line. Expected: `Created new user with id '...'` twice; the listing shows both
-users with `"emailVerified" : true` and no required action. Record, as
+users with a `firstName`, a `lastName`, `"emailVerified" : true` and no required action. The names matter:
+the realm file sets no user profile of its own, so Keycloak's default one applies, which requires both of
+every user. Without them Keycloak asks for them at the first sign-in ("Update Account Information"), and
+`requiredActions` does not show it. For a user created without them, with the ID of
+`get users ... --fields id`: `dc exec -T keycloak /opt/keycloak/bin/kcadm.sh update users/<id> -r hookrelay
+--config "$kc" -s firstName=Synthetic -s lastName=<user> </dev/null`. Record, as
 [keycloak-operations.md](../runbooks/keycloak-operations.md#mark-a-known-users-email-as-verified-where-smtp-is-off)
 requires for a verified address while SMTP is off: the user, the evidence (a synthetic address
 on the operator's own mailbox, created by the operator), the operator, and the decision (P7,
@@ -1166,7 +1196,8 @@ Expected: the dashboard's start page answers with its sign-in page or a redirect
 `https://auth.staging.hook-relay.dev/realms/hookrelay/...` (record which); a sign-in that ends on the
 dashboard's error page with `token_exchange_failed` in its log means the client secret was not set
 ([deploy/README.md, step 7](../../deploy/README.md#provisioning-order)). Sign in once as each test
-account at `https://app.staging.hook-relay.dev`: no email-verification page appears. This also
+account at `https://app.staging.hook-relay.dev`: no email-verification page and no "Update Account
+Information" page appears. This also
 exercises G-A2 (the temporary administrator from the runbook alone) by the operator: record every
 deviation.
 
@@ -1218,20 +1249,20 @@ On the host as root ([backup-restore.md, First setup on the host](backup-restore
 steps 3 and 4; [deploy/README.md, step 9](../../deploy/README.md#provisioning-order)):
 
 ```bash
-/opt/hookrelay/scripts/backup/pgbackrest.sh stanza-create
-/opt/hookrelay/scripts/backup/pgbackrest.sh check
+/opt/hookrelay/scripts/backup/pgbackrest.sh stanza-create </dev/null
+/opt/hookrelay/scripts/backup/pgbackrest.sh check </dev/null
 install -m 0644 /opt/hookrelay/deploy/systemd/hookrelay-* /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now hookrelay-host-state.service
 systemctl enable --now hookrelay-backup-full.timer hookrelay-backup-diff.timer hookrelay-backup-verify.timer \
   hookrelay-logical-dump.timer hookrelay-rabbitmq-export.timer hookrelay-storage-check.timer
-/opt/hookrelay/deploy/bin/host-state.py run-overdue; echo "exit=$?"
+/opt/hookrelay/deploy/bin/host-state.py run-overdue </dev/null; echo "exit=$?"
 /opt/hookrelay/deploy/bin/host-state.py status
-/opt/hookrelay/scripts/backup/pgbackrest.sh info
+/opt/hookrelay/scripts/backup/pgbackrest.sh info </dev/null
 compose exec -T postgres psql -U postgres -d hookrelay -At -c \
-  "SELECT archived_count, failed_count, last_archived_time FROM pg_stat_archiver"
+  "SELECT archived_count, failed_count, last_archived_time FROM pg_stat_archiver" </dev/null
 compose exec -T postgres psql -U postgres -d hookrelay -At -c \
-  "SELECT count(*) FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready'"
+  "SELECT count(*) FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready'" </dev/null
 systemctl list-timers --all 'hookrelay-*' --no-pager
 ```
 
@@ -1301,8 +1332,8 @@ Before tenants exist the host is idle, so the drill is `--latest`
 ([backup-restore.md, Which repository drill](backup-restore.md#the-drill)). On the host as root:
 
 ```bash
-compose exec -T postgres psql -U postgres -d hookrelay -At -c 'SELECT pg_switch_wal()'
-/opt/hookrelay/scripts/backup/pgbackrest.sh check
+compose exec -T postgres psql -U postgres -d hookrelay -At -c 'SELECT pg_switch_wal()' </dev/null
+/opt/hookrelay/scripts/backup/pgbackrest.sh check </dev/null
 compose exec -T postgres psql -U postgres -d hookrelay -At -f - < scripts/backup/manifest.sql > "$GD_DIR/expected.manifest.json"
 ```
 
@@ -1339,7 +1370,7 @@ export HOOKRELAY_PGBACKREST_REPO_PATH=$(sed -n 's/^HOOKRELAY_PGBACKREST_REPO_PAT
 scripts/backup/restore-drill.sh --image "$(cat deploy/postgres-image-digest.txt)" --latest \
   --secrets-dir /run/hookrelay/drill-secrets --expected "$GD_DIR/expected.manifest.json" \
   --app-check "$(cat /var/lib/hookrelay/releases/image-digest.txt)" --expect-keycloak-realm \
-  --report "$GD_DIR/drill-report-provisioning.json" --max-rto 7200; echo "exit=$?"
+  --report "$GD_DIR/drill-report-provisioning.json" --max-rto 7200 </dev/null; echo "exit=$?"
 rm -rf /run/hookrelay/drill-secrets
 unset HOOKRELAY_PGBACKREST_REPO_TYPE HOOKRELAY_PGBACKREST_AZURE_ACCOUNT HOOKRELAY_PGBACKREST_REPO_PATH
 python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["status"], r["mode"], r["rto_seconds"], r["flyway_version"], r["app_readiness_http_status"], r["keycloak_realm_rows"], r["problems"])' "$GD_DIR/drill-report-provisioning.json"
@@ -1476,7 +1507,7 @@ On the host as root (and after every later redeploy):
 ss -lntup | grep -v -E '127\.0\.0\.(1|53|54)(%[a-z0-9]+)?:|\[::1\]|:68 ' | awk '{print $1, $5, $7}'
 nft list table inet hookrelay_egress | grep -c counter
 /opt/hookrelay/deploy/egress/load-egress-policy.sh --verify-loaded
-/opt/hookrelay/deploy/bin/deploy.sh --check
+/opt/hookrelay/deploy/bin/deploy.sh --check </dev/null
 /opt/hookrelay/deploy/bin/host-state.py status
 cat /run/hookrelay/state/hookrelay-host.prom | grep -E '^hookrelay_host_(unlocked|secret_storage_ok) '
 docker inspect --format '{{.Name}} ro={{.HostConfig.ReadonlyRootfs}} caps={{.HostConfig.CapDrop}} user={{.Config.User}} restarts={{.RestartCount}}' $(compose ps -q)

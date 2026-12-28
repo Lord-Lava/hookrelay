@@ -97,6 +97,8 @@ print(environment.get("POSTGRES_USER") or "postgres", environment.get("POSTGRES_
 if ! [[ $superuser =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || ! [[ $database =~ ^[a-z_][a-z0-9_]{0,62}$ ]]; then
 	failed "unexpected POSTGRES_USER or POSTGRES_DB in the postgres service"
 fi
+# Nothing here reads the caller's standard input, but `docker compose exec -T` would forward it.
+exec </dev/null
 psql_postgres() { "${compose[@]}" exec -T postgres psql --no-psqlrc -U "$superuser" -d "$database" "$@"; }
 
 output=$(mktemp)
