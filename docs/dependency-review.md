@@ -1056,13 +1056,13 @@ binaries of other platforms. `scripts/check-frontend.py` enforces these properti
 | `next` | 16.5.0 | runtime | MIT | github.com/vercel/next.js, Vercel | 2026-12-02 | Framework and BFF server. npm provenance attestation. Decision D-F03 (changed 2026-12-07); review below. |
 | `react` | 19.3.1 | runtime | MIT | github.com/react/react, Meta | 2026-10-14 | UI; newest 19.x, within the Next.js peer range. No dependencies. Provenance. |
 | `react-dom` | 19.3.1 | runtime | MIT | same | 2026-10-14 | DOM renderer; one dependency (`scheduler` 0.28.0, MIT). Provenance. |
-| `lucide-react` | 1.89.0 | runtime | ISC (and MIT for the icons derived from Feather) | github.com/lucide-icons/lucide, Eric Fennis and the Lucide contributors | 2026-12-08 | The dashboard's icons (step F.4, decision D-UI4 of [design/dashboard.md](design/dashboard.md)); no dependencies, no install script; only the imported icons reach the bundles. Provenance. Admission: "Dashboard icons and font" below. |
+| `lucide-react` | 1.96.0 | runtime | ISC (and MIT for the icons derived from Feather) | github.com/lucide-icons/lucide, Eric Fennis and the Lucide contributors | 2026-12-23 | The dashboard's icons (step F.4, decision D-UI4 of [design/dashboard.md](design/dashboard.md)); no dependencies, no install script; only the imported icons reach the bundles. Provenance. Admission at 1.89.0: "Dashboard icons and font" below; update: "Dashboard routine npm updates". |
 | `zod` | 4.6.7 | runtime | MIT | github.com/colinhacks/zod, Colin McDonnell | 2026-10-12 | Runtime validation at the BFF's trust boundaries (first used in F.2). No dependencies. Provenance. |
 | `openid-client` | 6.9.1 | runtime | MIT | github.com/panva/openid-client, Filip Skokan | 2026-11-20 | OIDC Authorization Code with PKCE (first used in F.2, D-F05). Dependencies `jose` 6.3.0 and `oauth4webapi` 3.8.9 (both MIT, same maintainer). Provenance. |
 | `server-only` | 0.0.1 | runtime | MIT | React team (Sebastian Markbåge) | 2022-09-03 | Build-time guard: every module under `src/server/` imports it, so a client bundle that reaches one fails (`test/resolution.test.ts`). No code beyond a throw and an empty file; no dependencies. |
 | `typescript` | 5.9.3 | development | Apache-2.0 | github.com/microsoft/TypeScript, Microsoft | 2025-09-30 | Type checking (`tsc --noEmit`, and `next build`). Newest 5.x; TypeScript 6 and 7 are outside the peer ranges of `typescript-eslint` 8.74.0 and `openapi-typescript` 7.13.0 (Q-F02). |
-| `@types/node` | 26.6.11 | development | MIT | DefinitelyTyped | 2026-11-26 | Node.js 26 types. |
-| `@types/react` | 19.3.3 | development | MIT | DefinitelyTyped | 2026-11-25 | React 19 types. |
+| `@types/node` | 26.6.12 | development | MIT | DefinitelyTyped | 2026-12-10 | Node.js 26 types. |
+| `@types/react` | 19.3.4 | development | MIT | DefinitelyTyped | 2026-12-14 | React 19 types. |
 | `@types/react-dom` | 19.3.0 | development | MIT | DefinitelyTyped | 2026-09-09 | React DOM 19 types (peer `@types/react ^19.3.0`). |
 | `eslint` | 9.39.5 | development | MIT | github.com/eslint/eslint, OpenJS Foundation | 2026-07-10 | Lint. npm marks it "no longer supported"; ESLint 10 breaks the peer tree; see below. |
 | `eslint-config-next` | 16.5.0 | development | MIT | github.com/vercel/next.js, Vercel | 2026-12-02 | Next.js lint configuration; pinned to the Next.js version (`check-stack-versions.py` compares them). Provenance. |
@@ -1308,6 +1308,35 @@ and fails when a runtime lock entry is missing from it or the generator reports 
 it with `--require-installed`. `test/third-party-notices.test.ts` tests the generator and the
 route; the end-to-end suite follows the link and finds every runtime lock entry in the served file.
 
+## Dashboard routine npm updates - 2026-12-28 (lucide-react, @types/node, @types/react)
+
+Three maintenance updates of the dashboard's direct dependencies, from Dependabot #198. The fourth package of that
+pull request, `@playwright/test`, is a separate change, because the version must be the same in the two sites and in
+the pinned browser image. No update fixes an advisory; GitHub and OSV list none for the new versions.
+
+| Package | Previous | New | Published | What changes |
+|---|---|---|---|---|
+| `lucide-react` | 1.89.0 | 1.96.0 | 2026-12-23 | New icons and eight changed ones, none of which the dashboard imports. The base component is the same apart from the version comment; `toKebabCase` now leaves names that are already in kebab case alone. Same licence file, peer range and publisher (GitHub Actions, with provenance); no dependency, no install script |
+| `@types/node` | 26.6.11 | 26.6.12 | 2026-12-10 | Types only; both sites already use this version |
+| `@types/react` | 19.3.3 | 19.3.4 | 2026-12-14 | Types only |
+
+The lock file changes these three entries and nothing else; every version, URL and sha512 value is the registry's, and
+`npm install --package-lock-only` with npm 11.21.3 leaves the file unchanged. The end-to-end test of the third-party
+notices names the lucide-react version, so it moves too; #198 did not change it and would have failed there.
+
+Verification (2026-12-28, macOS arm64; the pinned Node.js 26.15.0 image, offline):
+
+| Check | Result |
+|---|---|
+| `npm ls --all`, lint, type check, build | pass |
+| Unit tests; standalone server | 1,059 of 1,059; 18 of 18 |
+| `scripts/audit-gate.mjs`; `npm audit signatures` | 0 findings; 383 packages verified, 97 with attestations |
+| `check-frontend.py --require-installed` (lock policy, licences, notices) | 0 violations |
+| End-to-end suite, Chromium, full local stack | 110 of 110 and 1 of 1 |
+
+Not verified here: the image built by `frontend/Dockerfile` (this network replaces TLS certificates inside builds; the
+end-to-end run used the same output on the pinned base without the `apk` upgrade), Firefox and linux/amd64. CI runs them.
+
 ## Node.js 26.15.0 and npm 11.21.3 - 2026-12-10
 
 A foundational upgrade (AGENTS.md sections 2.1, 2.2, 4 and 15) of the Node.js baseline from
@@ -1414,6 +1443,34 @@ Not verified locally: Trivy on the two images (the proxy blocks Trivy's database
 `npm ci` and `apk` upgrade (CI), an OWASP Dependency-Check run (the Gradle tree is unchanged), and the dashboard's heap measurement of `frontend/src/server/config.ts` (made on 26.13.0; the V8 patch level changed, the headroom is about 190 MiB worst case against the 384 MiB limit). Follow-up for the CI Trivy result: both bases ship zlib 1.3.2-r1 while Alpine v3.24/main has had zlib 1.4-r0 (fixing CVE-2026-4738) since 2026-11-06; Node.js itself uses its bundled zlib, so only `apk` and `libcrypto3` use the system library; if Trivy reports it, add `zlib>=1.4-r0` to the runtime `apk` upgrade lines of both Dockerfiles.
 Dependabot PR #60 should be closed as superseded; its weekly `node` proposals continue for both
 Dockerfiles.
+
+## Node.js 26.15.1 - 2026-12-28
+
+Patch upgrade of the Node.js baseline from 26.15.0 to 26.15.1 (AGENTS.md section 2.2). It replaces Dependabot #190, which
+changed the two Dockerfiles and none of the other pins, so `check-stack-versions.py` failed it.
+
+| Item | Record |
+|---|---|
+| Links | [Release notes](https://github.com/nodejs/node/releases/tag/v26.15.1) (2026-12-17, LTS); same release line, so no compatibility change |
+| Reason | Maintenance, **not** security: the release lists no CVE. It fixes defects in modules the dashboard's server uses, among them reuse of expired idle HTTP sockets, sockets left open after fatal TLS errors, and byte accounting in web streams. It is a large patch (many `stream`, `fs` and `quic` commits), so it should not travel with a release that is being tested |
+| npm | 11.21.3, unchanged (`npm --version` in the image) |
+| Images | `node:26.15.1-alpine3.24@sha256:dd6f241b9c59c6b93629e3b597f4581a834bce342b9834a68cd6cb264abe113f` (dashboard, Newman) and `node:26.15.1-alpine3.25@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33` (documentation samples): the tags' indexes, resolved on 2026-12-28, linux/amd64 and linux/arm64. OpenSSL stays 3.5.10. The packages of the Alpine 3.24 image are unchanged, so the `apk` floors stay; the 3.25 image moves from Alpine 3.25.0 to 3.25.1, which changes only `alpine-release`, `apk-tools` and `libapk` |
+| Pins moved | five `.nvmrc` files, `engines.node` in five `package.json` files and their lock files' root entries, `verify.yml`, both Dockerfiles, `run-samples.ts`, AGENTS.md and the documentation. No resolved npm package changes |
+| Exceptions | none added, changed or widened: the entries of `sample-images.trivyignore.yaml` match the same package versions in the new sample image; the header names the new digest |
+
+Verification (2026-12-28, macOS arm64, Docker Engine 29.9.3; the new image, offline):
+
+| Check | Result |
+|---|---|
+| Dashboard: `npm ls --all`, lint, type check, build | pass |
+| Dashboard unit tests; standalone server | 1,059 of 1,059; 18 of 18 |
+| Dashboard end-to-end suite, Chromium, full local stack, server on 26.15.1 | 110 of 110 and 1 of 1 |
+| Documentation samples (`npm run samples`) | 22 runs, 0 problems |
+| Documentation and marketing builds on 26.15.1, compared with 26.15.0 | both sites are byte-identical |
+| `scripts/scan-docs-sample-images.sh` (database of 2026-12-28 13:15 UTC) | exit 0; Node.js: 0 findings, 26 suppressed, as for 26.15.0 |
+
+Not verified here: the committed Dockerfiles' `npm ci` and `apk` steps (this network replaces TLS certificates inside
+builds), so the Newman image and the final dashboard image, their Trivy scan, Firefox and linux/amd64. CI runs all of them.
 
 ## Caddy zstd advisory — 2026-12-11 (CVE-2026-116591)
 

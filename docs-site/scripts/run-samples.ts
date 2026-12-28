@@ -31,7 +31,7 @@ import { casesTsv, parseVectors, verificationCases, type VerificationCase } from
 // docs/stack-versions.md; Dependabot does not see them, so docs/dependency-update-procedure.md's
 // manual refresh applies.
 export const TOOLCHAIN_IMAGES = {
-  node: 'node:26.15.0-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e',
+  node: 'node:26.15.1-alpine3.25@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33',
   python: 'python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5',
   go: 'golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1',
   // Temurin's Ubuntu 24.04 image also carries the OpenSSL 3 command line that the shell sample uses.

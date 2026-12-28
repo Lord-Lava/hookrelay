@@ -128,7 +128,7 @@ test('givenSignedOutPage_whenThirdPartyNoticesFollowed_thenEveryRuntimePackageAn
   const notices = await response.text();
   expect(notices.startsWith(`${brand.productName} dashboard: third-party notices\n`)).toBe(true);
   expect(runtime.filter((entry) => !notices.includes(`\n${entry}`))).toEqual([]);
-  expect(notices).toContain('\nlucide-react 1.89.0\nLicense: ISC\n');
+  expect(notices).toContain('\nlucide-react 1.96.0\nLicense: ISC\n');
   expect(notices).toContain('The following Lucide icons are derived from the Feather project:');
   expect(notices).toContain('Copyright (c) 2013-present Cole Bemis');
   expect(notices).toContain('\nAtkinson Hyperlegible Next 2.001 (font, atkinson-hyperlegible-next-latin-wght.woff2)\nLicense: OFL-1.1\n');

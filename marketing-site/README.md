@@ -318,7 +318,7 @@ of `package.json` follow the same rule: they equal docs-site's.
 
 ## Commands
 
-Run with the pinned Node.js 26.15.0 and the user npm configuration disabled (as docs-site does):
+Run with the pinned Node.js 26.15.1 and the user npm configuration disabled (as docs-site does):
 
 ```sh
 export NPM_CONFIG_USERCONFIG=/dev/null ASTRO_TELEMETRY_DISABLED=1

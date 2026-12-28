@@ -12,7 +12,7 @@
 # host: no script, no node_modules/.bin entry, no Git hook. The lint step and the unit tests run here
 # in CI, so ESLint and its plugins (docs/dependency-review.md, decision D-DD32) never execute with
 # network access, credentials or a writable checkout. npm itself is not run in the container. The
-# image's Node.js is the one that runs e2e and Lighthouse (26.14.0), not the pinned 26.15.0.
+# image's Node.js is the one that runs e2e and Lighthouse, not the pinned one (.nvmrc).
 # The container sets DOCS_SITE_OFFLINE_CONTAINER=1, without which `npm run lint` and `npm test` stop
 # (scripts/require-container.ts).
 #
