@@ -197,6 +197,7 @@ the attempt of the Release run that published it.
 | v0.4.0 | `f890e6fa` | 2026-12-15T09:11:41Z | [49501074674](https://github.com/Lord-Lava/hookrelay/actions/runs/49501074674) | 1 | none |
 | v0.4.1 | `3a9a89e4` | 2026-12-15T23:09:05Z | [49667202552](https://github.com/Lord-Lava/hookrelay/actions/runs/49667202552) | 1 | none |
 | v0.4.2 | `bc62781c` | 2026-12-26T14:25:09Z | [51958325853](https://github.com/Lord-Lava/hookrelay/actions/runs/51958325853) | 1 | none |
+| v0.4.3 | `65194f8d` | **GAP: publication time, to fill in from the GitHub Release** | [52248267008](https://github.com/Lord-Lava/hookrelay/actions/runs/52248267008) | **GAP: attempt that published** | **GAP: `none`, or the re-run** |
 
 Tags should be protected by a repository ruleset (only maintainers may create `v*` tags; no
 update or deletion). That is a repository setting and an operator task; it is not configured yet.
