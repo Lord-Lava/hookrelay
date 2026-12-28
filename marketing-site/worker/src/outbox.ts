@@ -15,10 +15,13 @@
 // deferral by our budget and a refusal of every mail, after which the mail has certainly not left, give the
 // full time back. Every other end of a first attempt, a crash or a database error before the call included,
 // keeps the 23 hours: a mail may then be given up early, but never sent twice.
+//
+// After the waitlist's end (src/end.ts) no mail of any kind leaves: what still waits is cancelled.
 import type { RequestContext } from './app.ts';
 import type { Config } from './config.ts';
 import { HOUR, MAIL_LIFE, MINUTE } from './config.ts';
 import { decrypt, fromBase64Url, randomBytes, sha256 } from './crypto.ts';
+import { reached } from './end.ts';
 import { render, sender, type HoldReason, type MailTransport, type SendResult } from './mail.ts';
 import type { D1Database, D1PreparedStatement } from './platform.ts';
 import { bytes, int, q, type Params } from './sql.ts';
@@ -169,6 +172,10 @@ async function dispatchLeased(d: DispatchDeps, id: string, lease: Uint8Array): P
   // The pre-send re-check: the entry, its state, its live token and the withdrawal ledger.
   const ledger = (kind: string, applies: string) => `(SELECT count(*) FROM withdrawal_ledger l WHERE l.email_hash = e.email_hash
     AND l.email_hash_version = e.email_hash_version AND l.kind = '${kind}'${applies})`;
+  if (reached(d.config, 'signUpsEnd', d.now())) {
+    await finish(d, id, lease, 'cancelled', 'withdrawn');
+    return 'cancelled';
+  }
   const row = await q(d.db, `SELECT o.kind, o.template_version, o.params_ciphertext, o.params_key_version, o.give_up_at, o.created_at, o.attempts, o.last_error_code, o.entry_id,
       e.status, e.suppressed, e.manage_epoch, e.unsubscribed_at, e.email_ciphertext, e.email_key_version,
       ${ledger('suppressed', '')} AS ledger_suppressed,
@@ -351,6 +358,11 @@ export function dispatchSoon(rc: RequestContext, id: string): void {
  */
 export async function dispatchDue(d: DispatchDeps, limit = PASS_LIMIT): Promise<Record<string, number>> {
   const now = d.now();
+  if (reached(d.config, 'signUpsEnd', now)) {
+    const ended = await q(d.db, `UPDATE email_outbox SET status = 'cancelled', completed_at = :now, last_error_code = 'withdrawn', ${TERMINAL_WIPE}
+      WHERE status = 'pending' OR (status = 'sending' AND lease_until <= :now)`, { now }).run();
+    return { ended: ended.meta.changes };
+  }
   const givenUp = await q(d.db, `UPDATE email_outbox SET status = 'failed', completed_at = :now, last_error_code = coalesce(last_error_code, 'timeout'), ${TERMINAL_WIPE}
     WHERE give_up_at <= :now AND (status = 'pending' OR (status = 'sending' AND lease_until <= :now))`, { now }).run();
   const due = await q(d.db, `SELECT id FROM email_outbox

@@ -24,7 +24,7 @@ async function takeManageBudget(rc: RequestContext): Promise<void> {
   if (result.meta.changes === 0) throw new HttpError(429, 'rate-limited', { 'Retry-After': String(Math.max(1, Math.ceil((window + HOUR - rc.now) / 1000))) });
 }
 
-function manageToken(body: Uint8Array): string {
+export function manageToken(body: Uint8Array): string {
   const input = fields(parseStrictJson(decodeUtf8(body)), { manageToken: { type: 'string', required: true } });
   const token = input.manageToken as string;
   if (token.length > 200) throw new HttpError(400, 'invalid-link');
@@ -58,7 +58,7 @@ export async function designPartnerWithdrawal(rc: RequestContext, body: Uint8Arr
 }
 
 /** RFC 8058: the body is exactly List-Unsubscribe=One-Click, form-encoded or as one multipart field. */
-async function isOneClickBody(request: Request, body: Uint8Array): Promise<boolean> {
+export async function isOneClickBody(request: Request, body: Uint8Array): Promise<boolean> {
   const type = mediaType(request);
   if (type === 'application/x-www-form-urlencoded') return decodeUtf8(body) === 'List-Unsubscribe=One-Click';
   let form: FormData;

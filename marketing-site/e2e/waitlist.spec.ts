@@ -4,7 +4,7 @@
 // served for its URL, so nothing reaches another server.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page, type Request } from '@playwright/test';
-import { consent, eligibility } from '../src/content/waitlist.ts';
+import { closing, consent, eligibility } from '../src/content/waitlist.ts';
 
 const ORIGIN = 'http://127.0.0.1:4323';
 const TURNSTILE = 'https://challenges.cloudflare.com';
@@ -14,6 +14,10 @@ const STUB = `window.turnstile = { n: 0, render(el, options) { this.options = op
   setTimeout(() => options.callback('stub-pass-e2e-' + (++this.n)), 5); return 'w1'; },
   reset() { setTimeout(() => this.options.callback('stub-pass-e2e-' + (++this.n)), 5); } };`;
 
+/** The form closes by the visitor's clock: every test sets it, so none depends on the day it runs. */
+const CLOSES = closing!.at;
+const setClock = (page: Page, now: number) => page.clock.setFixedTime(now);
+
 interface Watched {
   violations: string[];
   foreign: string[];
@@ -22,6 +26,7 @@ interface Watched {
 
 async function watch(page: Page, options: { turnstile?: 'stub' | 'blocked' } = {}): Promise<Watched> {
   const watched: Watched = { violations: [], foreign: [], api: [] };
+  await setClock(page, CLOSES - 86_400_000);
   await page.addInitScript(() => {
     document.addEventListener('securitypolicyviolation', (event) => console.error(`CSP violation: ${event.violatedDirective} ${event.blockedURI}`));
   });
@@ -286,6 +291,38 @@ test.describe('the waitlist form', () => {
         expect(watched.api[0]!.headers()['idempotency-key']).not.toBe(watched.api[1]!.headers()['idempotency-key']);
       });
     }
+  });
+
+  test('givenTheEndOfTheWaitlist_whenThePageOpens_thenTheFormIsGoneAndThePageSaysClosed', async ({ page }) => {
+    const watched = await watch(page);
+    await setClock(page, CLOSES);
+    await page.goto('/early-access/');
+    const closed = page.locator('[data-closed]');
+    await expect(closed).toBeVisible();
+    await expect(closed).toContainText('Waitlist closed');
+    await expect(closed).toContainText(closing!.closed.text);
+    await expect(page.locator('#waitlist form')).toBeHidden();
+    expect(await seriousAxeViolations(page)).toEqual([]);
+    expect(watched.foreign, 'no spam check without a form').toEqual([]);
+    await setClock(page, CLOSES - 1);
+    await page.reload();
+    await expect(closed).toBeHidden();
+    await expect(page.locator('#email')).toBeEnabled();
+    await expect(page.locator('[data-end-dates]')).toHaveText(closing!.dates.text);
+  });
+
+  test('givenPageOpenOverTheEnd_whenSubmitted_thenTheClosedMessageTakesTheFormsPlaceAndTheFocus', async ({ page }) => {
+    await watch(page);
+    await page.setViewportSize({ width: 320, height: 640 });
+    answer(page, '/api/v1/waitlist', problem(410, 'waitlist-closed'));
+    await page.goto('/early-access/');
+    await fillIn(page);
+    await page.locator('waitlist-form[data-ready]').waitFor();
+    await page.locator('#waitlist button[type="submit"]').click();
+    await expect(page.locator('[data-closed]')).toBeFocused();
+    await expect(page.locator('#waitlist form')).toBeHidden();
+    await expect(page.locator('[data-summary]')).toBeHidden();
+    expect(await sidewaysScroll(page)).toBe(0);
   });
 
   test('givenFormByKeyboard_whenTabbing_thenHoneypotNeverReachedAndFocusVisible', async ({ page }) => {

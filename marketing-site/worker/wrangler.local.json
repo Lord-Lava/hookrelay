@@ -86,6 +86,7 @@
     "MAIL_TRANSPORT": "capture",
     "CHALLENGE_VERIFIER": "stub",
     "COUNTRY_TEST_HEADER": "on",
+    "END_TEST_HEADER": "on",
     "EMAIL_HASH_KEY_ID": "dev-1",
     "EMAIL_ENC_KEY_ID": "dev-1",
     "MANAGE_LINK_KEY_ID": "dev-1",

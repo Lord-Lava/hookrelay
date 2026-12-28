@@ -93,9 +93,11 @@ RUNBOOKS_ADDED_BY_DD5 = ('docs-site-deploy-rollback.md',)
 RUNBOOKS_ADDED_BY_MW5 = ('marketing-deploy-rollback.md', 'marketing-waitlist-secrets.md', 'marketing-waitlist-restore.md')
 # Step MW.6: the waitlist's production database and the maintainer's tools on it.
 RUNBOOKS_ADDED_BY_MW6 = ('marketing-waitlist-production.md',)
+# Step MW.8: the planned end of the waitlist and the deletion of its data.
+RUNBOOKS_ADDED_BY_MW8 = ('marketing-waitlist-shutdown.md',)
 CANONICAL_RUNBOOKS = (RUNBOOK_STUBS + RUNBOOKS_ADDED_BY_R84 + RUNBOOKS_ADDED_BY_A1
                       + RUNBOOKS_ADDED_BY_R84B + RUNBOOKS_ADDED_BY_E5 + RUNBOOKS_ADDED_BY_DD5 + RUNBOOKS_ADDED_BY_MW5
-                      + RUNBOOKS_ADDED_BY_MW6)
+                      + RUNBOOKS_ADDED_BY_MW6 + RUNBOOKS_ADDED_BY_MW8)
 DIAGNOSIS_LANGUAGES = ('promql', 'sql', 'shell')
 # Dashboard variables, legends or alert labels must never be bound to tenant data (AGENTS.md 7.5).
 TENANT_WORDS = re.compile(r'tenant|project|organi[sz]ation|endpoint|event_?id|delivery_?id|'
@@ -640,7 +642,7 @@ def index_problems(readme, rules):
     for names, step in ((RUNBOOKS_ADDED_BY_R84, 'R8.4'), (RUNBOOKS_ADDED_BY_A1, 'A.1'),
                         (RUNBOOKS_ADDED_BY_R84B, 'R8.4b'), (RUNBOOKS_ADDED_BY_E5, 'E5'),
                         (RUNBOOKS_ADDED_BY_DD5, 'DD.5'), (RUNBOOKS_ADDED_BY_MW5, 'MW.5'),
-                        (RUNBOOKS_ADDED_BY_MW6, 'MW.6')):
+                        (RUNBOOKS_ADDED_BY_MW6, 'MW.6'), (RUNBOOKS_ADDED_BY_MW8, 'MW.8')):
         for name in names:
             row = next((line for line in readme.splitlines() if name in line), '')
             if f']({name})' not in row or f'written by {step}' not in row:

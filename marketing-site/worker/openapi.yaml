@@ -16,7 +16,8 @@ info:
     answers 503 temporarily-unavailable and nothing is stored. 429 and 503 carry Retry-After in seconds.
     Any other path under /api/ answers 404 not-found, and another method on a known path 405
     method-not-allowed with Allow. An invalid Worker configuration answers every route 503
-    temporarily-unavailable.
+    temporarily-unavailable. After the waitlist's data is deleted for good, the routes that withdraw something
+    keep answering genuine links with 200, without storing anything.
 servers:
   - url: /
 paths:
@@ -32,6 +33,7 @@ paths:
         that the hosting platform reports for the request. One that is not on the published list answers
         403 country-not-open, and an unreported one 403 country-unknown, before the body is read: nothing is
         stored, and the answer is the same for every address. Every other route works from everywhere.
+        After the waitlist's end, whose date the site shows, the answer is 410 waitlist-closed for everybody.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -61,6 +63,9 @@ paths:
         '409':
           $ref: '#/components/responses/Problem'
           x-codes: [idempotency-key-reused]
+        '410':
+          $ref: '#/components/responses/Problem'
+          x-codes: [waitlist-closed]
         '413':
           $ref: '#/components/responses/Problem'
           x-codes: [body-too-large]

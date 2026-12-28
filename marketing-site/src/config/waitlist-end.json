@@ -1,0 +1,5 @@
+{
+  "$comment": "The end of the waitlist (the maintainer's decision of 2026-12-27): the last sign-up on 5 April 2027, everything deleted by 26 April 2027. Each value is the first instant after its day, and the day is counted at UTC+14, where it ends first on Earth: so nobody anywhere signs up after 5 April or finds an entry after 26 April by the calendar at home. signUpsEnd is 5 April 10:00 UTC (15:30 in India), deletedBy 26 April 10:00 UTC. src/config/waitlist-end.ts checks the file and says what follows from it; the page shows both dates. To move a date to a later day, edit this file only; an earlier deletion also needs EARLIEST_DELETION in that file.",
+  "signUpsEnd": "2027-04-06T00:00:00+14:00",
+  "deletedBy": "2027-04-27T00:00:00+14:00"
+}

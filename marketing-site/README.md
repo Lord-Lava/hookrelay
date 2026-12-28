@@ -183,7 +183,7 @@ waitlist utility pages `/waitlist/check-email/`, `/confirm/` and `/manage/`, `/4
     allowed (under reduced motion they read 0 s).
   - **Determinism:** a fixed clock, device pixel ratio 1, the self-hosted fonts loaded, no running
     animation before a capture, seeded runs and discrete steps; never an in-flight frame. The waitlist
-    form's country list is replaced by a sample, so a change of the list changes no baseline. The
+    form's country list and end dates are replaced by samples, so a change of them changes no baseline. The
     sticky header is made static (through the CSSOM) for element captures so it is not painted
     over them. Two consecutive comparison runs of the committed set passed with no differing pixel.
   - **Difference policy:** a pixel counts as changed when its colour moves by more than 0.02 in
@@ -386,6 +386,13 @@ account, login or API call. MW.5 adds the preview and production configuration a
   (`worker/src/country.ts`). It is no proof: a VPN gets around it, and a traveller can be refused. On the preview
   and locally (`COUNTRY_TEST_HEADER=on`) the header `X-Waitlist-Test-Country` names a country for a test;
   production refuses the setting.
+- **End.** `src/config/waitlist-end.json` holds the last sign-up and the day by which everything is deleted; the
+  page, the build and the Worker (`worker/src/end.ts`) follow it. Afterwards sign-ups get 410, no mail leaves,
+  the daily cleanup empties every table that knows a person (never while an entry contradicts the dates), and links are
+  answered also without the database. The
+  preview and local Workers never end by themselves (`END_TEST_HEADER=on`): a request names a time in
+  `X-Waitlist-Test-Time`. No test depends on the day it runs. What is deleted by hand:
+  `docs/runbooks/marketing-waitlist-shutdown.md`.
 - **Challenge.** Turnstile sits behind a `ChallengeVerifier`; locally a stub verifier accepts
   `stub-pass-*` tokens and is refused in production. The challenge script loads only after the reader
   focuses the form, and only `/early-access/` has it in its CSP (`public/_headers`).

@@ -11,7 +11,9 @@ import { describe, test } from 'node:test';
 import { API_HEADERS, CHECK_USER_AGENT, checkDeployment, ROBOTS_META, type Environment, type Result } from '../scripts/check-deployment.ts';
 import { chrome } from '../src/content/chrome.ts';
 import { listedCountryRules, parseCountryRules } from '../src/config/waitlist-countries.ts';
+import { listedWaitlistEnd, parseWaitlistEnd } from '../src/config/waitlist-end.ts';
 import { countryDecision, TEST_COUNTRY_HEADER } from '../worker/src/country.ts';
+import { TEST_TIME_HEADER } from '../worker/src/end.ts';
 import { CURRENT_FORM, CURRENT_NOTICE } from '../worker/src/legal.generated.ts';
 import { POST_DEPLOY_CHECK } from '../scripts/llms-txt.ts';
 
@@ -55,6 +57,9 @@ interface Fixture {
   /** What the deployed Worker takes for the runner's country (`null`: it gets none), and whether it obeys the test header. */
   runnerCountry?: string | null;
   obeysTestCountry?: boolean;
+  /** The time of the check, and whether the deployed Worker follows the end dates. */
+  now?: number;
+  neverEnds?: boolean;
   eventStatus?: number;
   sitekey?: string;
 }
@@ -92,6 +97,8 @@ function fakeDeployment(fixture: Fixture, origin: string): typeof fetch {
         return new Response('{}', { status, headers: api });
       }
       if (url.pathname === '/api/v1/waitlist' && method === 'POST') {
+        const time = origin === ORIGIN ? Date.parse(new Headers(init?.headers).get(TEST_TIME_HEADER) ?? '') : fixture.now ?? BEFORE_THE_END;
+        if (time >= END && fixture.neverEnds !== true) return new Response('{"code":"waitlist-closed"}', { status: 410, headers: api });
         const claimed = origin === ORIGIN && fixture.obeysTestCountry !== false ? new Headers(init?.headers).get(TEST_COUNTRY_HEADER) : null;
         const decision = countryDecision(parseCountryRules(listedCountryRules), claimed ?? (fixture.runnerCountry === undefined ? 'AQ' : fixture.runnerCountry));
         if (decision !== 'open') return new Response(`{"code":"country-${decision === 'unknown' ? 'unknown' : 'not-open'}"}`, { status: 403, headers: api });
@@ -121,7 +128,9 @@ function fakeDeployment(fixture: Fixture, origin: string): typeof fetch {
   }) as typeof fetch;
 }
 
-const PREVIEW_VARS = { ENVIRONMENT: 'preview', COUNTRY_TEST_HEADER: 'on', SITE_ORIGIN: ORIGIN, EMAIL_HASH_KEY_ID: 'prev-1', EMAIL_ENC_KEY_ID: 'prev-1', MANAGE_LINK_KEY_ID: 'prev-1', CAPTURE_KEY_ID: 'prev-1' };
+const END = parseWaitlistEnd(listedWaitlistEnd)!.signUpsEnd;
+const BEFORE_THE_END = END - 86_400_000;
+const PREVIEW_VARS = { ENVIRONMENT: 'preview', COUNTRY_TEST_HEADER: 'on', END_TEST_HEADER: 'on', SITE_ORIGIN: ORIGIN, EMAIL_HASH_KEY_ID: 'prev-1', EMAIL_ENC_KEY_ID: 'prev-1', MANAGE_LINK_KEY_ID: 'prev-1', CAPTURE_KEY_ID: 'prev-1' };
 const PRODUCTION_VARS = { ENVIRONMENT: 'production', SITE_ORIGIN: PRODUCTION_ORIGIN, EMAIL_HASH_KEY_ID: 'prod-1', EMAIL_ENC_KEY_ID: 'prod-1', MANAGE_LINK_KEY_ID: 'prod-1' };
 const HEALTHY = '{"status":"ok","schemaCurrent":true,"maintenance":false}';
 const HEADERS_FILE = readFileSync(path.join(SITE_DIR, 'public', '_headers'), 'utf8');
@@ -129,7 +138,7 @@ const HEADERS_FILE = readFileSync(path.join(SITE_DIR, 'public', '_headers'), 'ut
 async function run(environment: Environment, fixture: Partial<Fixture> & { site: string }, vars: Record<string, string> = environment === 'preview' ? PREVIEW_VARS : PRODUCTION_VARS): Promise<Result[]> {
   const origin = environment === 'preview' ? ORIGIN : PRODUCTION_ORIGIN;
   const full: Fixture = { headersFile: HEADERS_FILE, health: HEALTHY, ...fixture };
-  return checkDeployment({ environment, origin, site: fixture.site, config: { vars }, fetcher: fakeDeployment(full, origin), nonce: 'abcdef012345' });
+  return checkDeployment({ environment, origin, site: fixture.site, config: { vars }, fetcher: fakeDeployment(full, origin), now: full.now ?? BEFORE_THE_END, nonce: 'abcdef012345' });
 }
 
 const failed = (results: Result[]) => results.filter((result) => result.result === 'FAIL').map((result) => result.check);
@@ -158,6 +167,7 @@ describe('the post-deploy check, preview', () => {
     ['maintenance mode or a restore in progress', { health: '{"status":"unavailable","schemaCurrent":true,"maintenance":true}' }, /health/],
     ['the submission refused', { submitStatus: 403 }, /example\.com submission/],
     ['a Worker that gets no country from Cloudflare', { runnerCountry: null }, /reads the country that Cloudflare reports/],
+    ['a Worker without the end dates', { neverEnds: true }, /at the end of the waitlist answers 410/],
     ['a Worker that ignores the test country', { obeysTestCountry: false }, /example\.com submission/],
   ];
   for (const [name, fixture, fragment] of violations) {
@@ -231,6 +241,15 @@ describe('the post-deploy check, production (fixtures; the production Worker com
       assert.deepEqual(failed(await run('production', { ...production, runnerCountry })), [], runnerCountry);
     }
     assertFails(await run('production', { ...production, runnerCountry: null }), /reads the country that Cloudflare reports/);
+  });
+
+  test('givenTheEndOfTheWaitlist_whenProductionIsChecked_thenClosedIsExpected', async () => {
+    const production = { site: fixtureSite({ sitekey: '0x4AAAAAAAexampleSitekey', banner: false }), now: END };
+    assert.deepEqual(failed(await run('production', production)), []);
+    assertFails(await run('production', { ...production, neverEnds: true }), /closed since the end of the waitlist/);
+    // The preview goes on, whatever the day is.
+    assert.deepEqual(failed(await run('preview', { site: fixtureSite(), now: END })), []);
+    assertFails(await run('production', { ...production, now: BEFORE_THE_END }, { ...PRODUCTION_VARS, END_TEST_HEADER: 'on' }), /no test time on production/);
   });
 
   test('givenTestCountryOnProductionOrMissingOnThePreview_whenChecked_thenFails', async () => {

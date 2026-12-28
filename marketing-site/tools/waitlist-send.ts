@@ -12,7 +12,7 @@
 import { parseArgs } from 'node:util';
 import { TEMPLATES } from '../worker/src/legal.generated.ts';
 import { DAY } from '../worker/src/config.ts';
-import { queueBetaUpdate, UPDATE_DAYS, updateCapacity, updateRecipients } from '../worker/src/ops.ts';
+import { queueBetaUpdate, UPDATE_DAYS, updateCapacity, updateDays, updateRecipients } from '../worker/src/ops.ts';
 import { approved, CHANGE_OPTIONS } from './waitlist/approval.ts';
 import { main, open, optionsOf, report, requireNoRestore, requireReadable, ToolError, unreadableEntries } from './waitlist/lib.ts';
 
@@ -37,7 +37,8 @@ await main(async () => {
     return;
   }
   const capacity = await updateCapacity(tool.db, tool.config, now);
-  if (missing > capacity) throw new ToolError(`the send budget has room for at most ${capacity} updates in ${UPDATE_DAYS} days, not ${missing}: nothing was queued`);
+  const days = updateDays(tool.config, now);
+  if (missing > capacity) throw new ToolError(`the send budget has room for at most ${capacity} updates in ${days} days${days < UPDATE_DAYS ? ', before the waitlist ends' : ''}, not ${missing}: nothing was queued`);
   if (!approved(values, `send ${missing}`, { mailsToQueue: missing, capacity, alreadyQueued })) return;
   await requireNoRestore(tool);
   if ((await updateRecipients(tool.db, values.template)).missing !== missing) throw new ToolError('the number of recipients changed meanwhile: nothing was queued; run the tool again');

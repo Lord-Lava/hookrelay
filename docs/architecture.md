@@ -7269,6 +7269,50 @@ and are confirmed with the pull request that adds them. No migration.
    the deleted entry, its address encrypted, for 7 more days; the page says so. The ledger row
    outlives every restore point that still holds the entry, so a restore ends it again and the cleanup in step 5 deletes it.
 
+**Amendment (step MW.8, 2026-12-27): the end of the waitlist.** The maintainer decided the two days: the last
+sign-up on 5 April 2027, everything deleted by 26 April 2027. The rest is proposed and is confirmed with the pull
+request that adds it. No migration.
+
+1. *The dates.* `marketing-site/src/config/waitlist-end.json` holds two midnights with their offset. The offset is
+   UTC+14, where a day ends first on Earth: sign-ups end on 5 April at 10:00 UTC (15:30 in India), and the deletion is
+   promised for 26 April, 10:00 UTC. With UTC or India's time a person in Australia could still sign up on
+   their 6 April. The page shows both days and the hour. The build and the Worker refuse broken dates, dates less
+   than five days apart and, on production, missing ones. A deletion before 26 April 2027 is refused too: it cannot
+   be undone, so moving it forward takes a second change (`EARLIEST_DELETION`). The clock decides, so the end needs no
+   deploy.
+2. *After the last sign-up* a submission gets 410 `waitlist-closed`, before its country, the limiter and the body
+   are looked at, and nothing is stored. No mail of any kind leaves: waiting mail is cancelled. A
+   confirmation link that was sent before lives its 48 hours, so confirming ends on 7 April, 10:00 UTC. A sign-up whose
+   confirmation mail had to wait for the budget over the end can no longer be confirmed. The page hides the form
+   by the visitor's clock and says that the waitlist is closed; the Worker's answer decides.
+3. *The deletion* starts two days before the promised moment, so that two daily cleanups fit (25 and
+   26 April, 03:17 UTC) and one may fail. Each of them, and every later one, empties the entries with their
+   children, the ledger, the idempotency records and all counters, whatever a row's own period says. The
+   funnel's totals name nobody and stay until the database is deleted. Two guards fail safe. An entry created at or after
+   the end of the sign-ups means that the dates are wrong: then only the ordinary cleanup runs, and the log line is an
+   error with `deletion_refused`, from the first cleanup after the end of the sign-ups on, so 19 days before the
+   deletion. And the Worker's clock and the scheduler's time must both have come so far: one clock that runs ahead
+   deletes nothing, and the log line is an error with `deletion_waits`. A line without an error proves the deletion only
+   together with an empty status. *Not guarded:* wrong dates that pass the floor when no entry is newer
+   than their end, both clocks ahead together (they are both Cloudflare's), and, in a restore, D1's clock alone.
+4. *The ledger goes with the entries*, earlier than its own period. It only keeps a restore from bringing somebody
+   back, and from then on every restore ends with the same deletion, as does the next daily cleanup without the
+   procedure. The last trace is Time Travel's: 3 May 2027, 03:17 UTC, or the day the maintainer deletes the
+   database.
+5. *Withdrawing keeps working.* After 25 April, 10:00 UTC, the withdrawal routes check a link's signature and look
+   whether its entry is still there. Normally it is not: they answer 200 and store nothing. An entry that a failed
+   cleanup left is really ended, as before. A database that does not answer gives 503 until the promised moment and
+   counts as deleted after it. A late bounce or complaint is acknowledged and not stored. So nothing new is
+   collected, and the database can be deleted before the links' 30 days are over (5 May 2027, 10:00 UTC, counted
+   from the last mail). Deleting a database that the Worker still binds was never tried: the runbook has a rehearsal on the
+   preview, not done. The Worker, its secrets and the domain have to stay until then. The days do not conflict.
+6. *The preview and the tests* do not depend on the day. With `END_TEST_HEADER=on` the end comes only for a request
+   that names a time in `X-Waitlist-Test-Time`; production refuses the setting and ignores the header. The
+   preview's page never closes by itself.
+
+*By hand:* exports, mailboxes, the database, the secrets, the copies of the keys and the mail provider's
+copies, in the order of `docs/runbooks/marketing-waitlist-shutdown.md` (not done).
+
 ## ADR-043: Brand registry and brand-bearing wire identifiers
 
 **Status.** Proposed (2026-12-16), drafted by step MW.0b of the marketing programme; step MW.1

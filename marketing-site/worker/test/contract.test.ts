@@ -8,6 +8,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { ROUTES } from '../src/app.ts';
 import { randomBytes } from '../src/crypto.ts';
+import { TEST_TIME_HEADER } from '../src/end.ts';
 import { MAX_EVENT_BYTES } from '../src/handlers/provider-events.ts';
 import { Harness, ORIGIN } from './harness.ts';
 import { signedEvent } from './provider.ts';
@@ -75,6 +76,7 @@ const OPERATIONS: Operation[] = [
         () => h.submit('b@mail.example', { extra: { ageAndCountryConfirmed: false } }),
         () => h.submit('d@mail.example', { country: 'AQ' }),
         () => h.submit('e@mail.example', { country: null }),
+        () => h.post('/api/v1/waitlist', h.submission('f@mail.example'), { 'Idempotency-Key': crypto.randomUUID(), [TEST_TIME_HEADER]: '9999-01-01T00:00:00Z' }),
       ];
     },
   },

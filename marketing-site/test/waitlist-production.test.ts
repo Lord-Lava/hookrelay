@@ -453,6 +453,20 @@ describe('an approved run on production', () => {
     assert.equal(again.status, 0);
   });
 
+  test('givenMailingNearTheEndOfTheWaitlist_whenItHasNoRoom_thenTheRefusalNamesTheDaysThatAreLeft', async () => {
+    const p = await new Production().add(...Array.from({ length: 46 }, (_, index) => `person${index}@mail.example`));
+    const file = path.join(site, 'src', 'config', 'waitlist-end.json');
+    const dates = readFileSync(file, 'utf8');
+    // Between three and four days from now: three whole days for mail.
+    const close = `${new Date(Date.now() + 4 * 86_400_000).toISOString().slice(0, 10)}T00:00:00Z`;
+    writeFileSync(file, dates.replace(/"signUpsEnd": "[^"]+"/, `"signUpsEnd": "${close}"`));
+    try {
+      refused(p.run('waitlist-send.ts', ['--template', TEMPLATE]), /room for at most 45 updates in 3 days, before the waitlist ends, not 46: nothing was queued/);
+    } finally {
+      writeFileSync(file, dates);
+    }
+  });
+
   test('givenMailingThatStoppedHalfWay_whenRunAgain_thenOnlyThePeopleStillMissing', async () => {
     const people = Array.from({ length: 60 }, (_, index) => `person${index}@mail.example`);
     const p = await new Production().add(...people);

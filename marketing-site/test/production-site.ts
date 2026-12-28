@@ -26,6 +26,10 @@ export function productionSite(directory: string, wrangler: string): string {
   };
   edit('src/config/brand.ts', /siteOrigin = '[^']+'/, `siteOrigin = '${PRODUCTION_ORIGIN}'`);
   edit('src/config/waitlist.ts', /sitekey: '[^']+'/, "sitekey: 'rehearsal-sitekey'");
+  // The tools, SQLite and D1 all read the real clock here, so the copy's end moves with it: a year ahead of any day.
+  const midnight = (days: number) => `"${new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10)}T00:00:00Z"`;
+  edit('src/config/waitlist-end.json', /"signUpsEnd": "[^"]+"/, `"signUpsEnd": ${midnight(365)}`);
+  edit('src/config/waitlist-end.json', /"deletedBy": "[^"]+"/, `"deletedBy": ${midnight(386)}`);
   // The current texts are final; one older template stays the placeholder that it was.
   edit('worker/src/legal.generated.ts', /"placeholder": true/g, '"placeholder": false');
   edit('worker/src/legal.generated.ts', /("beta-update-t0-placeholder": \{\s*"kind": "beta_update",\s*"placeholder": )false/, '$1true');

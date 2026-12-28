@@ -23,8 +23,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { ISO_3166_1, listedCountryRules, parseCountryRules } from '../src/config/waitlist-countries.ts';
+import { listedWaitlistEnd, parseWaitlistEnd } from '../src/config/waitlist-end.ts';
 import { dumpRows, dumpSchema } from '../worker/test/schema.ts';
 import { randomBytes, toBase64Url, toHex } from '../worker/src/crypto.ts';
+import { TEST_TIME_HEADER } from '../worker/src/end.ts';
 import { CURRENT_FORM, CURRENT_NOTICE } from '../worker/src/legal.generated.ts';
 import { SENDER_ADDRESS, sender } from '../worker/src/mail.ts';
 import { signedEvent } from '../worker/test/provider.ts';
@@ -538,6 +540,15 @@ async function main(): Promise<void> {
   const [abroadMail] = await waitForMail(abroad, captureKey);
   check('givenAnotherCountry_whenConfirmingOnWorkerd_thenConfirmed', (await fetch(`${ORIGIN}/api/v1/waitlist/confirmations`, json({ token: abroadMail!.confirm }, reported(offList)))).status === 200);
   check('givenAnotherCountry_whenErasingOnWorkerd_thenErased', (await fetch(`${ORIGIN}/api/v1/waitlist/erasure`, json({ manageToken: abroadMail!.manage }, reported('T1')))).status === 200);
+
+  // 3c. The end of the waitlist, for requests that name a time (MW.8): this suite works on every day.
+  const end = parseWaitlistEnd(listedWaitlistEnd)!;
+  const claimedAt = (time: number) => ({ [TEST_TIME_HEADER]: new Date(time).toISOString() });
+  const beforeTheEnd = contents();
+  const late = await fetch(`${ORIGIN}/api/v1/waitlist`, json(submission('late@integration.test'), { 'Idempotency-Key': crypto.randomUUID(), ...claimedAt(end.signUpsEnd) }));
+  check('givenTheEnd_whenSubmittingOnWorkerd_thenGoneAndNothingWritten', late.status === 410 && (await late.json() as { code: string }).code === 'waitlist-closed' && contents() === beforeTheEnd);
+  const afterDeletion = await fetch(`${ORIGIN}/api/v1/waitlist/unsubscribe`, json({ manageToken: abroadMail!.manage }, claimedAt(end.storageEnds)));
+  check('givenTheDeletion_whenAnOldLinkIsUsedOnWorkerd_thenCalmAnswerAndNothingWritten', afterDeletion.status === 200 && (await afterDeletion.json() as { status: string }).status === 'already-deleted' && contents() === beforeTheEnd);
 
   // SEC-9 on workerd: new, pending, confirmed and unsubscribed answer the same bytes.
   const address = `state-${toHex(randomBytes(4))}@integration.test`;

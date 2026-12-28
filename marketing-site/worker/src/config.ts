@@ -9,6 +9,7 @@
 // Values are never logged; an invalid configuration is reported by a code only.
 import { siteOrigin as PRODUCTION_ORIGIN } from '../../src/config/site.ts';
 import { listedCountryRules, parseCountryRules, type CountryRules } from '../../src/config/waitlist-countries.ts';
+import { listedWaitlistEnd, parseWaitlistEnd, type WaitlistEnd } from '../../src/config/waitlist-end.ts';
 import { isTurnstileTestCredential } from './challenge.ts';
 import { aesKey, fromBase64Url, hmacKey } from './crypto.ts';
 import type { D1Database, Fetcher, RateLimit } from './platform.ts';
@@ -103,6 +104,10 @@ export interface Config {
   countries: CountryRules;
   /** Whether a tester may name a country (src/country.ts); never on production. */
   testCountryHeader: boolean;
+  /** When the waitlist ends (src/config/waitlist-end.json); never null on production. */
+  end: WaitlistEnd | null;
+  /** Whether the end comes only for a request that names a time (src/end.ts); never on production. */
+  testEndHeader: boolean;
 }
 
 export type MailTransportName = 'capture' | 'resend';
@@ -314,11 +319,13 @@ export interface ReleaseFacts {
   placeholderLegal: boolean;
   /** The committed list when absent. */
   countryRules?: unknown;
+  /** The committed end dates when absent. */
+  waitlistEnd?: unknown;
 }
 const releaseFacts = (): ReleaseFacts => ({ productionOrigin: PRODUCTION_ORIGIN, placeholderLegal: placeholderLegalInUse() });
 
 /** Checks the vars alone (no key material): the part a test or a deploy check can run on a wrangler file. */
-export function checkVars(env: Env, facts: ReleaseFacts = releaseFacts()): { environment: Environment; siteOrigin: URL; retention: Retention; budgets: Budgets; transport: MailTransportName; verifier: 'turnstile' | 'stub'; countries: CountryRules; testCountryHeader: boolean } {
+export function checkVars(env: Env, facts: ReleaseFacts = releaseFacts()): { environment: Environment; siteOrigin: URL; retention: Retention; budgets: Budgets; transport: MailTransportName; verifier: 'turnstile' | 'stub'; countries: CountryRules; testCountryHeader: boolean; end: WaitlistEnd | null; testEndHeader: boolean } {
   const name = text(env, 'ENVIRONMENT');
   if (name !== 'local' && name !== 'preview' && name !== 'production') throw new ConfigError('invalid_environment');
   const environment: Environment = name;
@@ -372,6 +379,18 @@ export function checkVars(env: Env, facts: ReleaseFacts = releaseFacts()): { env
   if (testCountry !== undefined && environment === 'production') throw new ConfigError('country_test_header_on_production');
   if (testCountry !== undefined && testCountry !== 'on') throw new ConfigError('invalid_country_test_header');
 
+  let end: WaitlistEnd | null;
+  try {
+    end = parseWaitlistEnd(facts.waitlistEnd === undefined ? listedWaitlistEnd : facts.waitlistEnd);
+  } catch {
+    throw new ConfigError('invalid_waitlist_end');
+  }
+  // No real sign-up without a promised end, and on production the clock alone decides when it comes.
+  if (end === null && environment === 'production') throw new ConfigError('missing_waitlist_end');
+  const testEnd = env.END_TEST_HEADER;
+  if (testEnd !== undefined && environment === 'production') throw new ConfigError('end_test_header_on_production');
+  if (testEnd !== undefined && testEnd !== 'on') throw new ConfigError('invalid_end_test_header');
+
   const days = (key: string, fallback: number) => positive(env, key, fallback) * DAY;
   const timeTravelMs = days('TIME_TRAVEL_WINDOW_DAYS', 7);
   const retention: Retention = {
@@ -416,7 +435,7 @@ export function checkVars(env: Env, facts: ReleaseFacts = releaseFacts()): { env
   if (transport === 'resend' && (budgets.send24h > SEND_CEILING.hours24 || budgets.send31d > SEND_CEILING.days31)) throw new ConfigError('send_budget_over_ceiling');
   // Otherwise one visitor could use up everybody's confirmation mail for the day.
   if (environment === 'production' && budgets.prefixMailDay > budgets.send24h * PREFIX_SHARE) throw new ConfigError('network_mail_budget_too_large');
-  return { environment, siteOrigin: site, retention, budgets, transport, verifier, countries, testCountryHeader: testCountry === 'on' };
+  return { environment, siteOrigin: site, retention, budgets, transport, verifier, countries, testCountryHeader: testCountry === 'on', end, testEndHeader: testEnd === 'on' };
 }
 
 /** Builds and checks the configuration; `facts` differ from the repository's own in tests only. */
@@ -462,6 +481,8 @@ export async function buildConfig(env: Env, facts: ReleaseFacts = releaseFacts()
     budgets: vars.budgets,
     countries: vars.countries,
     testCountryHeader: vars.testCountryHeader,
+    end: vars.end,
+    testEndHeader: vars.testEndHeader,
   };
 }
 

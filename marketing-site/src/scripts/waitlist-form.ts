@@ -27,6 +27,7 @@ class WaitlistForm extends HTMLElement {
     const form = this.querySelector('form');
     const fields = this.querySelector<HTMLFieldSetElement>('[data-fields]');
     if (form === null || fields === null) return;
+    if (this.dataset.closes !== undefined && Date.now() >= Number(this.dataset.closes)) return this.close();
     fields.disabled = false;
     form.addEventListener('focusin', () => this.loadChallenge(), { once: true });
     // A corrected field is a new request, never a conflict with the earlier one.
@@ -36,6 +37,16 @@ class WaitlistForm extends HTMLElement {
       event.preventDefault();
       void this.submit();
     });
+  }
+
+  /** The waitlist has ended: its words take the form's place, also for a page that was open over the end. */
+  private close(focus = false): void {
+    this.querySelector<HTMLElement>('form')!.hidden = true;
+    this.querySelector<HTMLElement>('[data-summary]')!.hidden = true;
+    const closed = this.querySelector<HTMLElement>('[data-closed]');
+    if (closed === null) return;
+    closed.hidden = false;
+    if (focus) closed.focus();
   }
 
   private message(key: string): string {
@@ -173,6 +184,7 @@ class WaitlistForm extends HTMLElement {
       window.location.assign(`${this.dataset.next ?? '/'}${answer.body.mailDelayed === true ? '#delayed' : ''}`);
       return;
     }
+    if (answer.code === 'waitlist-closed') return this.close(true);
     // Every answer consumed this attempt: the next one gets a new key and a new challenge token.
     this.key = crypto.randomUUID();
     this.resetChallenge();

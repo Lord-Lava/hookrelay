@@ -555,6 +555,7 @@ test.describe('copy and figures', () => {
     // MW.4: the address goes to the site's own API and nowhere else, and the browser keeps nothing of
     // it (no storage, no cookie). The challenge script is the local stub (e2e/waitlist.spec.ts).
     const sentinel = 'reader.sentinel@mail.example';
+    await page.clock.setFixedTime(new Date('2026-12-28T00:00:00Z')); // the form closes by the visitor's clock
     const requests: string[] = [];
     await page.route('https://challenges.cloudflare.com/**', (route) => route.fulfill({ contentType: 'text/javascript',
       body: 'window.turnstile = { render(el, options) { setTimeout(() => options.callback("stub-pass-site"), 5); return "w1"; }, reset() {} };' }));
