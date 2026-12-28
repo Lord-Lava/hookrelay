@@ -1522,14 +1522,16 @@ REMOTE
 # §13's assertions (runbook section 13), read-only so that --recheck 13 can repeat them on a live
 # host. Every check runs and prints one PASS or FAIL line; any FAIL fails the script. Each check
 # fails explicitly (no errexit inside `if`), and the output holds versions, status lines, counts
-# and fixed messages, never an environment value or a secret. $1 is the candidate's pinned commit.
+# and fixed messages, never an environment value or a secret. The script gets the candidate's pinned
+# commit and $1: "recheck" for --recheck 13, which also checks the release's manual Keycloak step (v0.4.3:
+# configure-realm.sh once after deploy.sh), not yet possible right after the deployment.
 verify_section13() {
-  local commit
+  local commit phase=${1:-deploy}
   commit=$(pinned_commit "$RC")
-  remote_script "$APP_VM" "$commit" <<'REMOTE'
+  remote_script "$APP_VM" "$commit" "$phase" <<'REMOTE'
 set -uo pipefail
 unset PYTHONOPTIMIZE
-release_commit=${1:?}
+release_commit=${1:?} phase=${2:-deploy}
 cd /opt/hookrelay || exit 1
 compose() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml -f deploy/compose.alert-private.yml "$@"; }
 fails=0
@@ -1674,6 +1676,28 @@ c_release_pins() {
   done
   echo "checkout at the release commit and clean; backend, postgres, keycloak, frontend run the pinned images"
 }
+c_caddy_cpu() {
+  # The checkout's CPU limit (v0.4.2 on), applied by the deployment and not left to `docker update`.
+  local limit id actual
+  limit=$(compose config --format json | python3 -I -c 'import json,sys
+c=json.load(sys.stdin)["services"]["caddy"].get("deploy",{}).get("resources",{}).get("limits",{}).get("cpus")
+print(round(float(c)*1e9) if c else 0)') || return 1
+  [ "$limit" != 0 ] || { echo "this release sets no CPU limit for Caddy"; return 0; }
+  id=$(compose ps -q caddy) || return 1
+  [ -n "$id" ] || { echo "caddy is not running"; return 1; }
+  actual=$(docker inspect --format '{{.HostConfig.NanoCpus}}' "$id") || return 1
+  [ "$actual" = "$limit" ] || { echo "Caddy runs with NanoCpus=$actual, the release sets $limit"; return 1; }
+  echo "NanoCpus=$actual, as the release sets it"
+}
+c_keycloak_admin() {
+  local url row
+  url=$(sed -n 's/^readonly admin_console_url=//p' deploy/keycloak/bin/configure-realm.sh) || return 1
+  [ -n "$url" ] || { echo "this release has no manual Keycloak step"; return 0; }
+  row=$(compose exec -T postgres psql -U postgres -d keycloak -At -v ON_ERROR_STOP=1 -c "SELECT (SELECT count(*) FROM user_entity u JOIN realm r ON r.id = u.realm_id WHERE r.name = 'master' AND u.username = 'tmp-admin'), (SELECT a.value FROM realm_attribute a JOIN realm r ON r.id = a.realm_id WHERE r.name = 'master' AND a.name = 'frontendUrl')") || return 1
+  [ "${row%%|*}" = 0 ] || { echo "the temporary administrator tmp-admin still exists"; return 1; }
+  [ "${row#*|}" = "$url" ] || { echo "realm master has no frontend URL $url: configure-realm.sh has not run since the upgrade"; return 1; }
+  echo "realm master uses $url; no temporary administrator"
+}
 check deploy-check       c_deploy_check
 check flyway             c_flyway
 check keycloak-realm     c_realm
@@ -1692,6 +1716,8 @@ check compose-profiles   c_compose_profiles
 check spring-profile     c_spring_profile
 check amtool-heartbeat   c_amtool_heartbeat
 check release-pins       c_release_pins
+check caddy-cpu          c_caddy_cpu
+if [ "$phase" = recheck ]; then check keycloak-admin c_keycloak_admin; fi
 date -u '+checked at %Y-%m-%dT%H:%M:%SZ'
 if [ "$fails" = 0 ]; then echo 'SECTION 13: ALL PASS'; else echo "SECTION 13: $fails FAILED"; exit 1; fi
 REMOTE
@@ -2404,7 +2430,7 @@ recheck_section13() {
   CURRENT_STEP=recheck-13
   event recheck-13 STARTED
   note "§13 re-verification (read-only; no checkpoint changes)"
-  verify_section13
+  verify_section13 recheck
   event recheck-13 PASS
   CURRENT_STEP=""
   printf '\n§13 re-verification passed. No checkpoint or deployment state was changed.\n'
@@ -2992,7 +3018,7 @@ upgrade_deployment() {
   UPGRADING=0
   printf '\nThe deployment state is now %s (N-1 %s); the %s checkpoints of §6, §7, §11, §12 and §13 are in %s.\n' \
     "$RC" "$N1" "$UPGRADE_FROM" "$STATE_DIR/superseded/$UPGRADE_FROM"
-  printf 'Next: scripts/deploy-staging.sh --recheck 13. The game day still starts with its own session setup.\n'
+  printf 'Next: the manual steps of the release notes that follow deploy.sh (staging-deployment.md, "Upgrading a deployed host"), then scripts/deploy-staging.sh --recheck 13. The game day still starts with its own session setup.\n'
 }
 
 main() {

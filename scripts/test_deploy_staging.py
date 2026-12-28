@@ -100,6 +100,7 @@ docker() {
         local service=${4#id-}
         case "$3" in
             *Config.Image*) if [ "$service" = "${FIX_OTHER_IMAGE:-}" ]; then echo ghcr.io/lord-lava/other@sha256:0000; else pinned "$service"; fi ;;
+            *NanoCpus*) echo "${FIX_NANO:-500000000}" ;;
             *Mounts*) echo "${FIX_MOUNTED:-hookrelay-prod_postgres_data}" ;;
             *) return 95 ;;
         esac
@@ -118,6 +119,7 @@ docker() {
     shift
     case "$service:$*" in
         postgres:*flyway_schema_history*) echo "${FIX_FLYWAY:-61}" ;;
+        postgres:*frontendUrl*) echo "${FIX_KEYCLOAK_ADMIN:-0|http://localhost:8081}" ;;
         postgres:*realm*) echo "${FIX_REALM_ROWS:-1}" ;;
         backend:bash*) printf 'HTTP/1.1 %s \r\n' "${FIX_READINESS:-200}" ;;
         backend:sh*) return "${FIX_JAVA_TOOL_OPTIONS_STATUS:-0}" ;;
@@ -383,7 +385,7 @@ docker() {
 
     # ==================== SECTION 13 ASSERTION TESTS ====================
 
-    def section13(self, compose=None, files=None, **fixtures):
+    def section13(self, compose=None, files=None, phase=None, **fixtures):
         """Runs the real §13 remote script locally against fake Docker and host tools."""
         self.bash('remote_script() { cat > "$FAKE_LOG/section13.sh"; }; verify_section13')
         host = Path(tempfile.mkdtemp(dir=self.root))
@@ -399,6 +401,7 @@ docker() {
             'backend/src/main/resources/db/migration/V7__early.sql': '',
             'backend/src/main/resources/db/migration/V61__latest.sql': '',
             'deploy/observability/prometheus/prometheus.prod.yml': PROMETHEUS_V032,
+            'deploy/keycloak/bin/configure-realm.sh': 'readonly admin_console_url=http://localhost:8081\n',
         }
         for name, body in dict(defaults, **(files or {})).items():
             path = host / name
@@ -408,21 +411,21 @@ docker() {
         caddy_ports = [{'published': '80', 'target': 80, 'protocol': 'tcp', 'host_ip': '0.0.0.0'},
                        {'published': '443', 'target': 443, 'protocol': 'tcp', 'host_ip': '0.0.0.0'},
                        {'published': '443', 'target': 443, 'protocol': 'udp', 'host_ip': '0.0.0.0'}]
-        config = compose or {'services': {'caddy': {'ports': caddy_ports},
+        config = compose or {'services': {'caddy': {'ports': caddy_ports, 'deploy': {'resources': {'limits': {'cpus': 0.5}}}},
                                           'backend': {'environment': {'SPRING_PROFILES_ACTIVE': 'prod'}},
                                           'postgres': {}}}
         env = dict(self.env, FAKE_ROOT=str(host), FIX_COMPOSE_JSON=json.dumps(config), FIX_DEPLOY_FAILS='')
         env.update(fixtures)
         body = (self.root / 'section13.sh').read_text()
-        return subprocess.run(['bash', '-c', SECTION13_FAKES + body, 'remote-script', V032],
+        return subprocess.run(['bash', '-c', SECTION13_FAKES + body, 'remote-script', V032, *([phase] if phase else [])],
                               env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
 
     SECTION13_CHECKS = ('deploy-check', 'flyway', 'keycloak-realm', 'readiness', 'pg-volume', 'host-unlocked',
                         'no-residue', 'java-tool-options', 'no-ssl-env', 'prom-targets', 'heartbeat-route', 'grafana',
                         'ssl-bundle-config', 'compose-ports', 'compose-profiles', 'spring-profile', 'amtool-heartbeat',
-                        'release-pins')
+                        'release-pins', 'caddy-cpu')
 
-    def test_givenHealthyHost_whenSection13Runs_thenAllEighteenChecksPassInOrder(self):
+    def test_givenHealthyHost_whenSection13Runs_thenAllNineteenChecksPassInOrder(self):
         r = self.section13()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(re.findall(r'(?m)^PASS  (\S+) ', r.stdout), list(self.SECTION13_CHECKS), r.stdout)
@@ -433,7 +436,7 @@ docker() {
         r = self.section13(FIX_DEPLOY_FAILS='1')
         self.assertNotEqual(r.returncode, 0)
         self.assertRegex(r.stdout, r'(?m)^FAIL  deploy-check ')
-        self.assertEqual(r.stdout.count('PASS  '), 17, r.stdout)
+        self.assertEqual(r.stdout.count('PASS  '), 18, r.stdout)
         self.assertIn('SECTION 13: 1 FAILED', r.stdout)
 
     def test_givenUnreadableBackendEnvironment_whenSection13Runs_thenSslCheckFailsInsteadOfCountingZero(self):
@@ -476,6 +479,34 @@ docker() {
                 self.assertNotEqual(r.returncode, 0, r.stdout)
                 self.assertRegex(r.stdout, rf'(?m)^FAIL  {re.escape(name)} ')
                 self.assertIn('SECTION 13: 1 FAILED', r.stdout)
+
+    def test_givenCaddyCpu_whenSection13Runs_thenOnlyTheCheckoutsLimitPassesAndNoneIsRequiredWithoutOne(self):
+        ports = [{'published': p, 'protocol': q, 'host_ip': '0.0.0.0'} for p, q in (('80', 'tcp'), ('443', 'tcp'), ('443', 'udp'))]
+        no_limit = {'services': {'caddy': {'ports': ports}, 'backend': {'environment': {'SPRING_PROFILES_ACTIVE': 'prod'}}}}
+        for name, fixture, ok in (('not recreated', dict(FIX_NANO='0'), False), ('a manual limit', dict(FIX_NANO='250000000'), False),
+                                  ('v0.4.1 with a manual limit', dict(compose=no_limit), True)):
+            with self.subTest(case=name):
+                r = self.section13(**fixture)
+                self.assertRegex(r.stdout, rf'(?m)^{"PASS" if ok else "FAIL"}  caddy-cpu ')
+                self.assertEqual(r.returncode == 0, ok, r.stdout)
+
+    def test_givenReleasesManualKeycloakStep_whenRechecked_thenItIsRequiredThereButNotRightAfterTheDeployment(self):
+        # Given: configure-realm.sh has not run since the upgrade, or its administrator is still there
+        cases = {'done': ('0|http://localhost:8081', True), 'not run': ('0|', False), 'administrator left': ('1|http://localhost:8081', False),
+                 'another URL': ('0|https://auth.staging.hook-relay.dev', False)}
+        for name, (rows, ok) in cases.items():
+            with self.subTest(case=name):
+                # When / Then
+                r = self.section13(phase='recheck', FIX_KEYCLOAK_ADMIN=rows)
+                self.assertRegex(r.stdout, rf'(?m)^{"PASS" if ok else "FAIL"}  keycloak-admin ')
+                self.assertEqual(r.returncode == 0, ok, r.stdout)
+                r = self.section13(FIX_KEYCLOAK_ADMIN=rows)
+                self.assertNotIn('keycloak-admin', r.stdout)
+                self.assertEqual(r.returncode, 0, r.stdout)
+        # a release before v0.4.3 has no such step
+        r = self.section13(phase='recheck', files={'deploy/keycloak/bin/configure-realm.sh': 'realm=hookrelay\n'}, FIX_KEYCLOAK_ADMIN='0|')
+        self.assertRegex(r.stdout, r'(?m)^PASS  keycloak-admin ')
+        self.assertIn('verify_section13 recheck', SOURCE)
 
     def test_givenRestoredVolumeName_whenSection13Runs_thenThePgVolumeIsReadFromTheEnvironmentFile(self):
         env_file = 'HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data-20261214T101500Z\n'
@@ -1388,7 +1419,7 @@ az() {
         for rc, n1, commit in (('v0.3.2', 'v0.3.1', V032), ('v0.3.1', 'v0.3.0', V031)):
             with self.subTest(rc=rc):
                 self.bash(capture, env=dict(RC=rc, N1=n1))
-                self.assertEqual((self.root / 'args').read_text().split(), ['hr-staging', commit])
+                self.assertEqual((self.root / 'args').read_text().split(), ['hr-staging', commit, 'deploy'])
 
     def test_givenReleaseScrapeJobs_whenSection13Runs_thenPromTargetsFollowTheCheckout(self):
         cases = {
