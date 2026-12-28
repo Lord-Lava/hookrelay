@@ -242,6 +242,7 @@ costs one line either way.
 | v0.4.1 | [docs/release-notes/v0.4.1.md](release-notes/v0.4.1.md) | None, unless a host sets a `hookrelay.delivery.retry.schedule` step below 2 s: raise it to at least 2 s before deploying |
 | v0.4.2 | [docs/release-notes/v0.4.2.md](release-notes/v0.4.2.md) | take a logical dump of database `keycloak` before `deploy.sh`: Keycloak 26.8.4 changes its schema, so a rollback to v0.4.1's Keycloak needs the dump restored |
 | v0.4.3 | [docs/release-notes/v0.4.3.md](release-notes/v0.4.3.md) | before `deploy.sh`: install the changed Docker drop-in and run `systemctl daemon-reload`; after it, on a host with the dashboard: one run of `configure-realm.sh` with a temporary administrator (Keycloak stops for a short time); a host on v0.4.1 also needs v0.4.2's step |
+| v0.4.4 | [docs/release-notes/v0.4.4.md](release-notes/v0.4.4.md) | None for a host on v0.4.3; a host on v0.4.2 also needs v0.4.3's two steps, a host on v0.4.1 v0.4.2's as well |
 
 ## Developer documentation
 
