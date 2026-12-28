@@ -946,6 +946,36 @@ curl() {
         self.assertEqual(len(markers), 1)
         self.assertIn(f'hr-staging-receiver {markers.pop()}', (self.root / 'remote.calls').read_text().splitlines())
 
+    def test_givenReceiverCaddy_whenItsCpuLimitIsChecked_thenOnlyTheCheckoutsLimitPasses(self):
+        # Given: the CPU check of the real remote script (v0.4.2 limits the receiver's Caddy to 0.25 CPU)
+        start = SOURCE.index('cpus=$(docker compose', SOURCE.index('deploy_receiver()'))
+        body = SOURCE[start:SOURCE.index('\nREMOTE', start)]
+        fake = r"""
+set -euo pipefail
+docker() {
+    case "$*" in
+        *"config --format json") printf '%s\n' "$FIX_CONFIG" ;;
+        *"ps -q caddy") echo caddy-id ;;
+        "inspect --format {{.HostConfig.NanoCpus}} caddy-id") echo "$FIX_NANO" ;;
+        *) echo "unexpected docker: $*" >&2; return 92 ;;
+    esac
+}
+free() { :; }
+"""
+        limit = lambda cpus: json.dumps({'services': {'caddy': {'deploy': {'resources': {'limits': {'cpus': cpus}}}}}})
+        none = json.dumps({'services': {'caddy': {'deploy': {'resources': {'limits': {'memory': '134217728'}}}}}})
+        cases = {'the limit': (limit(0.25), '250000000', True), 'the limit as text': (limit('0.25'), '250000000', True),
+                 'not recreated': (limit(0.25), '0', False), 'another limit': (limit(0.25), '500000000', False),
+                 'a release without a limit': (none, '0', True), 'a manual limit there': (none, '250000000', True)}
+        for name, (config, nano, ok) in cases.items():
+            with self.subTest(case=name):
+                # When
+                r = subprocess.run(['bash', '-c', fake + body], capture_output=True, text=True, timeout=30,
+                                   stdin=subprocess.DEVNULL, env=dict(self.env, FIX_CONFIG=config, FIX_NANO=nano))
+
+                # Then
+                self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
+
     def keycloak_check(self, rows):
         self.bash('remote_script() { cat > "$FAKE_LOG/keycloak.sh"; }; verify_keycloak_accounts')
         host = self.root / 'kc-host'
@@ -1526,6 +1556,7 @@ download_and_verify_releases() { echo CALL download; }
 checkout_hosts() { echo CALL checkout; }
 build_upgrade_env_file() { echo CALL build-env; }
 upgrade_env_file() { echo "CALL env from=$UPGRADE_FROM"; [ -z "${FAIL_ENV:-}" ] || return 1; }
+deploy_receiver() { echo CALL receiver; }
 upgrade_unlock_and_deploy() { echo CALL deploy; }
 confirm() { echo "CALL confirm ${1%% *}"; }
 """
@@ -1547,9 +1578,9 @@ confirm() { echo "CALL confirm ${1%% *}"; }
         before = self.checkpoints()
         r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', env=env)
         self.assertEqual(self.calls(r), self.upgrade_calls('begin') + ['download', 'assert_release_hashes', 'build-env',
-                                                                       'checkout', 'env from=v0.3.0', 'deploy'])
+                                                                       'checkout', 'env from=v0.3.0', 'receiver', 'deploy'])
         after = self.checkpoints()
-        bound = {'06.done', '07.done', '11.done', '13.done'}
+        bound = {'06.done', '07.done', '11.done', '12.done', '13.done'}
         self.assertEqual({k: v for k, v in after.items() if k not in bound}, {k: v for k, v in before.items() if k not in bound})
         for name in bound:
             self.assertRegex(after[name], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ PASS\n$')
@@ -1573,9 +1604,9 @@ confirm() { echo "CALL confirm ${1%% *}"; }
         r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest recheck', success=False, env=env)
         self.assertIn('in progress', r.stderr)
         r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', env=env)
-        self.assertEqual(self.calls(r), self.upgrade_calls('resume') + ['assert_release_hashes', 'build-env', 'env from=v0.3.0', 'deploy'])
+        self.assertEqual(self.calls(r), self.upgrade_calls('resume') + ['assert_release_hashes', 'build-env', 'env from=v0.3.0', 'receiver', 'deploy'])
         self.assertNotIn('upgrade', self.manifest())
-        self.assertEqual(set(self.checkpoints(self.state / 'superseded' / 'v0.3.0')), {'06.done', '07.done', '11.done', '13.done'})
+        self.assertEqual(set(self.checkpoints(self.state / 'superseded' / 'v0.3.0')), {'06.done', '07.done', '11.done', '12.done', '13.done'})
 
     def test_givenIncompleteDeploymentOrDrillMarker_whenUpgrade_thenRefusedBeforeAnyChange(self):
         cases = {'§17 missing': ('17', None, '§17 has no checkpoint'),
@@ -2384,7 +2415,7 @@ confirm() { echo "CALL confirm"; }
                                                                        'build-env', 'checkout', 'env from=v0.3.2'])
         r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', env=env)
         self.assertEqual(self.calls(r), self.upgrade_calls('resume') + ['assert_release_hashes', 'build-env',
-                                                                        'env from=v0.3.2', 'deploy'])
+                                                                        'env from=v0.3.2', 'receiver', 'deploy'])
         self.assertEqual(self.manifest()['rc'], 'v0.4.0')
 
     def test_givenRefusedEmailConfirmation_whenUpgradeWouldBegin_thenTheStateIsByteIdentical(self):

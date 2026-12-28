@@ -58,9 +58,9 @@ readonly RELEASE_TABLE=(
   v0.4.2=bc62781cbc9cf780bc4aefd88d66924824995280
   v0.4.3=65194f8df59c4786439733ace07385b94a91750b
 )
-# The checkpoints that belong to one candidate (its assets, checkout, environment file and
+# The checkpoints that belong to one candidate (its assets, checkout, environment file, receiver and
 # deployment); every other section's result carries over to a later candidate.
-readonly CANDIDATE_STEPS=(06 07 11 13)
+readonly CANDIDATE_STEPS=(06 07 11 12 13)
 readonly STAGING_RG="hookrelay-staging"
 readonly APP_VM="hr-staging"
 readonly RECEIVER_VM="hr-staging-receiver"
@@ -124,10 +124,11 @@ Options:
   --recover-boot  Explicit operator-assisted recovery after a VM reboot.
   --upgrade       Move a host deployed with an earlier candidate of the release table to RC: §6 (RC's
                   and N1's assets and signatures), §7 (checkout), §11 (the environment file's four image
-                  lines, and staging's email settings when RC adds them; nothing else changes), §13
+                  lines, and staging's email settings when RC adds them; nothing else changes), §12 (the
+                  receiver's Compose project from RC's checkout, with three smoke requests), §13
                   (firewall reload, Docker's drop-in, the store with resend-api-key when RC turns email on, unlock, deploy,
                   egress and email-provider checks when RC sends email, §13 assertions).
-                  The other sections' checkpoints carry over; the earlier candidate's §6, §7, §11 and §13
+                  The other sections' checkpoints carry over; the earlier candidate's §6, §7, §11, §12 and §13
                   move to superseded/<tag>. Resumable; run --recheck 13 afterwards.
   --recheck 13    Re-run only §13's read-only assertions on the started, unlocked host. Changes no
                   deployment state and no checkpoint; only the result is logged.
@@ -644,7 +645,7 @@ plan() {
 Not included: §22 lock/deallocate; game-day GD-1..GD-7 and identity scenarios.
 
 --upgrade (a host deployed with an earlier candidate): §6, §7, §11 (the four image lines, and the
-email settings when RC adds them) and §13 (firewall reload, Docker's drop-in, the store with resend-api-key when RC
+email settings when RC adds them), §12 (the receiver from RC's checkout) and §13 (firewall reload, Docker's drop-in, the store with resend-api-key when RC
 turns email on, unlock, deploy, egress and email-provider checks when RC sends email, §13
 assertions) for RC; then run --recheck 13.
 PLAN
@@ -1435,6 +1436,12 @@ available=$(awk '/^Mem:/ {print $7}' < <(free -m))
 [ "$available" -ge 200 ] || { echo "receiver has less than 200 MiB available" >&2; exit 1; }
 free -m
 docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}'
+# Caddy runs with the checkout's CPU limit, if it has one (v0.4.2 on), not with one set by hand.
+cpus=$(docker compose --env-file deploy/staging-receiver/.env -f deploy/staging-receiver/compose.yml config --format json |
+  python3 -I -c 'import json,sys; c=json.load(sys.stdin)["services"]["caddy"].get("deploy",{}).get("resources",{}).get("limits",{}).get("cpus"); print(round(float(c)*1e9) if c else 0)')
+caddy=$(docker compose --env-file deploy/staging-receiver/.env -f deploy/staging-receiver/compose.yml ps -q caddy)
+actual=$(docker inspect --format '{{.HostConfig.NanoCpus}}' "$caddy")
+[ "$cpus" = 0 ] || [ "$actual" = "$cpus" ] || { echo "the receiver's Caddy runs with NanoCpus=$actual, not the checkout's $cpus" >&2; exit 1; }
 REMOTE
   wait_for_verified_https "$RECEIVER_HOST"
   local result smoke
@@ -2395,15 +2402,16 @@ recheck_section13() {
 # and N1's assets, digests, signatures and attestations), §7 (the checkout of RC's pinned commit on both
 # hosts and its digest files), §11 (the environment file with its four image lines changed: no
 # release from v0.3.0 to v0.3.2 adds, removes or changes another key or a secret, their notes; from
-# v0.4.0 on, the seven email settings are added once, as v0.4.0's mandatory steps require) and §13
+# v0.4.0 on, the seven email settings are added once, as v0.4.0's mandatory steps require), §12 (the
+# receiver's own Compose project, from RC's checkout) and §13
 # (the checkout's firewall reloaded and its Docker drop-in installed; for an upgrade that turns email on, the store with resend-api-key
 # installed after the checkout; the normal unlock and deployment; for a candidate that sends email,
 # verify-egress.sh and the backend's probe of api.resend.com:443; §13's assertions for RC). Every
 # other section's checkpoint carries over: the host, its firewall configuration, the store's other
-# entries, the receiver, Keycloak, the backups, the drill and the synthetic tenants do not depend on
+# entries, Keycloak's realm, the backups, the drill and the synthetic tenants do not depend on
 # the candidate. v0.4.1's mandatory step (HOOKRELAY_DELIVERY_RETRY_SCHEDULE) never applies: that key is
 # not in the example, so the environment file cannot set it.
-# The earlier candidate's §6, §7, §11 and §13 checkpoints move to superseded/<tag> before the manifest
+# The earlier candidate's §6, §7, §11, §12 and §13 checkpoints move to superseded/<tag> before the manifest
 # names RC, so the state never holds checkpoints of two candidates; while the upgrade is in progress
 # every mode except --upgrade and --update-operator-ip refuses the state. Resumable at any point.
 # A reboot since the deployment is expected (auto-shutdown): this run's own boots are guarded, and the
@@ -2816,11 +2824,14 @@ upgrade_deployment() {
   if ! is_done 11; then build_upgrade_env_file; fi
   run_step 07 "$RC checkout on both hosts" checkout_hosts
   run_step 11 "environment file: $RC's images and settings" upgrade_env_file
+  # The receiver is a Compose project of its own that deploy.sh never touches: §12 again, from RC's
+  # checkout (v0.4.2 limits its Caddy's CPU). Its environment file must still be the recorded one.
+  run_step 12 "staging webhook receiver of $RC" deploy_receiver
   run_step 13 "firewall reload, store, unlock and deployment of $RC, §13 assertions" upgrade_unlock_and_deploy
   initialise_manifest upgrade-complete
   event upgrade PASS "to=$RC"
   UPGRADING=0
-  printf '\nThe deployment state is now %s (N-1 %s); the %s checkpoints of §6, §7, §11 and §13 are in %s.\n' \
+  printf '\nThe deployment state is now %s (N-1 %s); the %s checkpoints of §6, §7, §11, §12 and §13 are in %s.\n' \
     "$RC" "$N1" "$UPGRADE_FROM" "$STATE_DIR/superseded/$UPGRADE_FROM"
   printf 'Next: scripts/deploy-staging.sh --recheck 13. The game day still starts with its own session setup.\n'
 }
