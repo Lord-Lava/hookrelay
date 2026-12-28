@@ -125,7 +125,7 @@ Options:
   --upgrade       Move a host deployed with an earlier candidate of the release table to RC: §6 (RC's
                   and N1's assets and signatures), §7 (checkout), §11 (the environment file's four image
                   lines, and staging's email settings when RC adds them; nothing else changes), §13
-                  (firewall reload, the store with resend-api-key when RC turns email on, unlock, deploy,
+                  (firewall reload, Docker's drop-in, the store with resend-api-key when RC turns email on, unlock, deploy,
                   egress and email-provider checks when RC sends email, §13 assertions).
                   The other sections' checkpoints carry over; the earlier candidate's §6, §7, §11 and §13
                   move to superseded/<tag>. Resumable; run --recheck 13 afterwards.
@@ -644,7 +644,7 @@ plan() {
 Not included: §22 lock/deallocate; game-day GD-1..GD-7 and identity scenarios.
 
 --upgrade (a host deployed with an earlier candidate): §6, §7, §11 (the four image lines, and the
-email settings when RC adds them) and §13 (firewall reload, the store with resend-api-key when RC
+email settings when RC adds them) and §13 (firewall reload, Docker's drop-in, the store with resend-api-key when RC
 turns email on, unlock, deploy, egress and email-provider checks when RC sends email, §13
 assertions) for RC; then run --recheck 13.
 PLAN
@@ -2396,7 +2396,7 @@ recheck_section13() {
 # hosts and its digest files), §11 (the environment file with its four image lines changed: no
 # release from v0.3.0 to v0.3.2 adds, removes or changes another key or a secret, their notes; from
 # v0.4.0 on, the seven email settings are added once, as v0.4.0's mandatory steps require) and §13
-# (the checkout's firewall reloaded; for an upgrade that turns email on, the store with resend-api-key
+# (the checkout's firewall reloaded and its Docker drop-in installed; for an upgrade that turns email on, the store with resend-api-key
 # installed after the checkout; the normal unlock and deployment; for a candidate that sends email,
 # verify-egress.sh and the backend's probe of api.resend.com:443; §13's assertions for RC). Every
 # other section's checkpoint carries over: the host, its firewall configuration, the store's other
@@ -2665,6 +2665,33 @@ REMOTE
   mv -f "$next" "$env_file"
 }
 
+# v0.4.3's mandatory step 1, for every upgrade: the checkout's drop-in of docker.service (§8 installed the
+# earlier candidate's), then daemon-reload, which restarts neither Docker nor a container. deploy.sh does
+# not check it. A drop-in that sets another stop timeout than v0.4.3's needs a reviewed runner change.
+install_docker_drop_in() {
+  remote_script "$APP_VM" <<'REMOTE'
+set -euo pipefail
+unset PYTHONOPTIMIZE
+source=/opt/hookrelay/deploy/egress/docker-requires-egress.conf
+target=/etc/systemd/system/docker.service.d/hookrelay-egress.conf
+install -D -m 0644 "$source" "$target"
+systemctl daemon-reload
+cmp -s "$source" "$target" || { echo "the installed Docker drop-in is not the checkout's" >&2; exit 1; }
+loaded=$(systemctl show docker.service --property=DropInPaths --value)
+[[ " $loaded " == *" $target "* ]] || { echo "the Docker drop-in is not loaded by systemd" >&2; exit 1; }
+[ "$(systemctl show docker.service --property=NeedDaemonReload --value)" = no ] || { echo "systemd still needs a daemon-reload for docker.service" >&2; exit 1; }
+timeout_line=$(grep '^TimeoutStopSec=' "$source" || true)
+case "$timeout_line" in
+  '') stop="unchanged" ;;
+  TimeoutStopSec=150)
+    stop=$(systemctl show docker.service --property=TimeoutStopUSec --value)
+    [ "$stop" = '2min 30s' ] || { echo "Docker's stop timeout is $stop, not the drop-in's 2min 30s" >&2; exit 1; } ;;
+  *) echo "the drop-in sets a stop timeout this runner does not know; it needs a reviewed runner change" >&2; exit 1 ;;
+esac
+printf 'Docker drop-in of the checkout installed and loaded; stop timeout %s; nothing restarted\n' "$stop"
+REMOTE
+}
+
 # §13 of an upgrade: the later-candidate steps of §7 (reload the checkout's firewall, which deploy.sh
 # requires), then the normal unlock (§17 created the jobs, so nothing is deferred; on an unlocked host
 # it renders again and redeploys), then §13's read-only assertions for RC. The first start's
@@ -2681,6 +2708,7 @@ systemctl reload hookrelay-egress
 printf 'host firewall reloaded from the checkout and verified\n'
 REMOTE
   ssh -n "$APP_VM" true
+  install_docker_drop_in
   # A candidate that turns email on: its store, with resend-api-key, goes to the host now that the host
   # has RC's checkout, and the unlock below renders it (v0.4.0's notes).
   install_upgrade_store

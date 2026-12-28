@@ -1745,6 +1745,73 @@ remote_script() { printf '%s\n' "$@" > "$FAKE_LOG/remote.args"; cat > "$FAKE_LOG
                 if ok:
                     self.assertEqual(oct(target.stat().st_mode & 0o777), '0o600')
 
+    # ==================== DOCKER DROP-IN OF AN UPGRADE (v0.4.3's mandatory step 1) ====================
+
+    DROP_IN = '/etc/systemd/system/docker.service.d/hookrelay-egress.conf'
+
+    def docker_drop_in(self, checkout, installed=None, **fixtures):
+        """Runs the real remote script of install_docker_drop_in with its two paths in the test directory
+        and a fake systemctl that knows a changed drop-in only after daemon-reload. Returns the result,
+        the installed file and the systemctl calls."""
+        self.bash('remote_script() { [ "$1" = hr-staging ] && cat > "$FAKE_LOG/drop-in.sh"; }; install_docker_drop_in')
+        host = Path(tempfile.mkdtemp(dir=self.root))
+        source, target = host / 'docker-requires-egress.conf', host / 'docker.service.d' / 'hookrelay-egress.conf'
+        source.write_text(checkout)
+        if installed is not None:
+            target.parent.mkdir()
+            target.write_text(installed)
+        body = (self.root / 'drop-in.sh').read_text()
+        self.assertEqual(1, body.count(self.DROP_IN))
+        body = body.replace(self.DROP_IN, str(target)).replace('/opt/hookrelay/deploy/egress/docker-requires-egress.conf', str(source))
+        fake = r"""
+systemctl() {
+    printf '%s\n' "$*" >> "$FAKE_HOST/systemctl"
+    case "$*" in
+        daemon-reload) [ -z "${FIX_RELOAD_FAILS:-}" ] || return 1; touch "$FAKE_HOST/reloaded" ;;
+        'show docker.service --property=DropInPaths --value') echo "${FIX_DROP_INS-$FAKE_TARGET}" ;;
+        'show docker.service --property=NeedDaemonReload --value') if [ -e "$FAKE_HOST/reloaded" ]; then echo no; else echo yes; fi ;;
+        'show docker.service --property=TimeoutStopUSec --value') echo "${FIX_STOP:-2min 30s}" ;;
+        *) echo "unexpected systemctl: $*" >&2; return 92 ;;
+    esac
+}
+"""
+        r = subprocess.run(['bash', '-c', fake + body, 'remote-script'], capture_output=True, text=True, timeout=30,
+                           stdin=subprocess.DEVNULL, env=dict(self.env, FAKE_HOST=str(host), FAKE_TARGET=str(target), **fixtures))
+        calls = (host / 'systemctl').read_text().splitlines() if (host / 'systemctl').exists() else []
+        return r, target, calls
+
+    DROP_IN_V041 = '[Service]\nExecStartPre=/usr/sbin/nft list table inet hookrelay_egress\n'
+    DROP_IN_V043 = DROP_IN_V041 + 'TimeoutStopSec=150\n'
+
+    def test_givenOlderOrMissingDropIn_whenInstalledForAnUpgrade_thenTheCheckoutsIsLoadedWithoutARestart(self):
+        for name, installed in (('v0.4.1 drop-in', self.DROP_IN_V041), ('no drop-in', None), ('already current', self.DROP_IN_V043)):
+            with self.subTest(case=name):
+                # Given / When
+                r, target, calls = self.docker_drop_in(self.DROP_IN_V043, installed)
+
+                # Then
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(target.read_text(), self.DROP_IN_V043)
+                self.assertEqual(oct(target.stat().st_mode & 0o777), '0o644')
+                self.assertEqual(calls[0], 'daemon-reload')
+                self.assertFalse([call for call in calls if 'restart' in call or 'stop ' in call or 'start ' in call])
+
+    def test_givenDropInWithoutAStopTimeout_whenInstalledForAnUpgrade_thenOnlyItsLoadingIsChecked(self):
+        r, _, calls = self.docker_drop_in(self.DROP_IN_V041, None, FIX_STOP='1min 30s')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn('show docker.service --property=TimeoutStopUSec --value', calls)
+
+    def test_givenDropInThatSystemdDoesNotApply_whenInstalledForAnUpgrade_thenTheUpgradeFails(self):
+        cases = {'stop timeout not applied': (self.DROP_IN_V043, dict(FIX_STOP='1min 30s'), 'stop timeout'),
+                 'drop-in not loaded': (self.DROP_IN_V043, dict(FIX_DROP_INS=''), 'not loaded'),
+                 'daemon-reload fails': (self.DROP_IN_V043, dict(FIX_RELOAD_FAILS='1'), ''),
+                 'another stop timeout than this runner knows': (self.DROP_IN_V041 + 'TimeoutStopSec=300\n', {}, 'reviewed runner change')}
+        for name, (checkout, fixtures, reason) in cases.items():
+            with self.subTest(case=name):
+                r, _, _ = self.docker_drop_in(checkout, self.DROP_IN_V041, **fixtures)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertIn(reason, r.stderr)
+
     # ==================== CADDY CONFIGURATION AFTER AN UPGRADE (R9.2-D2 follow-up) ====================
 
     # Prepended to the real remote script: the checkout lives in FAKE_ROOT. docker compose config prints
@@ -1900,6 +1967,7 @@ confirm() { echo "CALL confirm $1"; }
 remote_script() { cat > "$FAKE_LOG/reload.sh"; echo CALL reload; }
 ssh() { echo "CALL ssh $*"; cat > "$FAKE_LOG/unlock.stdin"; }
 apply_caddy_configuration_on_host() { echo CALL caddy; }
+install_docker_drop_in() { echo CALL drop-in; }
 install_upgrade_store() { echo CALL store; }
 verify_egress() { echo "CALL egress $*"; }
 verify_section13() { echo CALL section13; }
@@ -1909,11 +1977,11 @@ verify_first_start() { echo CALL first-start; }
         calls = self.calls(r)
         # Follow-up of R9.2-D2: Caddy's configuration is applied after the deployment, before §13's edge checks.
         # A candidate without email: the store is already the host's (checked), and no email egress check runs.
-        self.assertEqual([c.split()[0] for c in calls], ['confirm', 'reload', 'ssh', 'store', 'ssh', 'caddy', 'section13'])
+        self.assertEqual([c.split()[0] for c in calls], ['confirm', 'reload', 'ssh', 'drop-in', 'store', 'ssh', 'caddy', 'section13'])
         self.assertIn('from v0.3.0 to v0.3.2', calls[0])
         self.assertIn('SECOND SSH session', calls[0])
         self.assertEqual(calls[2], 'ssh -n hr-staging true')
-        self.assertEqual(calls[4], 'ssh hr-staging sudo -n /opt/hookrelay/deploy/bin/unlock.sh')
+        self.assertEqual(calls[5], 'ssh hr-staging sudo -n /opt/hookrelay/deploy/bin/unlock.sh')
         reload = (self.root / 'reload.sh').read_text()
         self.assertIn('systemctl reload hookrelay-egress', reload)
         self.assertIn('load-egress-policy.sh --verify-loaded', reload)
@@ -2395,13 +2463,14 @@ UPGRADE_FROM=v0.3.2
 confirm() { echo "CALL confirm"; }
 remote_script() { cat >/dev/null; echo CALL reload; }
 ssh() { echo "CALL ssh $*"; cat >/dev/null; }
+install_docker_drop_in() { echo CALL drop-in; }
 install_upgrade_store() { echo CALL store; }
 apply_caddy_configuration_on_host() { echo CALL caddy; }
 verify_egress() { echo "CALL egress $*"; }
 verify_section13() { echo CALL section13; }
 """
         r = self.bash(mocks + 'upgrade_unlock_and_deploy', env=env)
-        self.assertEqual(self.calls(r), ['confirm', 'reload', 'ssh -n hr-staging true', 'store',
+        self.assertEqual(self.calls(r), ['confirm', 'reload', 'ssh -n hr-staging true', 'drop-in', 'store',
                                          'ssh hr-staging sudo -n /opt/hookrelay/deploy/bin/unlock.sh', 'caddy',
                                          'egress upgrade-v0.4.0', 'section13'])
 
