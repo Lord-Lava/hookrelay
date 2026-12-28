@@ -380,11 +380,14 @@ services:
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,size=64m
-      - /opt/keycloak/data/tmp:rw,nosuid,nodev,noexec,size=64m
+      # The image has neither directory below. Docker creates it at the first start and mounts it with mode
+      # 1777, but after a stop and start of the same container with that directory's owner and mode, root and
+      # 0755. The uid keeps both writable for Keycloak.
+      - /opt/keycloak/data/tmp:rw,nosuid,nodev,noexec,size=64m,uid=1000,gid=0,mode=0700
       # The transaction manager's object store. Keycloak uses no XA datasource
       # (transaction-xa-enabled defaults to false), so nothing in it must survive a restart; without
       # a writable directory its recovery modules fail to start (ARJUNA048006).
-      - /opt/keycloak/data/transaction-logs:rw,nosuid,nodev,noexec,size=16m
+      - /opt/keycloak/data/transaction-logs:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=0,mode=0700
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:

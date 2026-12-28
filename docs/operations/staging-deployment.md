@@ -1151,7 +1151,7 @@ refuse it in production, and staging's bounded SMTP verification window (evidenc
 [keycloak-operations.md, SMTP settings](../runbooks/keycloak-operations.md#smtp-settings-resend-question-q-a03))
 runs only after R9.2. kcadm's configuration goes to
 `/tmp/kcadm.config`, as in the runbook: `/tmp` is a tmpfs that the container's user can always write to.
-Do not use Keycloak's other tmpfs, `/opt/keycloak/data/tmp`: the image has no such directory, so after a
+Do not use Keycloak's other tmpfs, `/opt/keycloak/data/tmp`: up to v0.4.3, after a
 stop and start of the container, as in the block above, Docker mounts it owned by root with mode 0755, and
 the sign-in fails (load trial, 2026-12-28).
 

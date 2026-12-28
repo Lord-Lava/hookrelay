@@ -133,8 +133,9 @@ COMPLIANT_CONFIG = {
             'image': f'ghcr.io/lord-lava/hookrelay-keycloak@{DIGEST}',
             'user': '1000:0',
             'command': ['--config-file=/run/secrets/keycloak.conf', 'start', '--optimized', '--import-realm'],
-            'tmpfs': ['/tmp:rw,nosuid,nodev,noexec,size=64m', '/opt/keycloak/data/tmp:rw,nosuid,nodev,noexec,size=64m',
-                      '/opt/keycloak/data/transaction-logs:rw,nosuid,nodev,noexec,size=16m'],
+            'tmpfs': ['/tmp:rw,nosuid,nodev,noexec,size=64m',
+                      '/opt/keycloak/data/tmp:rw,nosuid,nodev,noexec,size=64m,uid=1000,gid=0,mode=0700',
+                      '/opt/keycloak/data/transaction-logs:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=0,mode=0700'],
             'environment': {
                 'KC_DB_URL': 'jdbc:postgresql://postgres:5432/keycloak', 'KC_DB_USERNAME': 'keycloak',
                 'KC_DB_POOL_INITIAL_SIZE': '2', 'KC_DB_POOL_MIN_SIZE': '2', 'KC_DB_POOL_MAX_SIZE': '10',
@@ -2011,6 +2012,11 @@ class KeycloakPolicyTest(unittest.TestCase):
                 command=['start', '--optimized', '--import-realm', '--config-file=/run/secrets/keycloak.conf']),
             'not optimized': lambda keycloak: keycloak.update(command=['--config-file=/run/secrets/keycloak.conf', 'start']),
             'no transaction-log tmpfs': lambda keycloak: keycloak['tmpfs'].pop(),
+            # Load trial of 2026-12-28: owned by root with mode 0755 after a stop and start.
+            'temporary directory without an owner': lambda keycloak: keycloak['tmpfs'].__setitem__(
+                1, '/opt/keycloak/data/tmp:rw,nosuid,nodev,noexec,size=64m'),
+            'transaction logs without an owner': lambda keycloak: keycloak['tmpfs'].__setitem__(
+                2, '/opt/keycloak/data/transaction-logs:rw,nosuid,nodev,noexec,size=16m'),
             'hostname not strict': lambda keycloak: keycloak['environment'].update(KC_HOSTNAME_STRICT='false'),
             'plain-HTTP public hostname': lambda keycloak: keycloak['environment'].update(KC_HOSTNAME='http://auth.example.com'),
             'forwarded headers ignored': lambda keycloak: keycloak['environment'].pop('KC_PROXY_HEADERS'),
