@@ -67,13 +67,13 @@ class RetrySchedulerTest {
 
   @ParameterizedTest(name = "attempt {0}: step {1} s, delay in [{2}, {3}] s")
   @CsvSource({
-    "1, 10, 5, 14",
-    "2, 60, 30, 89",
-    "3, 300, 150, 449",
-    "4, 1800, 900, 2699",
-    "5, 7200, 3600, 10799",
-    "6, 18000, 9000, 26999",
-    "7, 36000, 18000, 53999"
+    "1, 10, 5, 12",
+    "2, 60, 30, 85",
+    "3, 300, 150, 445",
+    "4, 1800, 900, 2695",
+    "5, 7200, 3600, 10795",
+    "6, 18000, 9000, 26995",
+    "7, 36000, 18000, 53995"
   })
   void givenDefaultSchedule_whenAttemptNFails_thenDelayIsStepNWithinPlusMinusFiftyPercent(
       int cycleAttemptNumber, long stepSeconds, long lowest, long highest) {
@@ -85,10 +85,10 @@ class RetrySchedulerTest {
     Instant earliest = scheduler(low).nextAttemptAt(cycleAttemptNumber, null, NOW, FAR_DEADLINE);
     Instant latest = scheduler(high).nextAttemptAt(cycleAttemptNumber, null, NOW, FAR_DEADLINE);
 
-    // Then: equal jitter over [step/2, step + step/2 - 1] whole seconds (the top second is the
-    // start-to-start margin)
+    // Then: equal jitter over [step/2, step + step/2 - margin] whole seconds (the margin, a quarter
+    // of the step and at most 5 s, is kept free for a late start)
     assertThat(low.origin).isEqualTo(stepSeconds / 2);
-    assertThat(low.bound).isEqualTo(stepSeconds + stepSeconds / 2);
+    assertThat(low.bound).isEqualTo(highest + 1);
     assertThat(delaySeconds(earliest)).isEqualTo(lowest);
     assertThat(delaySeconds(latest)).isEqualTo(highest);
   }
@@ -104,7 +104,7 @@ class RetrySchedulerTest {
 
     // Then: step 7 (10 h)
     assertThat(random.origin).isEqualTo(18000);
-    assertThat(random.bound).isEqualTo(54000);
+    assertThat(random.bound).isEqualTo(53996);
     assertThat(delaySeconds(next)).isEqualTo(18000);
   }
 
@@ -137,7 +137,7 @@ class RetrySchedulerTest {
     // When / Then
     for (int run = 0; run < 200; run++) {
       assertThat(delaySeconds(scheduler.nextAttemptAt(1, null, NOW, FAR_DEADLINE)))
-          .isBetween(5L, 14L);
+          .isBetween(5L, 12L);
     }
   }
 
@@ -238,7 +238,7 @@ class RetrySchedulerTest {
 
   @Test
   void givenCandidateBeforeDeadlineMinusMargin_whenComputing_thenNotClamped() {
-    // Given: step 1 (at most 14 s) and 76 s left, so latest = now + 16 s
+    // Given: step 1 (at most 12 s) and 76 s left, so latest = now + 16 s
     Instant deadline = NOW.plusSeconds(76);
     RetryScheduler scheduler = scheduler(new BoundRecordingRandom(BoundRecordingRandom.HIGH));
 
@@ -246,7 +246,7 @@ class RetrySchedulerTest {
     Instant next = scheduler.nextAttemptAt(1, null, NOW, deadline);
 
     // Then
-    assertThat(delaySeconds(next)).isEqualTo(14);
+    assertThat(delaySeconds(next)).isEqualTo(12);
   }
 
   @ParameterizedTest
@@ -327,12 +327,28 @@ class RetrySchedulerTest {
     assertThat(delaySeconds(next)).isEqualTo(2);
   }
 
-  // ==================== START-TO-START TESTS (R9.2-GD2-ISOLATION) ====================
+  // ==================== START-TO-START TESTS (R9.2-GD2-ISOLATION, R9.2-GD3-C5A-GAPS) ====
 
-  @ParameterizedTest(name = "step {0} s")
-  @ValueSource(longs = {10, 60, 300, 1800, 7200, 18000, 36000})
-  void givenTopJitterDraw_whenNextAttemptAt_thenDelayLeavesOneSecondDispatchMargin(
-      long stepSeconds) {
+  @ParameterizedTest(name = "step {0} s: margin {1} s")
+  @CsvSource({
+    "2, 1",
+    "3, 1",
+    "4, 1",
+    "5, 2",
+    "10, 3",
+    "16, 4",
+    "17, 5",
+    "20, 5",
+    "21, 5",
+    "60, 5",
+    "300, 5",
+    "1800, 5",
+    "7200, 5",
+    "18000, 5",
+    "36000, 5"
+  })
+  void givenTopJitterDraw_whenNextAttemptAt_thenDelayLeavesTheStartMargin(
+      long stepSeconds, long marginSeconds) {
     // Given: a one-step schedule and the largest draw the scheduler allows
     BoundRecordingRandom high = new BoundRecordingRandom(BoundRecordingRandom.HIGH);
     RetryScheduler scheduler = oneStep(stepSeconds, high);
@@ -340,49 +356,52 @@ class RetrySchedulerTest {
     // When
     Instant next = scheduler.nextAttemptAt(1, null, NOW, FAR_DEADLINE);
 
-    // Then: one second short of step + 50 %, the margin for the attempt and the claim
-    assertThat(delaySeconds(next)).isEqualTo(stepSeconds + stepSeconds / 2 - 1);
+    // Then: a quarter of the step, rounded up and at most 5 s, short of step + 50 %
+    assertThat(delaySeconds(next)).isEqualTo(stepSeconds + stepSeconds / 2 - marginSeconds);
   }
 
   /**
-   * D-04 as staging game day 2 measured it (GD-3 phase a, criterion C5): from one attempt's {@code
-   * started_at} to the next one's, within {@code [step / 2, step + step / 2]}. The scheduler counts
-   * its delay from the failure, so the gap adds the failed attempt's duration and the claim
-   * latency; whenever both together take less than a second, every draw keeps the gap inside the
-   * window, for even and odd steps. Before the fix the top draw ({@code step + step / 2}) overshot
-   * by exactly that time, and an odd step's bottom draw undershot.
+   * D-04 as the staging game days measure it (GD-3 phase a, criterion C5): from one attempt's
+   * {@code started_at} to the next one's, within {@code [step / 2, step + step / 2]}. The scheduler
+   * counts its delay from the failure, so the gap adds the failed attempt's duration and the
+   * retry's lateness; whenever both together are no longer than the margin, every draw keeps the
+   * gap inside the window, for even and odd steps. With the former margin of one second the top
+   * draws of every step from 5 s overshot.
    */
-  @ParameterizedTest(name = "step {0} s, attempt and claim {1} ms")
+  @ParameterizedTest(name = "step {0} s, attempt and lateness {1} ms")
   @CsvSource({
     "2, 0",
-    "2, 999",
+    "2, 1000",
     "3, 0",
-    "3, 999",
+    "3, 1000",
+    "5, 2000",
     "10, 0",
-    "10, 999",
+    "10, 1314",
+    "10, 3000",
     "11, 0",
-    "11, 999",
+    "11, 3000",
     "60, 0",
-    "60, 999",
-    "61, 999",
-    "300, 999",
-    "1800, 999",
-    "36000, 999"
+    "60, 4203",
+    "60, 5000",
+    "61, 5000",
+    "300, 5000",
+    "1800, 5000",
+    "36000, 5000"
   })
-  void givenEveryDraw_whenAttemptAndClaimTakeUnderOneSecond_thenStartToStartGapWithinFiftyPercent(
-      long stepSeconds, long attemptAndClaimMillis) {
-    // Given: the range the scheduler draws from for this step: [ceil(step/2), step + step/2)
+  void givenEveryDraw_whenAttemptAndLatenessFitTheMargin_thenStartToStartGapWithinFiftyPercent(
+      long stepSeconds, long attemptAndLatenessMillis) {
+    // Given: the range the scheduler draws from for this step
     BoundRecordingRandom range = new BoundRecordingRandom(BoundRecordingRandom.LOW);
     oneStep(stepSeconds, range).nextAttemptAt(1, null, NOW, FAR_DEADLINE);
     assertThat(range.origin).isEqualTo((stepSeconds + 1) / 2);
-    assertThat(range.bound).isEqualTo(stepSeconds + stepSeconds / 2).isGreaterThan(range.origin);
+    assertThat(range.bound).isGreaterThan(range.origin);
     Duration windowLow = Duration.ofMillis(stepSeconds * 500);
     Duration windowHigh = Duration.ofMillis(stepSeconds * 1500);
 
     for (long draw = range.origin; draw < range.bound; draw++) {
-      // When: the attempt started attemptAndClaim before the failure (the claim latency counted
-      // into the same budget), and the next attempt starts when it is due
-      Instant previousStart = NOW.minusMillis(attemptAndClaimMillis);
+      // When: the attempt started this long before the failure (the retry's lateness counted into
+      // the same time), and the next attempt starts when it is due
+      Instant previousStart = NOW.minusMillis(attemptAndLatenessMillis);
       Instant nextStart =
           oneStep(stepSeconds, new BoundRecordingRandom(draw))
               .nextAttemptAt(1, null, NOW, FAR_DEADLINE);

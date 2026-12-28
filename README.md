@@ -438,9 +438,10 @@ hostname failures, SSRF rejections. Section 3 of
 [`docs/PHASE_3_DELIVERY_ENGINE.md`](docs/PHASE_3_DELIVERY_ENGINE.md) has the full table.
 
 Retry policy v2 (ADR-018) uses an explicit schedule, not exponential backoff. A cycle makes 8
-attempts; the delay before each retry is drawn within +/-50 % of its step, a receiver's
-`Retry-After` is honoured up to 1 hour, and no retry is scheduled later than 60 s before the cycle
-deadline, 24 h after the cycle started:
+attempts; the delay before each retry is drawn within +/-50 % of its step, less a margin of at most
+5 s at the top for a retry that starts a little late, a receiver's `Retry-After` is honoured up to
+1 hour, and no retry is scheduled later than 60 s before the cycle deadline, 24 h after the cycle
+started:
 
 | Attempt | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
 |---|---|---|---|---|---|---|---|---|

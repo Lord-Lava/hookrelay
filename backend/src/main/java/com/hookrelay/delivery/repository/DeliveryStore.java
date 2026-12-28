@@ -182,7 +182,7 @@ public class DeliveryStore {
    * its connection pool is slow. Due at once, the next poll (every 250 ms) would claim and prepare
    * the delivery again and add load exactly when the database is short of it; five seconds is 20
    * poll intervals, no longer than the shortest first retry the default schedule draws (a 10 s step
-   * jittered to 5 to 15 s), and no attempt is spent while it waits.
+   * jittered to 5 to 12 s), and no attempt is spent while it waits.
    */
   public static final Duration LEASE_BUDGET_HAND_BACK_DELAY = Duration.ofSeconds(5);
 

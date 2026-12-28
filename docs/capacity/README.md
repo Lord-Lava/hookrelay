@@ -21,7 +21,7 @@ recorded results.
 | B2 | Outbox claim plan at scale | `ClaimPlanBenchmark` (PostgreSQL) | 300,000 due rows (the audit's dataset); 20 `EXPLAIN (ANALYZE, BUFFERS)` per run, custom and generic plan | no Sort node, no Seq Scan of `outbox_messages`, 0 temp written blocks, Index Scan of `idx_outbox_pending_due` |
 | B3 | HTTP ingest, one instance | `scripts/bench/ingest_load.py` against a disposable Compose stack | open loop, 1 KiB `data`, unique `Idempotency-Key` per request, 60 s per run | none in CI; the operator checks the floor in section 5 |
 | B4 | Dispatch throughput and slow-tenant isolation | `DispatchThroughputBenchmark` (PostgreSQL, loopback TLS receiver, the R3.5 engine harness running the production loop `dispatchRound`) | 10 projects x 100 endpoints, receiver answers `200` after 20 ms; 10,000 due deliveries; isolation: 1,000 deliveries arriving at 40/s while one endpoint answers after 10 s; contention: 4,000 deliveries, two engines | median >= 50 deliveries/s; other tenants' median p99 claim-to-attempt latency <= 2 s |
-| B4c | The lane of one hot endpoint (staging game day 2, PR-4) | `HotEndpointLaneBenchmark` (PostgreSQL, loopback TLS receiver, the same engine harness and production loop, the production retry schedule) | two projects with one endpoint each: `a1` answers `503` with `Retry-After: 5` at once, `b1` answers `204`; lane: 4,000 `a1` deliveries due at once while `b1` receives 10/s for 20 s; phase a: both at 10 events/s for 600 s, as game day 3's phase a; each on the production settings and on others (section 4.3) | none (no approved target); every run asserts no engine failure, no overlapping attempts of one endpoint and explained receiver repeats |
+| B4c | The lane of one hot endpoint (staging game day 2, PR-4) | `HotEndpointLaneBenchmark` (PostgreSQL, loopback TLS receiver, the same engine harness and production loop, the production retry schedule) | two projects with one endpoint each: `a1` answers `503` with `Retry-After: 5` at once, `b1` answers `204`; lane: 4,000 `a1` deliveries due at once while `b1` receives 10/s for 20 s; phase a: both at 10 events/s for 600 s, and once with `a1` at 4 events/s, the rate of game day decision C5a; each on the production settings and on others (section 4.3) | none (no approved target); every run asserts no engine failure, no overlapping attempts of one endpoint and explained receiver repeats |
 | B5 | Broker-outage recovery drill | manual, disposable Compose stack | ingest at 50 events/s, RabbitMQ stopped for 10 minutes (recorded runs: 180 s) | none (manual) |
 
 B1, B2, B4 and B4c are JUnit classes tagged `bench` (`Tags.BENCH`). `./gradlew check` never runs them;
@@ -92,7 +92,7 @@ One benchmark class at a time:
 ./gradlew --no-daemon bench --tests 'com.hookrelay.delivery.execution.HotEndpointLaneBenchmark'
 ```
 
-B4c takes about 30 minutes on the laptop of section 4 (two ten-minute phase-a runs), which the
+B4c takes about 40 minutes on the laptop of section 4 (three ten-minute phase-a runs), which the
 "about 10 minutes" above does not include.
 
 Each benchmark writes `build/reports/bench/<name>.json` (B2 also the last plan as
@@ -392,6 +392,14 @@ Findings:
   extra `SET LOCAL` round trip through Docker Desktop's VM network costs about as much; the claim
   transaction was not faster (p50 2.2 ms before, 2.3 to 3.7 ms after, within the load noise). Its
   expected gain is the flush of staging's Standard SSD data disk.
+
+**Phase a at the C5a rate (added 2026-12-29, defect R9.2-GD3-C5A-GAPS): no result recorded yet.** The
+scenario `hot-endpoint-phase-a-c5a` sends `a1` 4 and `b1` 10 events per second on the production
+settings, the load of the staging game day's decision C5a and of the staging load trial. Every phase-a
+run now also reports each retry's lateness (`hotRetryLatenessSeconds`: its start on the database clock
+minus the due time the scheduler returned, on the JVM's clock). It is meant to compare the code before
+and after the larger start margin (ADR-018, amendment of 2026-12-29). A laptop's disk is not staging's,
+so it cannot show that staging's lateness fits the margin.
 
 Proposed, not approved: as the missing R5.4 target for one endpoint's lane, B4c's phase a on the
 candidate settings with no gap outside D-04 and the lane with the start rate lifted at no fewer
