@@ -201,7 +201,7 @@ services:
   # Local and beta tooling, not shipped artefacts. Images are pinned by tag and digest; every port is
   # published on loopback only, and the backend's management port 9090 stays unpublished.
   prometheus:
-    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     profiles: ["observability"]
     restart: unless-stopped
     # The lifecycle API (reload, quit) stays off; restart the container to load a changed file.
