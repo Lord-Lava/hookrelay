@@ -9,7 +9,7 @@
 # Scope. Only scripts/scan-docs-sample-images.sh loads this file. Every entry names one advisory and
 # the exact installed package version of the pinned images it was reviewed against (Trivy 0.76.2,
 # database of 2026-12-11):
-#   node:26.15.0-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e
+#   node:26.15.1-alpine3.25@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 #   python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5
 #   eclipse-temurin:25.0.5_8-jdk-noble@sha256:3c35c595580ae3342eb34e5832e8e516ded8e767efa4a5fe61b8644d44847b8e
 # golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1
@@ -33,7 +33,7 @@
 # again. Renew an entry only after a new review.
 # Suppressed findings stay visible in the JSON reports (scan-containers.sh passes --show-suppressed).
 vulnerabilities:
-  # ---- npm's bundled tar in node:26.15.0-alpine3.25 (no rebuilt image ships tar 8) ----
+  # ---- npm's bundled tar in node:26.15.1-alpine3.25 (no rebuilt image ships tar 8) ----
   - id: CVE-2026-140118
     purls: &npm-tar
       - pkg:npm/tar@7.5.22

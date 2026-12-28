@@ -5,7 +5,7 @@
   "description": "Wrangler only, for the developer documentation's deploy jobs (docs/DEVELOPER_DOCS_PLAN.md Section 8.6, D-DD20).",
   "license": "SEE LICENSE IN ../../LICENSE",
   "engines": {
-    "node": "26.15.0",
+    "node": "26.15.1",
     "npm": "11.21.3"
   },
   "packageManager": "npm@11.21.3",

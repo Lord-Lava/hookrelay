@@ -11,7 +11,7 @@ host sends `noindex` until the launch (DD.6).
 
 ## Commands
 
-Run from `docs-site/` with Node.js 26.15.0 and its npm 11.21.3 (`.nvmrc`, `engines`, `engine-strict`),
+Run from `docs-site/` with Node.js 26.15.1 and its npm 11.21.3 (`.nvmrc`, `engines`, `engine-strict`),
 always with the user-level npm configuration disabled so only `https://registry.npmjs.org/` is used:
 
 ```sh
@@ -54,7 +54,7 @@ a write succeeds (`scripts/run-in-container.sh --self-test` runs the probe alone
 `npm test` stop on the host with a message that names this command: they need the marker that only
 the container sets (`scripts/require-container.ts`). That guard does not cover an editor's ESLint
 integration, which would load the plugin on your host: keep it off for `docs-site/`. The scripts run
-on the image's Node.js 26.14.0, not the pinned 26.15.0. The script needs an installed tree for Linux
+on the Node.js of that image, not on the pinned one. The script needs an installed tree for Linux
 with glibc on your machine's architecture. On Linux (glibc) that is the `npm ci` above; elsewhere,
 install one in a separate directory and pass it in:
 
@@ -306,5 +306,5 @@ Where a proxy re-signs TLS and containers do not trust it, fetch packages on the
 build and check in the pinned image offline: `npm ci --ignore-scripts --engine-strict=false
 --os=linux --cpu=<host architecture> --libc=musl` on the host (the only relaxation, on that host
 only), then `docker run --rm --network none -v "$PWD/..:/repo" -w /repo/docs-site
-node:26.15.0-alpine3.24@sha256:5ad993aa6dbdfde1ee44f2e9d3cfba127e9985815965d4269b7ade77b54a8392 npm run build`
+node:26.15.1-alpine3.24@sha256:dd6f241b9c59c6b93629e3b597f4581a834bce342b9834a68cd6cb264abe113f npm run build`
 (and the other commands above). CI on GitHub installs directly with `engine-strict`.

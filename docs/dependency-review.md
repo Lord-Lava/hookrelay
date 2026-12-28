@@ -1444,6 +1444,34 @@ Not verified locally: Trivy on the two images (the proxy blocks Trivy's database
 Dependabot PR #60 should be closed as superseded; its weekly `node` proposals continue for both
 Dockerfiles.
 
+## Node.js 26.15.1 - 2026-12-28
+
+Patch upgrade of the Node.js baseline from 26.15.0 to 26.15.1 (AGENTS.md section 2.2). It replaces Dependabot #190, which
+changed the two Dockerfiles and none of the other pins, so `check-stack-versions.py` failed it.
+
+| Item | Record |
+|---|---|
+| Links | [Release notes](https://github.com/nodejs/node/releases/tag/v26.15.1) (2026-12-17, LTS); same release line, so no compatibility change |
+| Reason | Maintenance, **not** security: the release lists no CVE. It fixes defects in modules the dashboard's server uses, among them reuse of expired idle HTTP sockets, sockets left open after fatal TLS errors, and byte accounting in web streams. It is a large patch (many `stream`, `fs` and `quic` commits), so it should not travel with a release that is being tested |
+| npm | 11.21.3, unchanged (`npm --version` in the image) |
+| Images | `node:26.15.1-alpine3.24@sha256:dd6f241b9c59c6b93629e3b597f4581a834bce342b9834a68cd6cb264abe113f` (dashboard, Newman) and `node:26.15.1-alpine3.25@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33` (documentation samples): the tags' indexes, resolved on 2026-12-28, linux/amd64 and linux/arm64. OpenSSL 3.5.10 and the Alpine package versions are unchanged, so the `apk` floors stay |
+| Pins moved | five `.nvmrc` files, `engines.node` in five `package.json` files and their lock files' root entries, `verify.yml`, both Dockerfiles, `run-samples.ts`, AGENTS.md and the documentation. No resolved npm package changes |
+| Exceptions | none added, changed or widened: the entries of `sample-images.trivyignore.yaml` match the same package versions in the new sample image; the header names the new digest |
+
+Verification (2026-12-28, macOS arm64, Docker Engine 29.9.3; the new image, offline):
+
+| Check | Result |
+|---|---|
+| Dashboard: `npm ls --all`, lint, type check, build | pass |
+| Dashboard unit tests; standalone server | 1,059 of 1,059; 18 of 18 |
+| Dashboard end-to-end suite, Chromium, full local stack, server on 26.15.1 | 110 of 110 and 1 of 1 |
+| Documentation samples (`npm run samples`) | 22 runs, 0 problems |
+| Documentation and marketing builds on 26.15.1, compared with 26.15.0 | both sites are byte-identical |
+| `scripts/scan-docs-sample-images.sh` (database of 2026-12-28 13:15 UTC) | exit 0; Node.js: 0 findings, 26 suppressed, as for 26.15.0 |
+
+Not verified here: the committed Dockerfiles' `npm ci` and `apk` steps (this network replaces TLS certificates inside
+builds), so the Newman image and the final dashboard image, their Trivy scan, Firefox and linux/amd64. CI runs all of them.
+
 ## Caddy zstd advisory — 2026-12-11 (CVE-2026-116591)
 
 Triggered by the `image-scans` job of `Verify`, which failed on every pull request whose CI ran from

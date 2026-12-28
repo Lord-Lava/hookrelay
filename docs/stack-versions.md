@@ -26,7 +26,7 @@ Admission records for dependencies, plugins and images (identity, maintenance, l
 | Spring Security | 7.1.4 | Boot-managed through `spring-boot-starter-security-oauth2-resource-server` (step A.2 of `docs/AUTH_PLAN.md`, ADR-029); `com.nimbusds:nimbus-jose-jwt` 10.9.1 comes from Spring Security's own module metadata (not the Boot BOM) and is locked; admission record in `docs/dependency-review.md`. |
 | RabbitMQ AMQP client | 5.37.1 | `amqp-client`, Boot-managed; the security override ended with the move to Spring Boot 4.1.4. Do not pin separately. |
 | Next.js | 16.5.3 | Dashboard framework (`frontend/`, step F.1 of [FRONTEND_PLAN.md](FRONTEND_PLAN.md), ADR-038): newest stable 16.5.x patch on 2026-12-27, adopted in place of 16.5.0 for the eight security advisories fixed in 16.5.2 ([dependency-review.md](dependency-review.md#nextjs-1653---2026-12-27-eight-nextjs-security-advisories)); `eslint-config-next` is pinned to the same version. |
-| Node.js | 26.15.0 LTS | Active LTS ('Lithium'); security release of 2026-12-09 (4 High, 12 Medium and 1 Low CVE), adopted on 2026-12-10 in place of 26.13.0. Pinned in `frontend/.nvmrc`, `frontend/package.json` `engines.node`, the `checks` job of `verify.yml`, the Newman image base and both stages of the dashboard image (`frontend/Dockerfile`, step F.3; npm CLI removed at run time). |
+| Node.js | 26.15.1 LTS | Active LTS ('Lithium'); bug-fix release of 2026-12-17, after the security release 26.15.0 of 2026-12-09. Pinned in `frontend/.nvmrc`, `frontend/package.json` `engines.node`, the `checks` job of `verify.yml`, the Newman image base and both stages of the dashboard image (`frontend/Dockerfile`, step F.3; npm CLI removed at run time). |
 
 ## Explicitly pinned libraries (not managed by the Spring Boot BOM)
 
@@ -52,7 +52,7 @@ peer ranges accept: TypeScript 6 and 7 and ESLint 10 make `npm ls --all` fail.
 
 | Tool | Version | Control |
 |---|---:|---|
-| npm | 11.21.3 | The npm bundled with Node.js 26.15.0 (`deps/npm` of the `v26.15.0` tag, and `npm --version` in the pinned image); `engines.npm` and `packageManager`. |
+| npm | 11.21.3 | The npm bundled with Node.js 26.15.1 (`deps/npm` of the `v26.15.1` tag, and `npm --version` in the pinned image); `engines.npm` and `packageManager`. |
 | React | 19.3.1 | `react` and `react-dom`, newest 19.x; Next.js 16.5.3 peer range `^18.2.0 \|\| ^19.0.0`. |
 | TypeScript | 5.9.3 | Newest 5.x: `typescript-eslint` 8.74.0 accepts `>=4.8.4 <6.1.0`, `openapi-typescript` 7.13.0 `^5.x`. |
 | ESLint | 9.39.5 | Newest 9.x (npm marks it "no longer supported"): `eslint-plugin-react`, `eslint-plugin-import` and `eslint-plugin-jsx-a11y` of `eslint-config-next` 16.5.3 accept ESLint 9 at most; development only, never shipped. |
@@ -63,11 +63,11 @@ peer ranges accept: TypeScript 6 and 7 and ESLint 10 make `npm ls --all` fail.
 `docs-site/package.json` pins every dependency exactly and `docs-site/package-lock.json` (lockfile
 version 3) resolves the tree from `https://registry.npmjs.org/` only, with sha512 integrity;
 `scripts/check-docs-site.py` enforces both with the lock-file policy it shares with the dashboard
-(`scripts/npm_lock_policy.py`). The site uses the dashboard's Node.js 26.15.0, npm 11.21.3,
-TypeScript 5.9.3 and Playwright 1.65.2 (and the same Playwright image, `docs-site/scripts/e2e-in-container.sh`),
+(`scripts/npm_lock_policy.py`). The site uses the dashboard's versions of Node.js, npm,
+TypeScript and Playwright (and the same Playwright image, `docs-site/scripts/e2e-in-container.sh`),
 and runs its verification samples offline in the repository's existing Python
-(`python:3.13.18-alpine`) and Temurin 25.0.5+8 JDK images, Node.js 26.15.0 on Alpine 3.25
-(`node:26.15.0-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e`,
+(`python:3.13.18-alpine`) and Temurin 25.0.5+8 JDK images, the same Node.js on Alpine 3.25
+(`node:26.15.1-alpine3.25@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33`,
 whose Alpine packages fix the HIGH findings of the 3.24 image) and the Go image below
 (`docs-site/scripts/run-samples.ts`); `scripts/check-stack-versions.py` requires every one of them
 to agree with the rows of this document, and `scripts/scan-docs-sample-images.sh` gates them with
@@ -82,7 +82,7 @@ site"). Checked against the npm registry and Docker Hub on 2026-12-11; the sampl
 | Starlight | 0.43.3 | `@astrojs/starlight`, the documentation theme (D-DD01); newest release (2026-12-11), peers `astro ^7.2.10` and `@astrojs/markdown-remark ^7.3.0` (pinned at 7.4.0). Pre-1.0: every minor update is reviewed on its own. |
 | ESLint (docs site) | 10.17.0 | `eslint` with `@eslint/js` 10.0.1, `typescript-eslint` 8.77.0, `eslint-plugin-astro` 3.2.3 and `globals` 17.15.1 (step DD.2, `docs-site/eslint.config.mjs`); development only. The site's own line: the dashboard stays on ESLint 9.39.5 for `eslint-config-next`'s plugins. `engines.node ^20.19.0 \|\| ^22.13.0 \|\| >=24`. |
 | Lighthouse | 13.9.1 | `lighthouse` (step DD.2, `docs-site/scripts/lighthouse.ts`), run through its Node API against the Chromium of the Playwright image above, in the `docs-site-e2e` job without network; development only, no browser download, no upload. `engines.node >=22.19`. |
-| Wrangler | 4.177.0 | Cloudflare's CLI (MIT OR Apache-2.0), the only dependency of `docs-site/deploy/` (step DD.5), with its own lock file (101 entries from `https://registry.npmjs.org/`, sha512 integrity) and `.nvmrc` (Node.js 26.15.0, npm 11.21.3). Installed only by the deploy jobs of `docs-deploy.yml` with `npm ci --ignore-scripts` (its three install scripts, of `esbuild`, `workerd` and `fsevents`, never run) and called by path from an empty working directory; it uploads the checked tree and runs nothing else. Admission: [dependency-review.md](dependency-review.md), "Developer documentation deploy: Wrangler". `engines.node >=22.19.0`. The same Wrangler, with a lock equal to this one entry for entry, is the only dependency of `marketing-site/deploy/` (step MW.4): the waitlist Worker's local runtime, `wrangler dev --local` (workerd 1.20261217.1, Miniflare 5.20261217.1, esbuild 0.28.2), run in the pinned Playwright image (glibc; workerd ships no musl binary) by `marketing-site/scripts/worker-integration-in-container.sh`; admission: "Marketing waitlist Worker: Wrangler, workerd and Miniflare run locally". |
+| Wrangler | 4.177.0 | Cloudflare's CLI (MIT OR Apache-2.0), the only dependency of `docs-site/deploy/` (step DD.5), with its own lock file (101 entries from `https://registry.npmjs.org/`, sha512 integrity) and `.nvmrc` (Node.js 26.15.1, npm 11.21.3). Installed only by the deploy jobs of `docs-deploy.yml` with `npm ci --ignore-scripts` (its three install scripts, of `esbuild`, `workerd` and `fsevents`, never run) and called by path from an empty working directory; it uploads the checked tree and runs nothing else. Admission: [dependency-review.md](dependency-review.md), "Developer documentation deploy: Wrangler". `engines.node >=22.19.0`. The same Wrangler, with a lock equal to this one entry for entry, is the only dependency of `marketing-site/deploy/` (step MW.4): the waitlist Worker's local runtime, `wrangler dev --local` (workerd 1.20261217.1, Miniflare 5.20261217.1, esbuild 0.28.2), run in the pinned Playwright image (glibc; workerd ships no musl binary) by `marketing-site/scripts/worker-integration-in-container.sh`; admission: "Marketing waitlist Worker: Wrangler, workerd and Miniflare run locally". |
 | Go (docs samples) | 1.27.5 | `golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1` (multi-platform index, resolved 2026-12-12; Alpine 3.25.0, no HIGH or CRITICAL Trivy finding), the toolchain of the Go verification sample; runs with `--network none`, never shipped. |
 
 ## Marketing site (step MW.2 of the marketing website plan)
@@ -90,9 +90,9 @@ site"). Checked against the npm registry and Docker Hub on 2026-12-11; the sampl
 `marketing-site/package.json` pins every dependency exactly, and every entry of
 `marketing-site/package-lock.json` equals an entry `docs-site/package-lock.json` already admits
 (version, resolved URL and integrity; `marketing-site/scripts/check-lock.ts`). The site therefore
-uses the rows above and below: Node.js 26.15.0 and npm 11.21.3 (`marketing-site/.nvmrc`, `engines`,
-`packageManager`), Astro 7.5.3, TypeScript 5.9.3, ESLint 10.17.0 (the docs site's line), Lighthouse
-13.9.1 and Playwright 1.65.2 with the same Playwright image (`marketing-site/scripts/e2e-in-container.sh`).
+uses the rows above and below: Node.js and npm (`marketing-site/.nvmrc`, `engines`,
+`packageManager`), Astro, TypeScript, ESLint (the docs site's line), Lighthouse
+and Playwright with the same Playwright image (`marketing-site/scripts/e2e-in-container.sh`).
 Its lock-file inventory (`scripts/marketing-site-sbom.sh`) and built-output secret scan
 (`scripts/marketing-site-secret-scan.sh`) use the pinned Trivy image. `scripts/check-stack-versions.py`
 requires every one of them to agree with these rows. The font subsets are built with Debian 13's
@@ -138,7 +138,7 @@ Node.js base must equal the Node.js version CI installs (`verify.yml`). Checked 
 | Tool | Version | Control |
 |---|---:|---|
 | Python (smoke receiver) | 3.13.18 | `python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5` in `scripts/verify-compose.py` (`RECEIVER_IMAGE`); runs `scripts/smoke-receiver.py` (standard library only) as a non-root user. |
-| Newman | 6.2.3 | Exact version in `postman/newman/package.json` and `package-lock.json` (sha512 integrity for all 147 packages, seven reviewed `overrides`), installed with `npm ci --ignore-scripts` into `node:26.15.0-alpine3.24@sha256:5ad993aa6dbdfde1ee44f2e9d3cfba127e9985815965d4269b7ade77b54a8392` by `postman/newman/Dockerfile` (base moved from 26.13.0 on 2026-12-10). |
+| Newman | 6.2.3 | Exact version in `postman/newman/package.json` and `package-lock.json` (sha512 integrity for all 147 packages, seven reviewed `overrides`), installed with `npm ci --ignore-scripts` into `node:26.15.1-alpine3.24@sha256:dd6f241b9c59c6b93629e3b597f4581a834bce342b9834a68cd6cb264abe113f` by `postman/newman/Dockerfile` (base moved from 26.13.0 on 2026-12-10). |
 
 ## Beta deployment images (remediation step R8.3)
 
@@ -229,7 +229,7 @@ All Spring framework and third-party runtime dependencies should use the Spring 
 - PostgreSQL 18.7 was released on 2026-11-12; the official PostgreSQL 18.7 Alpine image tag is available.
 - RabbitMQ 4.4.1 is the current RabbitMQ 4.4.x patch release.
 - Next.js 16.5.3 (published 2026-12-17, npm dist-tag `latest`) is the newest stable release on 2026-12-27; no advisory in the Next.js repository affects it (the newest eight are fixed in 16.5.2). 16.6 canary builds are previews and are not used.
-- Node.js 26.15.0 'Lithium' (LTS, 2026-12-09) bundles npm 11.21.3 and contains the fixes of the security release 26.13.1 and of 26.14.0; nodejs.org lists it as the latest LTS (read on 2026-12-10). The Docker Official Image `node:26.15.0-alpine3.24` (Alpine 3.24.4, linux/amd64 and linux/arm64) is pinned by its index digest. Review record: [dependency-review.md](dependency-review.md#nodejs-26150-and-npm-11213---2026-12-10).
+- Node.js 26.15.1 'Lithium' (LTS, 2026-12-17) bundles npm 11.21.3 and contains the fixes of the security releases 26.13.1 and 26.15.0; it is the newest 26.x release (read on 2026-12-28). The Docker Official Image `node:26.15.1-alpine3.24` (Alpine 3.24.4, linux/amd64 and linux/arm64) is pinned by its index digest. Review record: [dependency-review.md](dependency-review.md#nodejs-26151---2026-12-28).
 
 ## Important reproducibility notes
 
@@ -252,7 +252,7 @@ All Spring framework and third-party runtime dependencies should use the Spring 
 - [RabbitMQ release information](https://www.rabbitmq.com/release-information)
 - [pgJDBC current version](https://jdbc.postgresql.org/download/)
 - [Next.js releases](https://github.com/vercel/next.js/releases) ([16.5.2](https://github.com/vercel/next.js/releases/tag/v16.5.2), [16.5.3](https://github.com/vercel/next.js/releases/tag/v16.5.3))
-- [Node.js 26.15.0 LTS release](https://github.com/nodejs/node/releases/tag/v26.15.0) ([nodejs.org](https://nodejs.org/en/blog/release/v26.15.0), [previous releases](https://nodejs.org/en/about/previous-releases))
+- [Node.js 26.15.1 LTS release](https://github.com/nodejs/node/releases/tag/v26.15.1) ([nodejs.org](https://nodejs.org/en/blog/release/v26.15.1), [previous releases](https://nodejs.org/en/about/previous-releases))
 - [Spotless Gradle plugin](https://plugins.gradle.org/plugin/com.diffplug.spotless)
 - [OWASP Dependency-Check Gradle plugin](https://plugins.gradle.org/plugin/org.owasp.dependencycheck)
 - [CycloneDX Gradle plugin](https://plugins.gradle.org/plugin/org.cyclonedx.bom)
