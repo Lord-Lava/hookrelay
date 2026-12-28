@@ -122,14 +122,16 @@ Options:
   --status   Show local checkpoints and the last UTC event.
   --resume   Resume from the first section without a successful checkpoint (default).
   --recover-boot  Explicit operator-assisted recovery after a VM reboot.
-  --upgrade       Move a host deployed with an earlier candidate of the release table to RC: §6 (RC's
+  --upgrade       Move a host deployed with an earlier candidate of the release table to RC: a fresh
+                  dump of the databases, Keycloak's included (the host must be unlocked), §6 (RC's
                   and N1's assets and signatures), §7 (checkout), §11 (the environment file's four image
                   lines, and staging's email settings when RC adds them; nothing else changes), §12 (the
                   receiver's Compose project from RC's checkout, with three smoke requests), §13
                   (firewall reload, Docker's drop-in, the store with resend-api-key when RC turns email on, unlock, deploy,
                   egress and email-provider checks when RC sends email, §13 assertions).
                   The other sections' checkpoints carry over; the earlier candidate's §6, §7, §11, §12 and §13
-                  move to superseded/<tag>. Resumable; run --recheck 13 afterwards.
+                  move to superseded/<tag>. Resumable; do the release's manual steps and
+                  run --recheck 13 afterwards.
   --recheck 13    Re-run only §13's read-only assertions on the started, unlocked host. Changes no
                   deployment state and no checkpoint; only the result is logged.
   --revoke-drill  After an interrupted §19 (the private drill-policy-name marker remains): revoke
@@ -649,10 +651,11 @@ plan() {
 §21  Final host security, egress, resource and health checks
 Not included: §22 lock/deallocate; game-day GD-1..GD-7 and identity scenarios.
 
---upgrade (a host deployed with an earlier candidate): §6, §7, §11 (the four image lines, and the
+--upgrade (a host deployed with an earlier candidate, started and unlocked): a fresh dump of the
+databases, §6, §7, §11 (the four image lines, and the
 email settings when RC adds them), §12 (the receiver from RC's checkout) and §13 (firewall reload, Docker's drop-in, the store with resend-api-key when RC
 turns email on, unlock, deploy, egress and email-provider checks when RC sends email, §13
-assertions) for RC; then run --recheck 13.
+assertions) for RC; then the release's manual steps and --recheck 13.
 PLAN
 }
 
@@ -2701,7 +2704,7 @@ REMOTE
 
 # v0.4.2's mandatory step, for every upgrade: a logical dump of the databases (Keycloak's among them)
 # before Keycloak's image changes. A new Keycloak changes its schema at its first start, and the earlier
-# one cannot run on it, so without the dump there is no way back (keycloak-operations.md, "Upgrade" and
+# one is not supported on it, so without the dump there is no way back (keycloak-operations.md, "Upgrade" and
 # "Rollback"). The dump is the scheduled job's own (encrypted to HOOKRELAY_DUMP_RECIPIENT, uploaded), run
 # now, while the earlier Keycloak runs; then §18's checks read it off the host with the earlier
 # PostgreSQL image, and the state records it. $1 is begin or resume. On a resume a new dump is taken only

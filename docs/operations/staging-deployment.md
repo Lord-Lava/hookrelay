@@ -802,7 +802,10 @@ legitimately; it reads the PostgreSQL volume from `HOOKRELAY_PG_VOLUME`, which a
 changes, and requires the running postgres container to mount it; its `prom-targets` expects one
 `up` target for each scrape job of the checkout's `prometheus.prod.yml`, and no other; and it adds
 `release-pins`: the checkout at `$RC`'s pinned commit and clean, and the backend, PostgreSQL,
-Keycloak and dashboard containers running the release's pinned images. It refuses a state that
+Keycloak and dashboard containers running the release's pinned images; `caddy-cpu`: Caddy with the CPU
+limit of the checkout's `compose.prod.yml` (v0.4.2 on; a release without one passes); and
+`keycloak-admin`, in `--recheck 13` only: realm `master` has the frontend URL that `configure-realm.sh`
+sets from v0.4.3 on, and `tmp-admin` is gone. It refuses a state that
 belongs to another candidate than `$RC` and `$N1`, or whose upgrade is still in progress.
 
 ### Upgrading a deployed host
@@ -810,7 +813,9 @@ belongs to another candidate than `$RC` and `$N1`, or whose upgrade is still in 
 A host that the runner deployed with an earlier candidate of [the release table](#the-release-table)
 (on 2026-12-13: v0.3.0, with N-1 v0.2.1) moves to `$RC` with `scripts/deploy-staging.sh --upgrade`,
 using the deployment's own state (`GD_LOCAL` the directory that deployment used). It runs only what
-a release upgrade needs, for `$RC` and `$N1`:
+a release upgrade needs, for `$RC` and `$N1`. `$RC` may be more than one release ahead (v0.4.1 to
+v0.4.3); then the mandatory steps of every release in between apply as well. The host must be unlocked
+with its current release, because the first step is a dump:
 
 **Decision: PROPOSED (lead's recommendation, 2026-12-14), pending maintainer confirmation.** The
 upgrade mode, not a fresh-state run: on a deployed host a fresh state refuses at section 11 (a new
@@ -820,10 +825,12 @@ policy, and it separates the v0.3.0 evidence from the state.
 
 | Section | What the upgrade does |
 |---|---|
+| before 6 | runs the `logical-dump` job (`pg-dump.sh`, encrypted and uploaded, the database `keycloak` included), checks the new Keycloak dump against its checksum file, reads both dumps off the host with section 18's checks and records the stamp and the SHA-256 in the state (v0.4.2's mandatory step; done for every upgrade). A resumed upgrade takes a new dump only while the earlier Keycloak still runs; once its container has another image, only the recorded dump counts |
 | 6 | downloads and verifies `$RC`'s and `$N1`'s assets, digests, signatures and attestations; both tags, both published releases and both tag-push release runs are checked against the table first |
 | 7 | checks out `$RC`'s pinned commit on both hosts (the receiver too: the game day's load generator, R9.2-D7, runs from its checkout) and installs the four digest files and `$N1`'s backend digest |
 | 11 | sets the four image lines of `deploy/.env.prod` (`HOOKRELAY_IMAGE`, `HOOKRELAY_POSTGRES_IMAGE`, `HOOKRELAY_FRONTEND_IMAGE`, `KEYCLOAK_IMAGE`) to `$RC`'s verified digests; when `$RC` sends email and the recorded file has no email settings yet (v0.3.x to v0.4.x), it appends the seven lines of section 11, "Transactional email", once; it changes no other line. The result is checked like a new file (the keys of `$RC`'s example, 38 or 45, and the staging policy) before section 7's checkout as well, so the email lines follow the checkout at once (v0.4.0's notes: the new checkout's scheduled jobs need `HOOKRELAY_EMAIL_ENABLED`), and the host's file is replaced only if it is still the one the deployment recorded |
-| 13 | `systemctl reload hookrelay-egress` and `--verify-loaded` (section 7, "A later candidate"); for an upgrade that turns email on, the store with `resend-api-key` (section 10) replaces the host's store, only if the host's store has the same entry names and recipients without `resend-api-key` and an older SOPS `lastmodified` (that the local store is the host's current one plus only the key is the operator's confirmation; v0.4.0's notes: the key reaches the host only after the checkout); the normal unlock (`unlock.sh` without `--defer-overdue`: section 17 created the jobs, so overdue jobs run), which renders `resend-api-key`; the deployment, then Caddy's configuration: the SHA-256 of every file the running Caddy has mounted must equal the checkout's `deploy/caddy` file, under the host's deployment lock (a follow-up of R9.2-D2): from v0.4.1 `$RC`'s `deploy.sh` applies them itself, so a difference fails the upgrade; for an earlier candidate the runner recreates Caddy and compares again; for a candidate that sends email, `deploy/egress/verify-egress.sh` (as in section 16, evidence file `verify-egress-upgrade-<tag>.txt`) and the email runbook's backend probe of `api.resend.com:443` (`connected`; E7 step 4); then section 13's assertions for `$RC` |
+| 12 | section 12 again, from `$RC`'s checkout: `docker compose ... up -d --wait` for the receiver's own Compose project, which `deploy.sh` never touches, with the recorded environment file; its checks, its three smoke requests (three more lines in the receiver's ledger), and Caddy's CPU limit as the checkout sets it (0.25 CPU from v0.4.2) |
+| 13 | `systemctl reload hookrelay-egress` and `--verify-loaded` (section 7, "A later candidate"); the checkout's Docker drop-in installed, `systemctl daemon-reload`, and the check that systemd applies it (v0.4.3's first mandatory step; nothing is restarted); for an upgrade that turns email on, the store with `resend-api-key` (section 10) replaces the host's store, only if the host's store has the same entry names and recipients without `resend-api-key` and an older SOPS `lastmodified` (that the local store is the host's current one plus only the key is the operator's confirmation; v0.4.0's notes: the key reaches the host only after the checkout); the normal unlock (`unlock.sh` without `--defer-overdue`: section 17 created the jobs, so overdue jobs run), which renders `resend-api-key`; the deployment, then Caddy's configuration: the SHA-256 of every file the running Caddy has mounted must equal the checkout's `deploy/caddy` file, under the host's deployment lock (a follow-up of R9.2-D2): from v0.4.1 `$RC`'s `deploy.sh` applies them itself, so a difference fails the upgrade; for an earlier candidate the runner recreates Caddy and compares again; for a candidate that sends email, `deploy/egress/verify-egress.sh` (as in section 16, evidence file `verify-egress-upgrade-<tag>.txt`) and the email runbook's backend probe of `api.resend.com:443` (`connected`; E7 step 4); then section 13's assertions for `$RC` |
 
 Everything else carries over, because nothing in it depends on the candidate: the release notes of
 v0.3.1 and v0.3.2 change no setting, secret, `egress.conf` entry or firewall rule (the key set of
@@ -855,7 +862,7 @@ Caddy restart or other manual step remains. Keycloak's SMTP stays off (`KEYCLOAK
 P7): v0.4.0's Keycloak part needs only the firewall reload.
 
 The state never holds checkpoints of two candidates. Before the manifest names `$RC`, the earlier
-candidate's checkpoints of sections 6, 7, 11 and 13 (and its release hashes and environment file)
+candidate's checkpoints of sections 6, 7, 11, 12 and 13 (and its release hashes and environment file)
 move to `$GD_LOCAL/.staging-deploy/superseded/<tag>/`. Until the upgrade has finished, every mode
 except `--upgrade` and `--update-operator-ip` refuses the state, and a normal run or `--recheck 13`
 with another `RC` than the state's is refused with the state's candidate named. The upgrade makes
@@ -874,8 +881,18 @@ have started the VMs) when:
   recipients and an older SOPS `lastmodified`, so a store not edited after the host's is refused;
   that it is the host's current store with only `resend-api-key` added is the operator's
   confirmation (the values cannot be compared encrypted);
-- the host's `deploy/.env.prod` is not the file the deployment recorded (for example after a
-  game-day change: reconcile it first).
+- the host's `deploy/.env.prod` is not the file the deployment recorded. Two lines may differ, because a
+  game day changes them for good: `HOOKRELAY_PG_VOLUME` (GD-4's restored volume, which must be on the
+  data disk and carry `restore-host.sh`'s label) and `SIGNING_KEY_VERSION` (GD-6 and the cleanup under
+  P11). The runner builds the recorded file with the host's two values, requires its SHA-256 to be the
+  host file's, and records it once the operator has confirmed it. Reconcile any other difference first; on
+  the workstation, this prints the names of the settings that differ:
+  `diff <(ssh hr-staging 'sudo cat /opt/hookrelay/deploy/.env.prod') "$GD_LOCAL/.staging-deploy/staging.env" | sed -n 's/^[<>] \([A-Z0-9_]*\)=.*/\1/p' | sort -u`;
+- the host is locked, or the dump fails or cannot be read off the host.
+
+A host identity that was rotated since the deployment (the cleanup under P11) is accepted: the host's
+store must be `HR_STAGING_STORE_FILE`, whose only recipients are the current host identity and the
+maintainer. The operator confirms it together with the environment file, and the upgrade records it.
 
 A reboot since the deployment is expected (auto-shutdown at 19:00 UTC): the upgrade guards the
 boots of its own run only and leaves the deployment's boot record alone, so the next normal resume
@@ -928,6 +945,122 @@ schema 3`; the upgrade asks to confirm E7 steps 1 to 3 (`YES`), then as above; s
 api.resend.com:443: connected`, `SECTION 13: ALL PASS` and `The deployment state is now v0.4.1 (N-1
 v0.4.0)`; `--recheck 13` prints `SECTION 13: ALL PASS`. Record the outputs and each step's UTC time in
 the evidence file.
+
+#### From v0.4.1 to v0.4.3
+
+After game day 3 (v0.4.1). Staging never ran v0.4.2, so the steps of both releases apply:
+
+| Step of the notes | Who |
+|---|---|
+| v0.4.2: a dump of the database `keycloak` before Keycloak 26.8.4 starts | the runner, on the host that the operator unlocked with v0.4.1 |
+| v0.4.2: the staging receiver's Compose project | the runner, section 12 |
+| v0.4.3: the Docker drop-in and `systemctl daemon-reload` before `deploy.sh` | the runner, section 13 |
+| v0.4.3: one run of `configure-realm.sh` with a temporary administrator after `deploy.sh` | the operator, by hand (step 5): the runner never handles an administrator's password; `--recheck 13` checks the result |
+| Caddy's CPU limits set by hand with `docker update` | no longer needed: both Compose projects set them; the runner checks both |
+
+No setting, secret, `egress.conf` entry, firewall rule or migration of the application's database
+changes, and both examples have v0.4.1's 45 settings. The upgrade deletes no volume and nothing under
+`/var/lib/hookrelay/gameday`. It does replace the containers, and with them their Docker logs, and the
+databases go on from game day 3's state.
+
+1. **Workstation**, bash, section 2's variables. After game day 3's cleanup, `HR_STAGING_HOST_AGEKEY` and
+   `HR_STAGING_HOST_RECIPIENT` are the rotated host identity's and `HR_STAGING_STORE_FILE` is the current
+   store:
+
+   ```bash
+   git fetch --tags origin && git checkout --detach origin/main     # the runner with v0.4.2 and v0.4.3 in its table
+   git rev-parse 'v0.4.2^{commit}' 'v0.4.3^{commit}'                 # the table's entries
+   gh release view v0.4.3 --repo Lord-Lava/hookrelay --json isDraft,publishedAt
+   export RC=v0.4.3 N1=v0.4.2
+   export GD_LOCAL=<the directory of the v0.4.1 deployment's state>   # holds .staging-deploy
+   scripts/deploy-staging.sh --status
+   ```
+
+   Expected: the table's two commits; the release published; `Candidate: v0.4.1 (N-1 v0.4.0), manifest
+   schema 3`. If the operator's address changed, do
+   [deploy/azure/README.md, "Your address changed"](../../deploy/azure/README.md) first, then
+   `scripts/deploy-staging.sh --update-operator-ip`.
+
+2. **Start the VMs** with section 4's commands, then keep the containers' logs of the game day (host,
+   root; the containers are stopped, their logs are still there):
+
+   ```bash
+   out=/var/lib/hookrelay/gameday/container-logs-before-v0.4.3; install -d -m 0700 "$out"
+   for c in $(docker ps --all --filter label=com.docker.compose.project=hookrelay-prod --format '{{.Names}}'); do (umask 077; docker logs --timestamps "$c" > "$out/$c.log" 2>&1); done
+   ls -l "$out"
+   ```
+
+3. **Unlock with v0.4.1** (workstation). It starts v0.4.1 again and runs the overdue jobs:
+
+   ```bash
+   [ "$(age-keygen -y "$HR_STAGING_HOST_AGEKEY")" = "$HR_STAGING_HOST_RECIPIENT" ] && echo "identity matches"
+   ssh hr-staging 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < "$HR_STAGING_HOST_AGEKEY"
+   ```
+
+   Expected: `identity matches`; `deploy: deployed ...` with v0.4.1's image, `host-state: overdue jobs:
+   ... succeeded` and `unlock: unlocked`. Exit 3 means that a job failed: fix it first.
+
+4. **Upgrade** (workstation, a second SSH session to `hr-staging` open):
+
+   ```bash
+   scripts/deploy-staging.sh --upgrade
+   ```
+
+   It asks, in this order, to start the VMs (`YES`, then `KEEP` or `DISABLE`), to confirm game day 3's
+   changes (`YES` only if it names the volume `hookrelay-prod_postgres_data-20261227T090556Z`, the key
+   version `v3` and the rotated host identity, as
+   [GAME_DAY_2026-12-26.md](../verification/GAME_DAY_2026-12-26.md) records them), and before section 13
+   to deploy (`YES`). Expected, besides the lines above: `keycloak dump readable`, `pre-upgrade dump of
+   Keycloak's database: keycloak-<UTC>.dump.age`, `Docker drop-in of the checkout installed and loaded;
+   stop timeout 2min 30s; nothing restarted`, `SECTION 13: ALL PASS` (19 checks), `The deployment state is
+   now v0.4.3 (N-1 v0.4.2)`.
+
+   If `deploy.sh` gives up after 300 seconds, do not restart PostgreSQL: wait until it is `healthy`, then
+   run `--upgrade` again. The recorded dump stays the way back to v0.4.1's Keycloak. Its local copy is
+   deleted after 7 days, the uploaded one after 21.
+
+5. **Keycloak, by hand** (`ssh -t hr-staging sudo -i`; nobody can sign in while Keycloak is stopped).
+   Keycloak prompts for the password, a random one for this session only:
+
+   ```bash
+   cd /opt/hookrelay
+   dc() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml "$@"; }
+   dc stop keycloak
+   dc run --rm --no-deps keycloak --config-file=/run/secrets/keycloak.conf bootstrap-admin user --optimized --username tmp-admin
+   dc start keycloak
+   until [ "$(docker inspect --format '{{.State.Health.Status}}' "$(dc ps -q keycloak)")" = healthy ]; do sleep 5; done
+   deploy/keycloak/bin/configure-realm.sh --admin-user tmp-admin
+   curl -fsS http://172.30.0.30:8080/realms/master/.well-known/openid-configuration | python3 -c 'import json, sys; print(json.load(sys.stdin)["issuer"])'
+   ```
+
+   Expected: the lines of [keycloak-operations.md, "Verification"](../runbooks/keycloak-operations.md#verification),
+   last `configure-realm: realm hookrelay configured`; then `http://localhost:8081/realms/master`. Game
+   day 3's cleanup deleted `gd-owner` and `gd-member`: section 15 creates them again for the next run, and
+   the same administrator can do it now. Then delete the administrator:
+
+   ```bash
+   dc exec keycloak /opt/keycloak/bin/kcadm.sh config credentials --config /tmp/kcadm.config --server http://localhost:8080 --realm master --user tmp-admin
+   id=$(dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r master -q username=tmp-admin -q exact=true --fields id --format csv --noquotes --config /tmp/kcadm.config | tr -d '\r')
+   dc exec -T keycloak /opt/keycloak/bin/kcadm.sh delete "users/$id" -r master --config /tmp/kcadm.config
+   dc exec -T keycloak rm -f /tmp/kcadm.config
+   ```
+
+6. **Check.** On the workstation `scripts/deploy-staging.sh --recheck 13`: `SECTION 13: ALL PASS` with 20
+   checks, `keycloak-admin` last. On the host, with section 2's helpers, PostgreSQL's new settings:
+
+   ```bash
+   psql_app -c "SELECT name, setting, unit FROM pg_settings WHERE name IN ('checkpoint_timeout', 'max_wal_size', 'shared_buffers') ORDER BY name"
+   df -h /srv/hookrelay-data
+   ```
+
+   Expected: `checkpoint_timeout|900|s`, `max_wal_size|4096|MB`, `shared_buffers|32768|8kB`. The write-ahead
+   log can use up to 3 GB more than before, and GD-4's restore needs the backup's size plus 10 % and 5 GiB
+   free.
+
+Until the next deployment, `deploy.sh --rollback` goes back to v0.4.1's backend, the release that ran
+before, and not to N-1 v0.4.2: the runner installs only v0.4.2's digest. GD-6 deploys N-1 by that digest
+first, so its own `--rollback` is not affected. Record the outputs and each step's UTC time in the evidence
+file.
 
 ## 14. Publicly trusted certificates
 
