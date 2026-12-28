@@ -5716,7 +5716,7 @@ The game day is scripted-manual, not JUnit. Automated remnants: (a) `promtool te
 ##### H. Strict acceptance criteria
 | # | Criterion | Expected | Verification | PASS/FAIL | Evidence |
 |---|---|---|---|---|---|
-| 1 | GD-1 durability | 0 non-202 ingest responses during the outage; readiness UP throughout; backlog → 0 within 1.5× R5.4 prediction; every event in the ledger | generator histogram, psql counts, ledger diff | FAIL on any 5xx, missing event or drain beyond bound | timeline + queries |
+| 1 | GD-1 durability | 0 non-202 ingest responses during the outage; readiness UP throughout; backlog → 0 within 1.5× R5.4 prediction (amended 2026-12-28, section O: the level that counts as drained); every event in the ledger | generator histogram, psql counts, ledger diff | FAIL on any 5xx, missing event or drain beyond bound | timeline + queries |
 | 2 | GD-1 detection | backlog/age alert `firing` with TTA ≤ rule `for` + 2 scrape intervals; inactive again after drain | `/api/v1/alerts` samples | FAIL if not firing or no reset | JSON samples |
 | 3 | GD-2 contract | 100 % of ≥100 sampled ingest responses are 503 problem+json with `Retry-After`; 0 status 500; backend `RestartCount` 0 (amended 2026-12-15, section O: the COMMIT case) | histogram, `docker inspect` | FAIL on any 500 or restart | outputs |
 | 4 | GD-2 recovery | readiness UP ≤ 60 s after start; 0 stale IN_PROGRESS rows after 2 min; DLQ depth unchanged | curl loop, psql, rabbitmqctl | FAIL otherwise | outputs |
@@ -5728,7 +5728,7 @@ The game day is scripted-manual, not JUnit. Automated remnants: (a) `promtool te
 | 10 | GD-7 egress | metadata/RFC1918/ULA probes refused; public 443 allowed; 9090 unreachable from outside | curl outputs | FAIL on any success | outputs |
 | 11 | GD-7 drain | restart-attributed LEASE_EXPIRED = 0, or the number is explained | psql + timeline | FAIL if unexplained | outputs |
 | 12 | Hygiene | evidence contains no secrets | `grep -nE "whsec_|hr_live_|SIGNING_ENCRYPTION_KEY=.+" docs/verification/GAME_DAY_*.md` → no output | FAIL on any hit | grep |
-| 13 | Defects | all defects filed with owner step IDs; blocking ones fixed and re-run | defect table | FAIL if a blocking defect is open | table |
+| 13 | Defects | all defects filed with owner step IDs; blocking ones fixed and re-run (amended 2026-12-28, section O: `R9.2-GD3-C5A-GAPS` is blocking) | defect table | FAIL if a blocking defect is open | table |
 
 ##### I. Verification commands
     docker compose -f deploy/compose.prod.yml --profile observability config | grep -nE "ports|profiles|SPRING_PROFILES_ACTIVE"
@@ -5764,7 +5764,7 @@ No code or configuration fixes (filed to owners); no capacity targets (R5.4 publ
 ##### N. Completion gate
 PASS: criteria 1–13 met. CONDITIONAL PASS: criteria 1–7 and 10–12 met and at most two non-blocking deviations under criteria 8, 9, 13 fixed in open, linked PRs with a dated re-run of the affected exercise. FAIL: any 500 under DB outage (amended 2026-12-15, section O: the COMMIT case), any missing event after broker recovery, any successful egress probe, a failed restore, or a runbook a non-author could not complete.
 
-##### O. Maintainer amendments (2026-12-15 and 2026-12-16)
+##### O. Maintainer amendments (2026-12-15, 2026-12-16 and 2026-12-28)
 Decided by the maintainer on 2026-12-15, before game day 3, for game day 3 and every later run. The
 records of 2026-12-13 and 2026-12-14 keep their verdicts; nothing here re-judges them. The executable
 form is `docs/operations/staging-game-day.md` (section 1, decisions P4, P7 and C3, and GD-4's G4-5).
@@ -5866,6 +5866,31 @@ procedure's decision C5a (`docs/operations/staging-game-day.md`, sections 2 and 
   different load: in phase a, B's p99 is measured beside about 26 attempt starts per second instead
   of 30; tenant A's phases b and c come from a second generator at the old rate; and phase c's drain
   starts with fewer of phase a's deliveries.
+
+**Amendment of 2026-12-28: game day 4.** Accepted by the maintainer on 2026-12-28 (decisions PD-1 to PD-8),
+before game day 4, for game day 4 and every later run where it is not about game day 3's remains. The
+executable form is `docs/operations/staging-game-day.md` (section 14 lists where each decision is in force).
+The records of the earlier game days keep their verdicts.
+
+- **Candidate.** v0.4.3, N-1 v0.4.2.
+- **Criterion 1, "drained" (PD-1).** The backlog must fall to the hold level `H`, the p95 of the baseline's
+  2-minute maxima, and stay there for 2 minutes; when `H` is above 20 rows, the level is the earlier one,
+  the p95 of the baseline's samples. Accepted on the condition that the level game day 3 would have had is
+  computed from its saved data and recorded before slot 1; if it cannot be, the earlier level applies. The
+  time bound of 1.5 times the prediction, "0 non-202" and the ledger check are unchanged.
+- **Load (PD-5).** The fixed ingest rate is registered after a load trial on staging: the highest of 20, 15
+  and 10 events per second that passes it. With a lower rate than 20, the record and any statement about
+  the supported load name that rate. No bound or formula changes.
+- **Criteria 5 and 13 (PD-7).** Criterion 5 and C5a are unchanged. The game day starts only when the trial's
+  retry part passes the whole C5a verdict, and `R9.2-GD3-C5A-GAPS` is a blocking defect for criterion 13
+  until a game day's GD-3 has no counted gap.
+- **Criterion 7 (PD-3).** Unchanged. The restore point is tried at most three times under load; taken with
+  the writers stopped, on a written instruction only, the evidence says that the restore under load and the
+  loss window were not measured.
+- **Rules without a criterion's bound.** After GD-1's stop, which stays a FAIL of criterion 1, GD-2 may start
+  by rule (PD-2); S-A4 needs this run's own audit entries (PD-4); staging's email record of v0.4.1 counts in
+  part, with a short re-check (PD-6); one alert that game day 3's dead letters cause is a named exception of
+  the preconditions (PD-8).
 
 
 #### Step R9.3 — Independent re-audit and release decision memo
@@ -9754,7 +9779,7 @@ TESTS TO WRITE
 None in Java. If deploy/alerts has rules without promtool unit tests, add deploy/alerts/tests/*.yml cases: Given a series above the threshold for the for-duration, When evaluated, Then the alert fires with the expected labels and runbook_url (owned by R6.3; add here only if missing and say so).
 
 ACCEPTANCE CRITERIA
-1. GD-1: 0 non-202 ingest responses, readiness UP throughout, backlog to 0 within 1.5x the R5.4 prediction, every event in the ledger. 2. GD-1 alert firing with TTA <= for + 2 scrape intervals and reset after drain. 3. GD-2: 100 % of >= 100 sampled responses are 503 problem+json with Retry-After, zero 500s, RestartCount 0 (amended 2026-12-15, Step R9.2 section O: the COMMIT case). 4. GD-2 readiness UP <= 60 s after start, no stale IN_PROGRESS rows after 2 min, DLQ unchanged. 5. GD-3: B p99 <= 2x baseline in all phases, 0 LEASE_EXPIRED in phase b, A's gaps within D-04 +/- 50 % (amended 2026-12-16, Step R9.2 section O: phase a's load and judging, C5a). 6. GD-3: 0 overlapping requests per endpoint. 7. GD-4: restore exit 0, checksum verified, counts equal snapshot, Flyway validates, keys authenticate, replay works, RTO <= runbook target, RPO recorded. 8. GD-5: all R6.3 alert rules in deploy/alerts/hookrelay.rules.yml fired (live or promtool) with resolving runbook_url. 9. GD-6: the nine runbooks exercised by GD-1..GD-6 (listed in step 9 plus restore-from-backup) completed by a non-author with 0 blocking deviations after fixes (amended 2026-12-15, Step R9.2 section O: the delegated operator, the log signed by the maintainer). 10. GD-7: private/metadata egress refused, public 443 allowed, 9090 unreachable externally. 11. GD-7: restart-attributed LEASE_EXPIRED = 0 or explained. 12. Evidence contains no secrets (grep for whsec_, hr_live_, SIGNING_ENCRYPTION_KEY= returns nothing). 13. All defects filed with owner step IDs; blocking ones fixed and re-run.
+1. GD-1: 0 non-202 ingest responses, readiness UP throughout, backlog to 0 within 1.5x the R5.4 prediction (amended 2026-12-28, Step R9.2 section O: the level that counts as drained), every event in the ledger. 2. GD-1 alert firing with TTA <= for + 2 scrape intervals and reset after drain. 3. GD-2: 100 % of >= 100 sampled responses are 503 problem+json with Retry-After, zero 500s, RestartCount 0 (amended 2026-12-15, Step R9.2 section O: the COMMIT case). 4. GD-2 readiness UP <= 60 s after start, no stale IN_PROGRESS rows after 2 min, DLQ unchanged. 5. GD-3: B p99 <= 2x baseline in all phases, 0 LEASE_EXPIRED in phase b, A's gaps within D-04 +/- 50 % (amended 2026-12-16, Step R9.2 section O: phase a's load and judging, C5a). 6. GD-3: 0 overlapping requests per endpoint. 7. GD-4: restore exit 0, checksum verified, counts equal snapshot, Flyway validates, keys authenticate, replay works, RTO <= runbook target, RPO recorded. 8. GD-5: all R6.3 alert rules in deploy/alerts/hookrelay.rules.yml fired (live or promtool) with resolving runbook_url. 9. GD-6: the nine runbooks exercised by GD-1..GD-6 (listed in step 9 plus restore-from-backup) completed by a non-author with 0 blocking deviations after fixes (amended 2026-12-15, Step R9.2 section O: the delegated operator, the log signed by the maintainer). 10. GD-7: private/metadata egress refused, public 443 allowed, 9090 unreachable externally. 11. GD-7: restart-attributed LEASE_EXPIRED = 0 or explained. 12. Evidence contains no secrets (grep for whsec_, hr_live_, SIGNING_ENCRYPTION_KEY= returns nothing). 13. All defects filed with owner step IDs; blocking ones fixed and re-run.
 
 OUT OF SCOPE
 Fixing defects, publishing capacity targets (R5.4), penetration testing, Kubernetes, customer data, the beta host.
@@ -9781,7 +9806,7 @@ FINAL REPORT FORMAT
 
 PASS/FAIL RULE
 PASS when all 13 criteria hold. CONDITIONAL PASS when criteria 1-7 and 10-12 hold and at most two non-blocking deviations under 8, 9, 13 are fixed in open, linked PRs with a dated re-run. FAIL on any 500 under DB outage, any missing event after broker recovery, any successful egress probe, a failed restore, or a runbook a non-author could not complete. Do not proceed to R9.3 before PASS or CONDITIONAL PASS.
-Maintainer amendments of 2026-12-15 (Step R9.2, section O) apply to criteria 3 and 9 and to this rule's "any 500 under DB outage"; the amendment of 2026-12-16 (section O: the delegated conductor) applies to criterion 9 and changes no bound; the amendment of 2026-12-16 (section O: criterion 5's phase a) applies to criterion 5's gap part only.
+Maintainer amendments of 2026-12-15 (Step R9.2, section O) apply to criteria 3 and 9 and to this rule's "any 500 under DB outage"; the amendment of 2026-12-16 (section O: the delegated conductor) applies to criterion 9 and changes no bound; the amendment of 2026-12-16 (section O: criterion 5's phase a) applies to criterion 5's gap part only; the amendment of 2026-12-28 (section O: game day 4) applies to criterion 1's drained level and to which defect is blocking under criterion 13, and changes no bound.
 
 COMMON RULES: Inspect before modifying. Reconcile this prompt against the current repository state and stop with a report if a prerequisite is missing. Reuse correct existing code; fix root causes, not symptoms; preserve unrelated functionality and all existing uncommitted changes. Follow AGENTS.md (Java 25, Spring Boot 4.1 APIs, Jackson 3 tools.jackson.*, jakarta.*, constructor injection, parameterized SQL with explicit project_id predicates, forward-only Flyway migrations using the next free version number, no new dependencies without justification, no dynamic versions). Never weaken authentication, tenant predicates, fencing predicates, constraints, or tests to make a build pass. Write tests named givenX_whenY_thenZ; use real PostgreSQL/RabbitMQ/TLS where the requirement is about runtime behaviour; never mock the component under test. Run the real verification commands and report exact outcomes; never fabricate or infer green results; if a check cannot run (no Docker, no NVD key), say so explicitly. Do not push, merge, create PRs, or modify repository settings without explicit authorization; commit on a branch named remediation/R<p>.<n>-<slug> with Conventional Commit messages and no AI attribution footers. Do not start the next step until this step's completion gate is PASS.
 ```
