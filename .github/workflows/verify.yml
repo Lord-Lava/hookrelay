@@ -77,7 +77,7 @@ name: Verify
 # "Restrictions for accessing a cache"). Gradle verifies cached artifacts against gradle/verification-metadata.xml on every build ("Once this
 # file exists, Gradle automatically verifies all dependencies during every build"; a mismatch names
 # "Dependency tampered in local cache" as a cause:
-# https://docs.gradle.org/9.9.3/userguide/securing_dependencies.html). backend/gradle.properties
+# https://docs.gradle.org/9.9.4/userguide/securing_dependencies.html). backend/gradle.properties
 # enables the local build cache (~/.gradle/caches/build-cache-1), so the rest of ~/.gradle/caches
 # (what setup-java's cache: gradle saves) is deliberately not cached: no task output, test results
 # included, is ever restored from an earlier run. The Gradle distribution is not cached either; the
@@ -163,7 +163,7 @@ jobs:
       - name: Verify Wrapper JAR against Gradle's published checksum
         shell: bash
         run: |
-          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.4-wrapper.jar.sha256)
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
       - name: Restore the Gradle dependency cache (this ref's entry, else main's)
         id: gradle-cache
@@ -327,7 +327,7 @@ jobs:
         if: needs.changes.outputs.docs_only != 'true'
         shell: bash
         run: |
-          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.4-wrapper.jar.sha256)
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
       - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
         if: needs.changes.outputs.docs_only != 'true'
@@ -362,7 +362,7 @@ jobs:
       - name: Verify Wrapper JAR against Gradle's published checksum
         shell: bash
         run: |
-          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.4-wrapper.jar.sha256)
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
       - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -416,7 +416,7 @@ jobs:
       - name: Verify Wrapper JAR against Gradle's published checksum
         shell: bash
         run: |
-          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.4-wrapper.jar.sha256)
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
       - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -471,7 +471,7 @@ jobs:
       - name: Verify Wrapper JAR against Gradle's published checksum
         shell: bash
         run: |
-          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.4-wrapper.jar.sha256)
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
       - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -528,7 +528,7 @@ jobs:
       - name: Verify Wrapper JAR against Gradle's published checksum
         shell: bash
         run: |
-          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.4-wrapper.jar.sha256)
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
       - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -577,7 +577,7 @@ jobs:
       - name: Verify Wrapper JAR against Gradle's published checksum
         shell: bash
         run: |
-          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.4-wrapper.jar.sha256)
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
       - name: Restore the Gradle dependency cache (downloaded modules only; see the header comment)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

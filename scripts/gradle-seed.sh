@@ -4,7 +4,7 @@
 # a copy of the Gradle module cache that the workflow has just restored,
 # ${GRADLE_USER_HOME:-~/.gradle}/caches/modules-2 (downloaded modules and their metadata only),
 # to SEED_DIR/modules-2 without its *.lock and gc.properties files
-# (https://docs.gradle.org/9.9.3/userguide/dependency_caching.html, "Copying and reusing the cache").
+# (https://docs.gradle.org/9.9.4/userguide/dependency_caching.html, "Copying and reusing the cache").
 # The build then takes it with docker build --build-context gradle-seed=SEED_DIR. A copy, not the
 # live directory: a Gradle run on the runner may write to the live cache while the image builds.
 # Nothing but modules-2 is copied (no build cache, transforms or compiled scripts), and the image's

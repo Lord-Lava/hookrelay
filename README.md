@@ -682,10 +682,10 @@ addendum; an invalid value or unknown key under `hookrelay.retention` stops star
 
 ## Build and verification
 
-Every Gradle command runs through the committed Wrapper from `backend/` (Gradle 9.9.3, checksum
+Every Gradle command runs through the committed Wrapper from `backend/` (Gradle 9.9.4, checksum
 pinned in `gradle-wrapper.properties`); never use a `gradle` from your `PATH`. If the launcher
 files are missing, `./backend/generate-wrapper.sh` (or `generate-wrapper.ps1`) generates them with
-the pinned `gradle:9.9.3-jdk25` image and verifies the Wrapper JAR checksum. Build on JDK 25;
+the pinned `gradle:9.9.4-jdk25` image and verifies the Wrapper JAR checksum. Build on JDK 25;
 `./gradlew check` needs Docker (Testcontainers). Workstation notes, including TLS-intercepting
 proxies, are in [`docs/development/local-environment.md`](docs/development/local-environment.md);
 the test harness is described in [`docs/testing.md`](docs/testing.md) and ADR-014.

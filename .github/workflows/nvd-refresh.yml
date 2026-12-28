@@ -31,7 +31,7 @@ jobs:
       - name: Verify Wrapper JAR against Gradle's published checksum
         shell: bash
         run: |
-          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.3-wrapper.jar.sha256)
+          expected=$(curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-9.9.4-wrapper.jar.sha256)
           printf '%s  backend/gradle/wrapper/gradle-wrapper.jar\n' "$expected" | sha256sum --check
       - name: Restore the Gradle dependency cache (downloaded modules only)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

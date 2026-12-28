@@ -2770,6 +2770,44 @@ reports three, the same before and after this upgrade: `guava` 33.7.1-jre (CVE-2
 Gradle plugins, not from Spring Boot, and are not in the application or its image. Their handling is a
 separate change.
 
+## Gradle 9.9.4 - 2026-12-28 (two Gradle security advisories)
+
+Security upgrade of the build tool from Gradle 9.9.3 to 9.9.4 (AGENTS.md sections 2.2 and 5). It replaces the
+Gradle half of Dependabot #201, which changed only `gradle-wrapper.properties`. Nothing of it is in a HookRelay
+image or release artefact except through the build itself.
+
+| Advisory (published 2026-12-10) | Severity | Subject | Does it apply to this build |
+|---|---|---|---|
+| [GHSA-586q-8676-p43g](https://github.com/gradle/gradle/security/advisories/GHSA-586q-8676-p43g) | Critical | A plugin descriptor in any jar on the classpath of precompiled Kotlin script plugins runs code in the build | No: there is no `buildSrc`, no included build and no `kotlin-dsl` plugin; the advisory excludes ordinary `build.gradle.kts` scripts |
+| [GHSA-882j-w269-vr32](https://github.com/gradle/gradle/security/advisories/GHSA-882j-w269-vr32) | High | `includeModule` treats its arguments as regular expressions | No: `settings.gradle.kts` filters no repository |
+
+Neither is reachable today; the upgrade keeps it that way if the build changes. The release also updates Gradle's own
+Commons Codec, MINA SSHD and dd-plist for published advisories.
+
+| Item (AGENTS.md section 2.2) | Record |
+|---|---|
+| Links | [Release notes](https://docs.gradle.org/9.9.4/release-notes.html), [compatibility](https://docs.gradle.org/9.9.4/userguide/compatibility.html) (runs on Java 25), [upgrade guide](https://docs.gradle.org/9.9.4/userguide/upgrading_version_9.html) (no change for 9.9.x) |
+| Distribution | `gradle-9.9.4-bin.zip`, SHA-256 `b2e94884…9f9b`: the same value from downloads.gradle.org, from the GitHub release page and from GitHub's asset digest. `gradle-9.9.4-src.zip` in the verification metadata was compared in the same way |
+| Wrapper JAR | unchanged: 9.9.3 and 9.9.4 publish the same SHA-256 (`621008af…daf8`), equal to the committed file |
+| Pins moved | `gradle-wrapper.properties`, both `generate-wrapper` scripts, the checksum URL of ten workflow steps, the verification metadata's source archive, AGENTS.md and the documentation |
+| Lock files | unchanged; `--write-verification-metadata sha256 help` adds nothing |
+
+Verification (2026-12-28, macOS arm64, Temurin 25.0.5+8, Docker Engine 29.9.3):
+
+| Command | Result |
+|---|---|
+| `./gradlew --no-daemon --no-build-cache clean check bootJar cyclonedxBom` | passed: `test` 5,417 and `e2eTest` 51 tests, no failure, error or skip |
+| `./gradlew dependencyCheckAnalyze` (13.0.0) on an NVD database built on this workstation the same day | passed: nothing at CVSS 7.0 or above without an existing suppression |
+| `scripts/verify-dependency-provenance.py` (`fetch` through `curl`, as in the earlier reviews) | 1,315 of 1,315 artifacts match |
+| `check-stack-versions.py`, `check-image-pins.py`, `check-dependency-records.py` | exit 0 |
+
+Not verified here: the image build, whose build stage downloads Gradle in the container (this network replaces
+TLS certificates), and `generate-wrapper.sh` for the same reason. CI builds the image.
+
+Observation, not changed here: two entries of `dependency-check-suppressions.xml` say that Gradle bundles Kotlin
+1.9.10. The two suppressed files, `kotlin-stdlib-jdk7` and `-jdk8` 1.9.10, come from the plugin classpath
+(`buildscript-gradle.lockfile`); Gradle 9.9.3 and 9.9.4 bundle Kotlin 2.4.21. The reason needs a correction at the next review.
+
 ## Image and npm advisories of 2026-12-26
 
 Triggered by the `image-scans` and documentation-site jobs of `Verify`, red on `main` since 2026-12-21
