@@ -158,7 +158,9 @@ addresses above; change both together (`scripts/verify-compose-prod.py` checks t
 - Docker Engine 28 or later is load-bearing: Docker's own rules (raw `PREROUTING` and
   `DOCKER-INTERNAL`) drop connections that a neighbour on the host's network routes directly to a
   container address on `hr-egress`, `hr-edge` or `hr-data`; the host policy does not repeat that
-  (verified in review with Engine 29.10.1).
+  (verified in review with Engine 29.10.1). Since Engine 28.2 the raw rules also drop connections from
+  another bridge to a container of `hr-kc-egress` or `hr-alert-egress`, before the policy's own drop and
+  its counter (seen on the beta host with 29.10.1 on 2026-12-28); `verify-egress.sh` accepts either, and says which one it was.
 - The systemd unit loads the policy before the network comes up and before Docker; the drop-in makes
   Docker refuse to start while the table is missing. `systemctl stop hookrelay-egress` removes the
   policy (Docker keeps running): in production that is a security incident to record.

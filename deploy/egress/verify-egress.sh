@@ -26,7 +26,8 @@
 #     RabbitMQ on data (dropped and counted), and without the SMTP overlay it has no route out. With
 #     the overlay (KEYCLOAK_SMTP_ENABLED=true, Resend's relay): a throwaway container at 172.32.0.99
 #     reaches nothing, and a throwaway container on the egress network gets no answer from
-#     172.32.0.30:443; Keycloak itself reaches KEYCLOAK_SMTP_HOST on port 465 of deploy/.env.prod
+#     172.32.0.30:443 (dropped by the policy or, before it, by Docker's rule for direct access);
+#     Keycloak itself reaches KEYCLOAK_SMTP_HOST on port 465 of deploy/.env.prod
 #     (HOOKRELAY_ENV_FILE; a TCP connection only, no TLS and no credential), while 443, 25, 587, 2465
 #     and 2587 of a public address and 465 of the metadata or a private address are each dropped (no
 #     answer: timeout's exit status 124, never a refusal) with kc_egress_denied growing for each;
@@ -48,14 +49,15 @@
 #     without it no HTTPS at all; a throwaway container on obs (172.33.0.99) and on
 #     edge reaches none of the three, and one on the egress network (172.28.0.99) gets no answer from
 #     Prometheus's 172.33.0.10:443 nor (when the network exists) Alertmanager's 172.34.0.20:443; the
-#     counters obs_denied, alert_egress_denied, edge_denied and data_denied grow;
+#     counters obs_denied, alert_egress_denied, edge_denied and data_denied grow (into Alertmanager's
+#     172.34.0.20, Docker's rule for direct access may drop the packets first: expect_inbound_drop);
 #   - Caddy's ports must be published on IPv4 only, and nothing may answer on [::1]:80 or :443 (no
 #     Docker listener on IPv6, the path that would bypass Docker's DNAT);
 #   - the restore network (scripts/backup/restore-network.sh, bridge hr-restore, 172.35.0.0/24): a
 #     throwaway network of the same name and subnet, joined by a container at 172.35.0.99, must reach
 #     neither the metadata address, a private address, the platform address nor a public address on a
 #     port other than 443, and restore_denied must grow; nor, while the monitoring runs, Prometheus's
-#     172.33.0.10:443 or Alertmanager's 172.34.0.20:443 (obs_denied and alert_egress_denied grow);
+#     172.33.0.10:443 or Alertmanager's 172.34.0.20:443 (obs_denied grows, and alert_egress_denied or Docker's rule);
 #     skipped (NOT VERIFIED) while a restore or drill has the network;
 #   - edge admission (HOOKRELAY_EDGE_SOURCES_V4): when the edge source set is filled, chain
 #     edge_admission must jump to edge_sources_only, and a client outside the set (a throwaway
@@ -304,6 +306,39 @@ expect_growth() { # counter, before, minimum
 		failed "$1 grew by $(( ${after:-0} - ${2:-0} )), expected at least $3"
 	fi
 }
+# Docker drops a connection that another bridge routes directly to a container of a network in its nat
+# gateway mode in raw PREROUTING (since Engine 28.2; internal networks get no such rule), before the
+# policy's forward chain. Prints the packets of that rule: "DROP ... !<bridge> * 0.0.0.0/0 <address>",
+# or nothing when the rules cannot be read: an unread count is not 0, or older packets would look new.
+docker_direct_drops() { # address bridge -> packets
+	local listing
+	listing=$(iptables -w 5 -t raw -vxnL PREROUTING 2>/dev/null) || return 1
+	awk -v address="$1" -v bridge="!$2" 'NF == 9 && $3 == "DROP" && $6 == bridge && $9 == address { packets += $1 } END { print packets + 0 }' <<<"$listing"
+}
+# A connection into a bridge from another one, which the probe already saw blocked: who dropped it? The
+# policy's counter, or Docker's rule for exactly this address. The second leaves the policy's own drop
+# unreached, so the loaded forward chain must then still hold it, with no accept or jump before it.
+expect_inbound_drop() { # counter, before, address, bridge, Docker's packets before
+	local after docker_after
+	after=$(counter "$1")
+	docker_after=$(docker_direct_drops "$3" "$4")
+	if [ $(( ${after:-0} - ${2:-0} )) -ge 1 ]; then
+		pass "$1 grew by $(( ${after:-0} - ${2:-0} ))"
+	elif [ -z "$5" ] || [ -z "$docker_after" ]; then
+		failed "$1 grew by 0, expected at least 1, and Docker's raw PREROUTING rules cannot be read (iptables)"
+	elif [ $(( docker_after - $5 )) -lt 1 ]; then
+		failed "$1 grew by 0, expected at least 1, and Docker's rule for $3 dropped nothing either"
+	elif nft list chain inet hookrelay_egress forward 2>/dev/null |
+		awk -v drop="oifname \"$4\" ct state new counter name \"$1\" drop" '
+			{ sub(/^[ \t]+/, "") }
+			$0 == drop { found = 1 }
+			!found && /(^| )(accept|return|jump|goto)( |$)/ { bypassed = 1 }
+			END { exit !(found && !bypassed) }'; then
+		pass "Docker's raw PREROUTING rule dropped $(( docker_after - $5 )) packet(s) to $3 before the policy; the policy's own drop into $4 is loaded ($1 +0)"
+	else
+		failed "Docker's rule dropped the packets to $3, but the policy's own drop into $4 ($1) is not in the loaded forward chain, or an accept or jump comes before it"
+	fi
+}
 
 if [ -n "$backend" ]; then
 	data_before=$(counter data_denied)
@@ -405,10 +440,11 @@ if [ -n "$backend" ]; then
 			# backend's network out. Keycloak listens on no port 443, so an answer (refused) means the
 			# packet got through.
 			kc_before=$(counter kc_egress_denied)
+			kc_docker_before=$(docker_direct_drops 172.32.0.30 hr-kc-egress)
 			kc_inbound_output=$(probe_from "$network" 172.28.0.99 172.32.0.30:443)
 			echo "kc-egress inbound probe results (from egress 172.28.0.99): $kc_inbound_output"
 			expect_blocked "$kc_inbound_output" "egress into kc-egress" 172.32.0.30:443
-			expect_growth kc_egress_denied "$kc_before" 1
+			expect_inbound_drop kc_egress_denied "$kc_before" 172.32.0.30 hr-kc-egress "$kc_docker_before"
 		fi
 		if keycloak_on_network "$keycloak" "${project}_kc-egress"; then
 			# Keycloak's own SMTP path: its relay on 465, and nothing else (decision D-A19: no 587).
@@ -684,6 +720,7 @@ if [ -n "$prometheus" ]; then
 	# so an answer (refused) means the packet got through.
 	obs_before=$(counter obs_denied)
 	alert_before=$(counter alert_egress_denied)
+	alert_docker_before=$(docker_direct_drops 172.34.0.20 hr-alert-egress)
 	candidates=(172.33.0.10:443)
 	if docker network inspect "${project}_alert-egress" >/dev/null 2>&1; then candidates+=(172.34.0.20:443); fi
 	monitoring_inbound_targets "${candidates[@]}"
@@ -694,7 +731,7 @@ if [ -n "$prometheus" ]; then
 		expect_blocked "$monitoring_inbound" "egress into the monitoring networks" "${inbound_targets[@]}"
 	fi
 	case " ${inbound_targets[*]} " in *" 172.33.0.10:443 "*) expect_growth obs_denied "$obs_before" 1 ;; esac
-	case " ${inbound_targets[*]} " in *" 172.34.0.20:443 "*) expect_growth alert_egress_denied "$alert_before" 1 ;; esac
+	case " ${inbound_targets[*]} " in *" 172.34.0.20:443 "*) expect_inbound_drop alert_egress_denied "$alert_before" 172.34.0.20 hr-alert-egress "$alert_docker_before" ;; esac
 else
 	echo "[NOT VERIFIED] the monitoring rules (ADR-040): no running prometheus in Compose project $project"
 fi
@@ -800,6 +837,7 @@ elif create_restore_network; then
 	fi
 	obs_before=$(counter obs_denied)
 	alert_before=$(counter alert_egress_denied)
+	alert_docker_before=$(docker_direct_drops 172.34.0.20 hr-alert-egress)
 	restore_output=$(probe_from "$restore_network" 172.35.0.99 169.254.169.254:443 10.0.0.1:443 168.63.129.16:80 1.1.1.1:80 \
 		"${restore_inbound[@]}")
 	echo "restore network probe results (from 172.35.0.99): $restore_output"
@@ -807,7 +845,7 @@ elif create_restore_network; then
 		"${restore_inbound[@]}"
 	expect_growth restore_denied "$restore_before" 4
 	case " ${restore_inbound[*]} " in *" 172.33.0.10:443 "*) expect_growth obs_denied "$obs_before" 1 ;; esac
-	case " ${restore_inbound[*]} " in *" 172.34.0.20:443 "*) expect_growth alert_egress_denied "$alert_before" 1 ;; esac
+	case " ${restore_inbound[*]} " in *" 172.34.0.20:443 "*) expect_inbound_drop alert_egress_denied "$alert_before" 172.34.0.20 hr-alert-egress "$alert_docker_before" ;; esac
 	remove_restore_network
 else
 	failed "cannot create the restore network $restore_network to probe $restore_bridge"
