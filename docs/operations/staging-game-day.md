@@ -10,12 +10,16 @@ R9.1 hand to staging (S-A1 to S-A5 on the Compose stack and G-A1 to G-A4,
 and how the evidence file `docs/verification/GAME_DAY_<date>.md` is written from the
 [template](../verification/game-day-template.md).
 
-**Status (2026-12-28): game day 4 is being prepared; it has not run.** Its candidate is **v0.4.3** and
-its N-1 is **v0.4.2** ("Game day 4" below: preconditions). The exercises are named GD-1 to GD-7 in every
+**Status (2026-12-29): game day 4 has not run, and it does not start on v0.4.3.** The load trial ran once,
+on 2026-12-28 with v0.4.3 ([LOAD_TRIAL_2026-12-28.md](../verification/LOAD_TRIAL_2026-12-28.md)): 20 events per
+second passed part 1, but one retry gap closed the start gate (PD-7). `R9.2-GD3-C5A-GAPS` is fixed first, in a
+new release with a new trial. Until a reviewed change names that release, the texts below keep the planned
+pair, candidate **v0.4.3** and N-1 **v0.4.2** ("Game day 4" below: preconditions).
+The exercises are named GD-1 to GD-7 in every
 run; "GD-4" is always the restore exercise, never the fourth game day. The maintainer accepted eight
 decisions for it on 2026-12-28 (PD-1 to PD-8): sections 1 to 13 state them as rules, and
 [section 14](#14-decisions-for-game-day-4-accepted) gives the reasons. The load itself is registered only after the load
-trial (PD-5). Game day 3
+trial (PD-5); the maintainer has not decided it yet. Game day 3
 ran on 2026-12-26 and 27 with v0.4.1 under P11 and failed: criteria 1 (`R9.2-GD3-GD1-POOL`), 5
 (`R9.2-GD3-C5A-GAPS`), 9 (unfixed blocking deviation `R9.2-V12` / `R9.2-GD3-GA2-ADMIN-URL`; log
 attested and signed under P4) and 13 (open defects) failed; criteria 2, 3, 4, 6, 7 (Option A,
@@ -45,7 +49,8 @@ Production defaults do not change. Phases b and c keep their injections and tena
 second, from a second generator; phase c's drain starts smaller. Every other criterion, bound, C3,
 P7 and P11 are unchanged, and the earlier records keep their verdicts.
 
-**Game day 4.** The candidate is **v0.4.3** (`65194f8df59c4786439733ace07385b94a91750b`, the commit its
+**Game day 4.** The planned candidate, on which the game day does not start (precondition 10), is
+**v0.4.3** (`65194f8df59c4786439733ace07385b94a91750b`, the commit its
 annotated tag points to), with fixes for most of game day 3's defects; its
 [release notes](../release-notes/v0.4.3.md) say which, and that none of them has been tried on staging.
 `R9.2-GD3-C5A-GAPS` is **not** fixed. Its N-1, the rollback release of GD-6, is **v0.4.2**
@@ -111,7 +116,7 @@ preconditions, each recorded in the evidence file before slot 1:
    | Left over | Consequence for this run |
    |---|---|
    | the four deactivated organizations with nine endpoints (`c-hold-1` to `c-hold-4` disabled) and no active API key | `organizations` holds each `gd-tenant-*` name twice (GD-4 step 0); GD-6's re-encryption also counts the nine old endpoints; `gd-owner` sees only the new organizations |
-   | about 1,200 dead letters in the old organizations | `HookRelayDeadLetterAge` (`info`, older than one day) is expected to be `firing` from the first session on: section 6 names it as the one exception (PD-8). SQL counts without a start time include them |
+   | about 1,200 dead letters in the old organizations, and about 1,200 of game day 2 (the load trial counted 2,419 older than one day) | `HookRelayDeadLetterAge` (`info`, older than one day) is expected to be `firing` from the first session on: section 6 names it as the one exception (PD-8). SQL counts without a start time include them |
    | the restored volume `hookrelay-prod_postgres_data-20261227T090556Z`, which `HOOKRELAY_PG_VOLUME` names | it is GD-4's **starting** volume; the volume `hookrelay-prod_postgres_data` no longer exists |
    | the database cluster on timeline 2, and the used restore point name `gd4-tb` | GD-4 lands on timeline 3 and uses the new name `gd4-tb-r2` |
    | `SIGNING_KEY_VERSION=v3` and an empty decryption key ring (`v1` and `v2` are in escrow) | GD-6 rotates `v3` to `v4` |
@@ -126,7 +131,15 @@ preconditions, each recorded in the evidence file before slot 1:
       in a new release with a new trial.
 
     The trial's numbers are not evidence for any criterion.
-11. **Game day 3's hold level (PD-1).** C1's new hold level `H` (section 2) was accepted on the condition
+
+    *State (2026-12-29): not met.* The trial of 2026-12-28 on v0.4.3
+    ([LOAD_TRIAL_2026-12-28.md](../verification/LOAD_TRIAL_2026-12-28.md)) passed part 1 at 20 events per second. Part 2
+    at that level had `counted_outside` `1` and `verdict_from_export` `FAIL`, so the gate is closed. The load is
+    not registered. The new release needs its own trial.
+11. **Game day 3's hold level (PD-1): done.** Read on 2026-12-28 at 16:07:36Z: `samples 120`, `S 1.05`, `H 41`.
+    `H` is above 20 rows, so the cap would have applied to game day 3 and its level would have been `S`. The
+    condition of PD-1 is met ([record](../verification/LOAD_TRIAL_2026-12-28.md); the trial's own steady state
+    had `H` 4.0). What was asked for: C1's new hold level `H` (section 2) was accepted on the condition
     that the level game day 3 would have had is computed and recorded first. It changes no verdict of game
     day 3. On the host (root, helpers of staging-deployment.md section 2), read-only, from Prometheus's own
     data; it keeps 15 days, so run this **before 2027-01-10**:
@@ -2865,8 +2878,8 @@ game day; that is possible only for the rules with a live trigger above: record 
   | R9.2-D2 | Caddy answers a body-less `503` without `Retry-After` once the backend's readiness fails, instead of the API's problem response (P2); GD-2's edge samples are its evidence | R8.3 | no (criterion 3 is judged at the backend listener) | fixed since v0.4.1; confirmed in game day 3's GD-2 (9,267 of 9,267 edge samples) |
   | R9.2-D3 | `restore-from-backup.md` gives no restore command and no repository script restores into a persisted volume or to a named restore point (P9, C7) | R8.5 / R8.6 | yes for GD-4 | fixed: pull request #97, merged 2026-12-12 (`restore-host.sh`, `restore-point.sh`, the runbook); first run on a host in game day 3's GD-4: PASS, with the restore point taken while the writers were stopped |
   | R9.2-GD2-SAMPLER | Found on game day 2 (2026-12-14, deviation R9.2-V-GD2-SAMPLER): the backend sampler of section 3 printed the next `== path` marker on the line of a health body without a line feed, so its parser reported the last response's status as `readiness=`, `liveness=none` and no metrics | R9.2 | no (game day 2 kept its independent observation) | fixed by the pull request that adds `scripts/test_game_day_sampler.py` (an `echo` after each body); re-run at the start of game day 3: the codes matched |
-  | R9.2-GD3-GD1-POOL | Game day 3, GD-1 after T1 and GD-3 phase b: requests queued on the project's rate-limit row behind slow commits and used up the connection pool; 8 and 115 answers `503` | R5 | yes for GD-1 | changed in v0.4.3 (pull request #234: the rate-limit write no longer waits for the disk, and readiness no longer needs a pooled connection; pull request #236: PostgreSQL writes less often); not tried on staging, and v0.4.3's notes say that some `503`s remain possible when the disk is at its limit. Re-run: the load trial, then GD-1 and GD-3 |
-  | R9.2-GD3-C5A-GAPS | Game day 3, GD-3 phase a: 27 retry gaps outside D-04 of class `other`; lateness p99 3.4 s | R3 | yes, for criterion 13, until a game day's GD-3 has no counted gap (PD-7, 2026-12-28; game day 3's record had it as not blocking) | **open, not fixed in v0.4.3**; the load trial's part 2 is the start gate (precondition 10) |
+  | R9.2-GD3-GD1-POOL | Game day 3, GD-1 after T1 and GD-3 phase b: requests queued on the project's rate-limit row behind slow commits and used up the connection pool; 8 and 115 answers `503` | R5 | yes for GD-1 | changed in v0.4.3 (pull request #234: the rate-limit write no longer waits for the disk, and readiness no longer needs a pooled connection; pull request #236: PostgreSQL writes less often); v0.4.3's notes say that some `503`s remain possible when the disk is at its limit. The load trial of 2026-12-28 had no refused request and no pool timeout at 20 events per second; it is not evidence for a criterion. Re-run: the next load trial, then GD-1 and GD-3 |
+  | R9.2-GD3-C5A-GAPS | Game day 3, GD-3 phase a: 27 retry gaps outside D-04 of class `other`; lateness p99 3.4 s | R3 | yes, for criterion 13, until a game day's GD-3 has no counted gap (PD-7, 2026-12-28; game day 3's record had it as not blocking) | **open, not fixed in v0.4.3**; the load trial's part 2 is the start gate (precondition 10). On 2026-12-28 it had one counted gap at 20 events per second (class `other`, 1.308 s late) and closed the gate: fix in a new release, then a new trial |
   | R9.2-GD3-GD4-RP-TIMEOUT | Game day 3, GD-4 step 4: `restore-point.sh` got no restore point in five attempts at 20 events per second, and writers were answered `503` | R8.5 | yes for GD-4 | fixed in v0.4.3 (pull request #236); not tried on staging. Re-run: GD-4 step 4 |
   | R9.2-GD3-GA2-ADMIN-URL | Game day 3, G-A2: the admin console sent its sign-in to the public host, where realm `master` is `404` | A.1 / R8.3a | yes for G-A2 | fixed in v0.4.3 (pull request #236), after the manual step of precondition 7; checked locally only. Re-run: G-A2 |
   | R9.2-GD3-SA4-SCRIPT | Game day 3, S-A4: `gd-browser.py sa4-remove` read the audit page before its rows were shown | R9.2 | no | fixed in v0.4.3 (pull request #236): it waits for the rows and for the not-found page. Re-run: S-A4 |
@@ -3036,13 +3049,13 @@ says what to record when the backend fetches no keys (section 8).
 
 | ID | Decision | Status | In force in |
 |---|---|---|---|
-| PD-1 | C1's hold level is `H`, capped at 20 rows; time bound unchanged | Accepted (maintainer, 2026-12-28), on the condition of precondition 11 | C1 (section 2); sections 3, 4, 6; GD-1; precondition 11 |
+| PD-1 | C1's hold level is `H`, capped at 20 rows; time bound unchanged | Accepted (maintainer, 2026-12-28), on the condition of precondition 11, met on 2026-12-28 | C1 (section 2); sections 3, 4, 6; GD-1; precondition 11 |
 | PD-2 | After GD-1's stop, GD-2 may start by rule; the stop and the FAIL stay | Accepted (maintainer, 2026-12-28) | RS-16 (section 1); GD-1, stop conditions |
 | PD-3 | At most three `restore-point.sh` commands; no automatic fallback | Accepted (maintainer, 2026-12-28) | RS-9 (section 1); GD-4 step 4 and stop conditions |
 | PD-4 | S-A4 is proved by this run's own audit entries, seen in the dashboard | Accepted (maintainer, 2026-12-28) | S-A4 (section 8) |
 | PD-5 | The load is registered after the load trial | Accepted (maintainer, 2026-12-28); the value is **to be registered** | section 3, "Registered load"; precondition 10 |
 | PD-6 | The email record of v0.4.1 counts in part; steps 3, 4, 5 and 9 are repeated | Accepted (maintainer, 2026-12-28) | precondition 3; P7 (section 2) |
-| PD-7 | `R9.2-GD3-C5A-GAPS`: the trial's whole C5a verdict is the start gate; the defect is blocking | Accepted (maintainer, 2026-12-28) | precondition 10; section 10, defects |
+| PD-7 | `R9.2-GD3-C5A-GAPS`: the trial's whole C5a verdict is the start gate; the defect is blocking | Accepted (maintainer, 2026-12-28); the gate is **closed** for v0.4.3 since the trial of that day | precondition 10; section 10, defects |
 | PD-8 | `HookRelayDeadLetterAge` from old dead letters is the one named exception | Accepted (maintainer, 2026-12-28) | section 6 |
 
 **PD-1, why.** In game day 3 the backlog fell from 17,774 rows to 2 in about 85 s (bound 101.2 s). Then blips

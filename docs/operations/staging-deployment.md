@@ -243,7 +243,7 @@ full commit its annotated tag points to:
 | v0.4.0 | `f890e6faef2fa1ca288ef735437facb7d923c0c1` | the first release with transactional email (rule CFG-21: a console needs email); N-1 of game day 3: the merge commit of pull request #133 on `main`. Not a game-day candidate itself: its N-1, v0.3.2, has no email, and v0.4.0's notes forbid that image rollback on a console host ("Going back to v0.3.x"); the runner warns for such a pair |
 | v0.4.1 | `3a9a89e4cfa2caef36c472343b0e2232d67812ef` | game day 3's candidate: the commit its annotated tag points to |
 | v0.4.2 | `bc62781cbc9cf780bc4aefd88d66924824995280` | N-1 of the game day after game day 3: the commit its annotated tag points to. Staging never ran it: `--upgrade` moves v0.4.1 to v0.4.3 directly |
-| v0.4.3 | `65194f8df59c4786439733ace07385b94a91750b` | the candidate of the game day after game day 3: the commit its annotated tag points to |
+| v0.4.3 | `65194f8df59c4786439733ace07385b94a91750b` | planned as the candidate of the game day after game day 3; the load trial of 2026-12-28 ran on it and closed the start gate, so the game day does not start on it ([record](../verification/LOAD_TRIAL_2026-12-28.md)): the commit its annotated tag points to |
 
 It refuses an `RC` or `N1` outside the table, an `N1` other than the entry right before `RC`, and a
 tag that GitHub resolves to another commit than its entry (the tag-move protection: sections 3 and
