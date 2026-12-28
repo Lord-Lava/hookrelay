@@ -1316,7 +1316,7 @@ the pinned browser image. No update fixes an advisory; GitHub and OSV list none 
 
 | Package | Previous | New | Published | What changes |
 |---|---|---|---|---|
-| `lucide-react` | 1.89.0 | 1.96.0 | 2026-12-23 | New icons and seven redrawn ones, none of which the dashboard imports. The base component is the same apart from the version comment; `toKebabCase` now leaves names that are already in kebab case alone. Same licence file, peer range and publisher (GitHub Actions, with provenance); no dependency, no install script |
+| `lucide-react` | 1.89.0 | 1.96.0 | 2026-12-23 | New icons and eight changed ones, none of which the dashboard imports. The base component is the same apart from the version comment; `toKebabCase` now leaves names that are already in kebab case alone. Same licence file, peer range and publisher (GitHub Actions, with provenance); no dependency, no install script |
 | `@types/node` | 26.6.11 | 26.6.12 | 2026-12-10 | Types only; both sites already use this version |
 | `@types/react` | 19.3.3 | 19.3.4 | 2026-12-14 | Types only |
 
