@@ -321,24 +321,28 @@ class InboundDropTest(unittest.TestCase):
     ADDRESS, BRIDGE, COUNTER = '172.34.0.20', 'hr-alert-egress', 'alert_egress_denied'
     HEADER = ('Chain PREROUTING (policy ACCEPT 0 packets, 0 bytes)\n'
               '    pkts      bytes target     prot opt in     out     source               destination\n')
+    # As nft lists the chain: the hook line's "policy accept;" is no rule, and what follows the drop is moot.
+    CHAIN_HEAD = '\t\ttype filter hook forward priority -10; policy accept;\n'
+    CHAIN_TAIL = '\t\tiifname "hr-egress" jump from_egress\n'
     POLICY_DROP = '\t\toifname "hr-alert-egress" ct state new counter name "alert_egress_denied" drop\n'
 
     @staticmethod
     def rule(packets, bridge='!hr-alert-egress', address='172.34.0.20', target='DROP', extra=''):
         return f'{packets:8d} {packets * 60:10d} {target}       0    --  {bridge} *       0.0.0.0/0            {address}{extra}\n'
 
-    def run_functions(self, body, listing='', forward=POLICY_DROP, counter=7, iptables_status=0):
+    def run_functions(self, body, listing='', forward=POLICY_DROP, counter=7, iptables_status=0, nft_status=0):
         names = ('counter', 'docker_direct_drops', 'expect_inbound_drop')
         with tempfile.TemporaryDirectory() as scratch:
             rules, chain = Path(scratch) / 'rules', Path(scratch) / 'chain'
             rules.write_text(self.HEADER + listing)
-            chain.write_text('\tchain forward {\n' + forward + '\t}\n')
+            chain.write_text('\tchain forward {\n' + self.CHAIN_HEAD + forward + self.CHAIN_TAIL + '\t}\n')
             fakes = ('failures=0\npass() { echo "[PASS] $*"; }\n'
                      'failed() { echo "[FAIL] $*"; failures=$((failures + 1)); }\n'
                      f'iptables() {{ [ "$*" = "-w 5 -t raw -vxnL PREROUTING" ] || return 64; cat "$RULES"; return {iptables_status}; }}\n'
                      'nft() {\n  case "$*" in\n'
                      f'  "list counter inet hookrelay_egress {self.COUNTER}") echo "packets {counter} bytes 0" ;;\n'
-                     '  "list chain inet hookrelay_egress forward") cat "$CHAIN" ;;\n  *) return 64 ;;\n  esac\n}\n')
+                     f'  "list chain inet hookrelay_egress forward") cat "$CHAIN"; return {nft_status} ;;\n'
+                     '  *) return 64 ;;\n  esac\n}\n')
             script = 'set -uo pipefail\n' + fakes + '\n'.join(shell_function(name) for name in names) + '\n' + body
             result = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=30, check=False,
                                     env={'PATH': '/usr/bin:/bin', 'RULES': str(rules), 'CHAIN': str(chain)})
@@ -347,7 +351,7 @@ class InboundDropTest(unittest.TestCase):
 
     def verdict(self, before, docker_before, **state):
         return self.run_functions(f'expect_inbound_drop {self.COUNTER} {before} {self.ADDRESS} {self.BRIDGE} '
-                                  f'{docker_before}; echo failures=$failures', **state)
+                                  f'"{docker_before}"; echo failures=$failures', **state)
 
     def test_givenThePolicyCountedTheDrop_whenJudged_thenPassed(self):
         # When: the counter went from 6 to 7, with no rule of Docker
@@ -369,7 +373,6 @@ class InboundDropTest(unittest.TestCase):
         cases = {
             'no rule of Docker': {},
             "Docker's rule did not grow": {'listing': self.rule(8)},
-            'the rules cannot be read': {'iptables_status': 4},
         }
         for label, state in cases.items():
             with self.subTest(label):
@@ -380,12 +383,39 @@ class InboundDropTest(unittest.TestCase):
                 self.assertIn('[FAIL] alert_egress_denied grew by 0', output)
                 self.assertIn('failures=1', output)
 
-    def test_givenDockersDropAndNoPolicyDrop_whenJudged_thenFailed(self):
-        # Given: the policy without its inbound drop, or with another bridge's only
-        for label, forward in (('no drop', ''), ('another bridge', self.POLICY_DROP.replace('hr-alert-egress', 'hr-obs'))):
+    def test_givenDockersRulesUnreadableBeforeOrAfter_whenJudged_thenFailed(self):
+        # Given: old packets in Docker's rule, which an unread count taken as 0 would report as new ones
+        for label, docker_before, state in (('before', '', {}), ('after', 8, {'iptables_status': 4})):
             with self.subTest(label):
                 # When
-                output = self.verdict(7, 0, listing=self.rule(4), forward=forward)
+                output = self.verdict(7, docker_before, listing=self.rule(16), **state)
+
+                # Then
+                self.assertIn("Docker's raw PREROUTING rules cannot be read", output)
+                self.assertIn('failures=1', output)
+
+    def test_givenUnreadableRules_whenDockersPacketsRead_thenNothingPrinted(self):
+        # When
+        output = self.run_functions(f'docker_direct_drops {self.ADDRESS} {self.BRIDGE} || echo status=$?',
+                                    listing=self.rule(16), iptables_status=4)
+
+        # Then
+        self.assertEqual('status=1', output.strip())
+
+    def test_givenDockersDropAndNoPolicyDrop_whenJudged_thenFailed(self):
+        # Given: the policy without its inbound drop, with another bridge's only, with rules before it that
+        # let the packets past it, or not readable
+        cases = {
+            'no drop': {'forward': ''},
+            'another bridge': {'forward': self.POLICY_DROP.replace('hr-alert-egress', 'hr-obs')},
+            'an accept before it': {'forward': '\t\ttcp dport 443 accept\n' + self.POLICY_DROP},
+            'a jump before it': {'forward': '\t\tiifname "hr-egress" jump from_egress\n' + self.POLICY_DROP},
+            'nft fails': {'nft_status': 1},
+        }
+        for label, state in cases.items():
+            with self.subTest(label):
+                # When
+                output = self.verdict(7, 0, listing=self.rule(4), **state)
 
                 # Then
                 self.assertIn('is not in the loaded forward chain', output)

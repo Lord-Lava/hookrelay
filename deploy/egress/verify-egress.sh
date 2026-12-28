@@ -307,28 +307,36 @@ expect_growth() { # counter, before, minimum
 	fi
 }
 # Docker drops a connection that another bridge routes directly to a container of a network in its nat
-# gateway mode in raw PREROUTING (since Engine 29; internal networks get no such rule), before the
-# policy's forward chain. Prints the packets of that rule: "DROP ... !<bridge> * 0.0.0.0/0 <address>".
+# gateway mode in raw PREROUTING (since Engine 28.2; internal networks get no such rule), before the
+# policy's forward chain. Prints the packets of that rule: "DROP ... !<bridge> * 0.0.0.0/0 <address>",
+# or nothing when the rules cannot be read: an unread count is not 0, or older packets would look new.
 docker_direct_drops() { # address bridge -> packets
-	iptables -w 5 -t raw -vxnL PREROUTING 2>/dev/null |
-		awk -v address="$1" -v bridge="!$2" 'NF == 9 && $3 == "DROP" && $6 == bridge && $9 == address { packets += $1 } END { print packets + 0 }'
+	local listing
+	listing=$(iptables -w 5 -t raw -vxnL PREROUTING 2>/dev/null) || return 1
+	awk -v address="$1" -v bridge="!$2" 'NF == 9 && $3 == "DROP" && $6 == bridge && $9 == address { packets += $1 } END { print packets + 0 }' <<<"$listing"
 }
 # A connection into a bridge from another one, which the probe already saw blocked: who dropped it? The
 # policy's counter, or Docker's rule for exactly this address. The second leaves the policy's own drop
-# unreached, so the loaded forward chain must then still hold it.
+# unreached, so the loaded forward chain must then still hold it, with no accept or jump before it.
 expect_inbound_drop() { # counter, before, address, bridge, Docker's packets before
 	local after docker_after
 	after=$(counter "$1")
 	docker_after=$(docker_direct_drops "$3" "$4")
 	if [ $(( ${after:-0} - ${2:-0} )) -ge 1 ]; then
 		pass "$1 grew by $(( ${after:-0} - ${2:-0} ))"
-	elif [ $(( docker_after - ${5:-0} )) -lt 1 ]; then
+	elif [ -z "$5" ] || [ -z "$docker_after" ]; then
+		failed "$1 grew by 0, expected at least 1, and Docker's raw PREROUTING rules cannot be read (iptables)"
+	elif [ $(( docker_after - $5 )) -lt 1 ]; then
 		failed "$1 grew by 0, expected at least 1, and Docker's rule for $3 dropped nothing either"
 	elif nft list chain inet hookrelay_egress forward 2>/dev/null |
-		grep -E "^[[:space:]]*oifname \"$4\" ct state new counter name \"$1\" drop\$" >/dev/null; then
-		pass "Docker's raw PREROUTING rule dropped $(( docker_after - ${5:-0} )) packet(s) to $3 before the policy; the policy's own drop into $4 is loaded ($1 +0)"
+		awk -v drop="oifname \"$4\" ct state new counter name \"$1\" drop" '
+			{ sub(/^[ \t]+/, "") }
+			$0 == drop { found = 1 }
+			!found && /(^| )(accept|return|jump|goto)( |$)/ { bypassed = 1 }
+			END { exit !(found && !bypassed) }'; then
+		pass "Docker's raw PREROUTING rule dropped $(( docker_after - $5 )) packet(s) to $3 before the policy; the policy's own drop into $4 is loaded ($1 +0)"
 	else
-		failed "Docker's rule dropped the packets to $3, but the policy's own drop into $4 ($1) is not in the loaded forward chain"
+		failed "Docker's rule dropped the packets to $3, but the policy's own drop into $4 ($1) is not in the loaded forward chain, or an accept or jump comes before it"
 	fi
 }
 

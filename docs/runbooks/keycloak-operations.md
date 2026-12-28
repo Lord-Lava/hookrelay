@@ -384,7 +384,8 @@ staging during R9.2 (P7).
    `deploy/bin/deploy.sh`: it adds `deploy/compose.smtp.yml` (network `kc-egress`, Keycloak at
    `172.32.0.30`, the vault file `/run/secrets/keycloak-vault/hookrelay_smtp-password`) and
    recreates Keycloak. Then `deploy/egress/verify-egress.sh`: the kc-egress lines must pass, every
-   blocked probe `dropped` with `kc_egress_denied` growing, ending with `Keycloak reaches its SMTP
+   blocked probe `dropped` with `kc_egress_denied` growing (for the probe into `kc-egress`, Docker's own
+   raw `PREROUTING` rule may have dropped the packets first; the line says so), ending with `Keycloak reaches its SMTP
    relay smtp.resend.com:465 through kc-egress`.
 4. With a temporary administrator ([Bootstrap administrator](#bootstrap-administrator)),
    `deploy/keycloak/bin/configure-realm.sh --admin-user tmp-admin`. It prints `the running Keycloak
