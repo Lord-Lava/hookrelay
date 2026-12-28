@@ -2786,7 +2786,7 @@ Commons Codec, MINA SSHD and dd-plist for published advisories.
 
 | Item (AGENTS.md section 2.2) | Record |
 |---|---|
-| Links | [Release notes](https://docs.gradle.org/9.9.4/release-notes.html), [compatibility](https://docs.gradle.org/9.9.4/userguide/compatibility.html) (runs on Java 25), [upgrade guide](https://docs.gradle.org/9.9.4/userguide/upgrading_version_9.html) (no change for 9.9.x) |
+| Links | [Release notes](https://docs.gradle.org/9.9.4/release-notes.html), [compatibility](https://docs.gradle.org/9.9.4/userguide/compatibility.html) (runs on Java 25), [upgrade guide](https://docs.gradle.org/9.9.4/userguide/upgrading_version_9.html) (its last patch-level changes came with 9.9.2, so none from 9.9.3) |
 | Distribution | `gradle-9.9.4-bin.zip`, SHA-256 `b2e94884…9f9b`: the same value from downloads.gradle.org, from the GitHub release page and from GitHub's asset digest. `gradle-9.9.4-src.zip` in the verification metadata was compared in the same way |
 | Wrapper JAR | unchanged: 9.9.3 and 9.9.4 publish the same SHA-256 (`621008af…daf8`), equal to the committed file |
 | Pins moved | `gradle-wrapper.properties`, both `generate-wrapper` scripts, the checksum URL of ten workflow steps, the verification metadata's source archive, AGENTS.md and the documentation |
