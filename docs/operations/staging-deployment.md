@@ -1108,15 +1108,16 @@ and with them their Docker logs. The databases go on from the load trial's state
    ```bash
    git fetch --tags origin && git checkout --detach origin/main     # the runner with v0.4.4's commit in its table
    git rev-parse 'v0.4.3^{commit}' 'v0.4.4^{commit}'                 # the table's entries
+   grep -E '^  v0\.4\.[34]=' scripts/deploy-staging.sh                # the runner's own entries
    gh release view v0.4.4 --repo Lord-Lava/hookrelay --json isDraft,publishedAt
    export RC=v0.4.4 N1=v0.4.3
    export GD_LOCAL=<the directory of the v0.4.3 deployment's state>   # holds .staging-deploy
    scripts/deploy-staging.sh --status
    ```
 
-   Expected: the table's two commits; the release published; `Candidate: v0.4.3 (N-1 v0.4.2), manifest
-   schema 3`. If the runner says that the release table has no commit for v0.4.4, stop: the entry was not
-   filled in. If the operator's address changed, do
+   Expected: the table's two commits, and the same two in the runner; the release published; `Candidate:
+   v0.4.3 (N-1 v0.4.2), manifest schema 3`. If v0.4.4's entry is still a marker, stop: `--status` does not
+   check it, and `--upgrade` refuses it. If the operator's address changed, do
    [deploy/azure/README.md, "Your address changed"](../../deploy/azure/README.md) first, then
    `scripts/deploy-staging.sh --update-operator-ip`.
 
@@ -1146,11 +1147,14 @@ and with them their Docker logs. The databases go on from the load trial's state
    ```
 
    It asks to start the VMs (`YES`, then `KEEP` or `DISABLE`) and, before section 13, to deploy (`YES`). It
+   does not ask `KEEP` or `DISABLE` when an earlier run with this state turned the auto-shutdown off, even if
+   the schedule is on again: turn it off with section 4's commands if this session passes 19:00 UTC. It
    asks about a changed volume, key version or host identity only if one changed since the upgrade to v0.4.3;
    the load trial changed none, so such a question is a reason to stop and look. Expected: `keycloak dump
    readable`, `pre-upgrade dump of Keycloak's database: keycloak-<UTC>.dump.age`, `Docker drop-in of the
-   checkout installed and loaded; stop timeout 2min 30s; nothing restarted`, `verify-egress: every
-   expectation met`, `SECTION 13: ALL PASS` (19 checks) and `The deployment state is now v0.4.4 (N-1
+   checkout installed and loaded; stop timeout 2min 30s; nothing restarted`, `render-secrets: rendered
+   resend-api-key` (a name only), `verify-egress: every expectation met`, `the backend reaches
+   api.resend.com:443: connected`, `SECTION 13: ALL PASS` (19 checks) and `The deployment state is now v0.4.4 (N-1
    v0.4.3)`.
 
    While RabbitMQ is replaced, accepted events wait in the outbox. If `deploy.sh` gives up after 300 seconds,
@@ -1535,12 +1539,14 @@ create a new one (paste it as above), and rotate each endpoint's signing secret,
 **The state since 2026-12-28.** The database holds two sets of these four organizations: game day 3's, which are
 deactivated, and the load trial's, which are active, with their projects, keys and five endpoints. The next load
 trial and the game day use the active set and only re-key it. **Do not create a third set:** GD-4 step 0 of the
-game day expects each name exactly twice.
+game day expects each name exactly twice. The endpoints exist too: of the endpoint block below run only its first
+three lines (`cd`, `API`, `R`), never `create`, and then the acceptance check.
 
 **Emails of a re-keying: 13.** Staging sends real notices: one for each revoked key (4), each new key (4) and each
 rotated secret (5), all to `gd-owner`, the only owner or admin of the four organizations (`SecurityMail`;
 [EMAIL_PLAN.md](../EMAIL_PLAN.md), section 8.1). `HOOKRELAY_EMAIL_BUDGET_DAILY` allows 20 per UTC day, so **a second
-re-keying on the same UTC day goes over the limit.** What is over it is not lost: it waits until 00:00 UTC. The
+re-keying on the same UTC day goes over the limit.** What is over it waits until 00:00 UTC, counts against the new
+day's 20, and fails (`EXPIRED`) 23 hours after it was queued, for example while the VMs are deallocated. The
 alert `HookRelayEmailQuotaOrBudgetExhausted` fires after 10 minutes with waiting emails and no budget left.
 The count is read from the code, not measured.
 

@@ -1430,10 +1430,12 @@ organization), not measured:
 
 Consequences: **a second re-keying on the same UTC day goes over 20**, whether it belongs to the load trial or to
 the game day. A re-keying with S-A4 and S-A5 on the same day uses exactly 20, and the cleanup would come on top.
-Emails over the limit are not lost; they wait until 00:00 UTC. An invitation goes out after all waiting notices
+Emails over the limit wait until 00:00 UTC and then count against the new day's 20; one that is still waiting 23
+hours after it was queued, for example because the VMs were deallocated, fails (`EXPIRED`) and is not sent. An invitation goes out after all waiting notices
 about keys and roles, so S-A4 and precondition 3 cannot get theirs in time once the limit is reached. With
-emails waiting and no budget left, `HookRelayEmailQuotaOrBudgetExhausted` (warning) fires after 10 minutes, and
-an exercise does not start while it is `firing` (above). `hookrelay_email_budget_daily_remaining` shows what is
+emails waiting and no budget left, `HookRelayEmailQuotaOrBudgetExhausted` (warning) fires after 10 minutes, later
+also `HookRelayEmailQueueAgeWarning` and `HookRelayEmailQueueAgeCritical`, and
+an exercise does not start while one of them is `firing` (above). `hookrelay_email_budget_daily_remaining` shows what is
 left.
 
 **Baseline (30 minutes).** Receiver: `gen a $half 1800 baseline & gen b $half 1800 baseline & wait`; at
