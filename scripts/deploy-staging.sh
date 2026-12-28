@@ -41,11 +41,13 @@ readonly REPO="Lord-Lava/hookrelay"
 # its pinned commit on GitHub (a moved tag is refused). v0.3.2 was pinned from main's merge of #120
 # before or as its tag was pushed; v0.4.0 is f890e6faef2fa1ca288ef735437facb7d923c0c1, the merge of
 # #133 that its annotated tag points to; v0.4.1 is 3a9a89e4cfa2caef36c472343b0e2232d67812ef, the commit its annotated tag points to
-# (game day 3's candidate); v0.4.2 is bc62781cbc9cf780bc4aefd88d66924824995280 (N-1 of the next game day)
-# and v0.4.3 is 65194f8df59c4786439733ace07385b94a91750b (its candidate), the commits their annotated tags
-# point to. Before a run, the maintainer confirms the candidate's and N-1's entries
+# (game day 3's candidate); v0.4.2 is bc62781cbc9cf780bc4aefd88d66924824995280 (never a candidate on
+# staging), v0.4.3 is 65194f8df59c4786439733ace07385b94a91750b (the load trial of 2026-12-28; N-1 of game
+# day 4) and v0.4.4 is game day 4's candidate, the commits their annotated tags
+# point to. An entry whose tag does not exist yet has a marker instead of a commit, and pinned_commit
+# refuses it, so no mode runs with it. Before a run, the maintainer confirms the candidate's and N-1's entries
 # against the pushed tags,
-#   git fetch --tags origin && git rev-parse 'v0.4.2^{commit}' 'v0.4.3^{commit}'
+#   git fetch --tags origin && git rev-parse 'v0.4.3^{commit}' 'v0.4.4^{commit}'
 # and, if they differ, corrects the entry in a reviewed change instead of running
 # (staging-deployment.md, "The release table"; test_deploy_staging.py compares every entry with its
 # local tag).
@@ -57,6 +59,7 @@ readonly RELEASE_TABLE=(
   v0.4.1=3a9a89e4cfa2caef36c472343b0e2232d67812ef
   v0.4.2=bc62781cbc9cf780bc4aefd88d66924824995280
   v0.4.3=65194f8df59c4786439733ace07385b94a91750b
+  v0.4.4=TAG_COMMIT_MISSING_V044
 )
 # The checkpoints that belong to one candidate (its assets, checkout, environment file, receiver and
 # deployment); every other section's result carries over to a later candidate.
@@ -205,10 +208,13 @@ release_index() {
   die "$tag is not in the runner's pinned release table (${RELEASE_TABLE[*]%%=*}); a release is added to it in a reviewed change"
 }
 pinned_commit() {
-  local i
+  local i commit
   i=$(release_index "$1") || die "$1 is not in the runner's pinned release table"
   [[ "$i" =~ ^[0-9]+$ ]] || die "invalid release table position for $1"
-  printf '%s\n' "${RELEASE_TABLE[$i]#*=}"
+  commit=${RELEASE_TABLE[$i]#*=}
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] ||
+    die "the release table has no commit for $1 yet: its tag did not exist when the entry was written; add the tag's commit in a reviewed change (staging-deployment.md, \"The release table\")"
+  printf '%s\n' "$commit"
 }
 
 # A release's deploy/.env.prod.example, read at its pinned commit (never through a local tag or main's
@@ -1662,7 +1668,8 @@ c_amtool_heartbeat() {
   echo "amtool lists HookRelayAlertingHeartbeat"
 }
 c_release_pins() {
-  # Ties the result to the reviewed release: the checkout, and the four pinned images actually running.
+  # Ties the result to the reviewed release: the checkout, the four release images actually running, and
+  # RabbitMQ on the image the checkout's compose.prod.yml pins (4.4.2 from v0.4.4 on).
   local head dirty pair service file pinned id running
   head=$(git -C /opt/hookrelay rev-parse HEAD) || return 1
   [ "$head" = "$release_commit" ] || { echo "the checkout is not at the release commit"; return 1; }
@@ -1677,7 +1684,12 @@ c_release_pins() {
     running=$(docker inspect --format '{{.Config.Image}}' "$id") || return 1
     [ "$running" = "$pinned" ] || { echo "$service does not run the release's pinned image"; return 1; }
   done
-  echo "checkout at the release commit and clean; backend, postgres, keycloak, frontend run the pinned images"
+  pinned=$(compose config --format json | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["services"]["rabbitmq"]["image"])') || return 1
+  id=$(compose ps -q rabbitmq) || return 1
+  [ -n "$id" ] || { echo "rabbitmq is not running"; return 1; }
+  running=$(docker inspect --format '{{.Config.Image}}' "$id") || return 1
+  [ "$running" = "$pinned" ] || { echo "rabbitmq does not run the image of the checkout's compose.prod.yml"; return 1; }
+  echo "checkout at the release commit and clean; backend, postgres, keycloak, frontend, rabbitmq run the pinned images"
 }
 c_caddy_cpu() {
   # The checkout's CPU limit (v0.4.2 on), applied by the deployment and not left to `docker update`.

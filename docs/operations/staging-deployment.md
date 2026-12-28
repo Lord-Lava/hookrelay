@@ -148,8 +148,8 @@ after the start (stop if `available` falls below 200 MiB). The base performance 
   ```bash
   # In bash on the workstation. The values are in the private record; nothing here is a secret
   # value, but the account name, the paths and the addresses stay out of the public repository.
-  export RC=v0.4.3   # the release candidate tag (the game day after game day 3); the runner's release table pins its commit (section 3 checks the release and the tag)
-  export N1=v0.4.2   # the release right before it in the table (the rollback rehearsal of the game day)
+  export RC=v0.4.4   # the release candidate tag (game day 4); the runner's release table pins its commit (section 3 checks the release and the tag)
+  export N1=v0.4.3   # the release right before it in the table (the rollback rehearsal of the game day)
   export HR_RG=hookrelay-staging
   export HR_STAGING_HOST_AGEKEY=      # local path of the staging host identity
   export HR_STAGING_DUMPS_AGEKEY=     # local path of the staging logical-dump identity
@@ -242,8 +242,9 @@ full commit its annotated tag points to:
 | v0.3.2 | `071beb8c7df6e7165181af8d6c3092c452a06655` | game day 2's candidate (2026-12-14): the merge commit of pull request #120 on `main` |
 | v0.4.0 | `f890e6faef2fa1ca288ef735437facb7d923c0c1` | the first release with transactional email (rule CFG-21: a console needs email); N-1 of game day 3: the merge commit of pull request #133 on `main`. Not a game-day candidate itself: its N-1, v0.3.2, has no email, and v0.4.0's notes forbid that image rollback on a console host ("Going back to v0.3.x"); the runner warns for such a pair |
 | v0.4.1 | `3a9a89e4cfa2caef36c472343b0e2232d67812ef` | game day 3's candidate: the commit its annotated tag points to |
-| v0.4.2 | `bc62781cbc9cf780bc4aefd88d66924824995280` | N-1 of the game day after game day 3: the commit its annotated tag points to. Staging never ran it: `--upgrade` moves v0.4.1 to v0.4.3 directly |
-| v0.4.3 | `65194f8df59c4786439733ace07385b94a91750b` | planned as the candidate of the game day after game day 3; the load trial of 2026-12-28 ran on it and closed the start gate, so the game day does not start on it ([record](../verification/LOAD_TRIAL_2026-12-28.md)): the commit its annotated tag points to |
+| v0.4.2 | `bc62781cbc9cf780bc4aefd88d66924824995280` | the commit its annotated tag points to. Staging never ran it: `--upgrade` moves v0.4.1 to v0.4.3 directly |
+| v0.4.3 | `65194f8df59c4786439733ace07385b94a91750b` | N-1 of game day 4: the commit its annotated tag points to. The load trial of 2026-12-28 ran on it and closed the start gate, so the game day does not start on it ([record](../verification/LOAD_TRIAL_2026-12-28.md)) |
+| v0.4.4 | `TAG_COMMIT_MISSING_V044` | candidate of the next load trial and of game day 4: the commit its annotated tag points to. The runner refuses the entry while it has no commit |
 
 It refuses an `RC` or `N1` outside the table, an `N1` other than the entry right before `RC`, and a
 tag that GitHub resolves to another commit than its entry (the tag-move protection: sections 3 and
@@ -258,11 +259,11 @@ time (v0.3.2's still pins only v0.3.0).
 confirmation):
 
 ```bash
-git fetch --tags origin && git rev-parse 'v0.4.2^{commit}' 'v0.4.3^{commit}'
+git fetch --tags origin && git rev-parse 'v0.4.3^{commit}' 'v0.4.4^{commit}'
 ```
 
-Expected: `bc62781cbc9cf780bc4aefd88d66924824995280` and `65194f8df59c4786439733ace07385b94a91750b`, and for each other entry the run
-uses, its commit in the table above. If one differs, do not run: correct the entry
+Expected: the commits of v0.4.3 and v0.4.4 in the table above, and for each other entry the run
+uses, its commit there. If one differs, do not run: correct the entry
 in a reviewed change (the runner's comment above the table, and this table). With the tag fetched,
 `scripts/test_deploy_staging.py` compares every entry with its local tag and fails on a difference;
 without the tag it skips that comparison and says so. A later release is added to the table the
@@ -823,7 +824,8 @@ legitimately; it reads the PostgreSQL volume from `HOOKRELAY_PG_VOLUME`, which a
 changes, and requires the running postgres container to mount it; its `prom-targets` expects one
 `up` target for each scrape job of the checkout's `prometheus.prod.yml`, and no other; and it adds
 `release-pins`: the checkout at `$RC`'s pinned commit and clean, and the backend, PostgreSQL,
-Keycloak and dashboard containers running the release's pinned images; `caddy-cpu`: Caddy with the CPU
+Keycloak and dashboard containers running the release's pinned images, and RabbitMQ the image that the
+checkout's `compose.prod.yml` pins; `caddy-cpu`: Caddy with the CPU
 limit of the checkout's `compose.prod.yml` (v0.4.2 on; a release without one passes); and
 `keycloak-admin`, in `--recheck 13` only: realm `master` has the frontend URL that `configure-realm.sh`
 sets from v0.4.3 on, and `tmp-admin` is gone. It refuses a state that
@@ -1083,8 +1085,94 @@ before, and not to N-1 v0.4.2: the runner installs only v0.4.2's digest. GD-6 de
 first, so its own `--rollback` is not affected. Record the outputs and each step's UTC time in the evidence
 file.
 
-Then come the test users and the tenants (sections 15 and 20), the
-[load trial](staging-load-trial.md) and the [game day](staging-game-day.md), in this order.
+Then came the test users and the tenants (sections 15 and 20) and the load trial of 2026-12-28.
+
+#### From v0.4.3 to v0.4.4
+
+After the load trial of 2026-12-28 (v0.4.3). What the [release notes](../release-notes/v0.4.4.md) ask of a host on v0.4.3, and
+what else changes:
+
+| Item | Who |
+|---|---|
+| Mandatory steps of the notes | none for a host on v0.4.3 |
+| RabbitMQ 4.4.2 | the runner, section 13: `deploy.sh` replaces the container, which keeps its data volume, and imports the policies again. The check `release-pins` compares the running image |
+| Keycloak's two temporary directories (their owner and mode) | the runner, section 13: `deploy.sh` replaces the container, whose image also changes. Step 5 shows the result |
+| `configure-realm.sh` with a temporary administrator | **not again.** The script and the realm files are the same in both releases, and the frontend URL that it set for realm `master` stays in Keycloak's database. `--recheck 13` checks it (`keycloak-admin`). Only if that check fails does step 5 of [the upgrade to v0.4.3](#from-v041-to-v043) apply |
+| The dump of Keycloak's database | the runner, as before every upgrade. Keycloak's version is 26.8.4 in both releases, so going back does not need it |
+
+No setting, secret, `egress.conf` entry, firewall rule or migration changes. The upgrade replaces the containers,
+and with them their Docker logs. The databases go on from the load trial's state.
+
+1. **Workstation**, bash, section 2's variables:
+
+   ```bash
+   git fetch --tags origin && git checkout --detach origin/main     # the runner with v0.4.4's commit in its table
+   git rev-parse 'v0.4.3^{commit}' 'v0.4.4^{commit}'                 # the table's entries
+   gh release view v0.4.4 --repo Lord-Lava/hookrelay --json isDraft,publishedAt
+   export RC=v0.4.4 N1=v0.4.3
+   export GD_LOCAL=<the directory of the v0.4.3 deployment's state>   # holds .staging-deploy
+   scripts/deploy-staging.sh --status
+   ```
+
+   Expected: the table's two commits; the release published; `Candidate: v0.4.3 (N-1 v0.4.2), manifest
+   schema 3`. If the runner says that the release table has no commit for v0.4.4, stop: the entry was not
+   filled in. If the operator's address changed, do
+   [deploy/azure/README.md, "Your address changed"](../../deploy/azure/README.md) first, then
+   `scripts/deploy-staging.sh --update-operator-ip`.
+
+2. **Start the VMs** with section 4's commands, then keep the containers' logs of the load trial (host,
+   root; the containers are stopped, their logs are still there):
+
+   ```bash
+   out=/var/lib/hookrelay/gameday/container-logs-before-v0.4.4; install -d -m 0700 "$out"
+   for c in $(docker ps --all --filter label=com.docker.compose.project=hookrelay-prod --format '{{.Names}}'); do (umask 077; docker logs --timestamps "$c" > "$out/$c.log" 2>&1); done
+   ls -l "$out"
+   ```
+
+3. **Unlock with v0.4.3** (workstation). It starts v0.4.3 again and runs the overdue jobs:
+
+   ```bash
+   [ "$(age-keygen -y "$HR_STAGING_HOST_AGEKEY")" = "$HR_STAGING_HOST_RECIPIENT" ] && echo "identity matches"
+   ssh hr-staging 'sudo /opt/hookrelay/deploy/bin/unlock.sh' < "$HR_STAGING_HOST_AGEKEY"
+   ```
+
+   Expected: `identity matches`; `deploy: deployed ...` with v0.4.3's image, and `unlock: unlocked`. Exit 3
+   means that a job failed: fix it first.
+
+4. **Upgrade** (workstation, a second SSH session to `hr-staging` open):
+
+   ```bash
+   scripts/deploy-staging.sh --upgrade
+   ```
+
+   It asks to start the VMs (`YES`, then `KEEP` or `DISABLE`) and, before section 13, to deploy (`YES`). It
+   asks about a changed volume, key version or host identity only if one changed since the upgrade to v0.4.3;
+   the load trial changed none, so such a question is a reason to stop and look. Expected: `keycloak dump
+   readable`, `pre-upgrade dump of Keycloak's database: keycloak-<UTC>.dump.age`, `Docker drop-in of the
+   checkout installed and loaded; stop timeout 2min 30s; nothing restarted`, `verify-egress: every
+   expectation met`, `SECTION 13: ALL PASS` (19 checks) and `The deployment state is now v0.4.4 (N-1
+   v0.4.3)`.
+
+   While RabbitMQ is replaced, accepted events wait in the outbox. If `deploy.sh` gives up after 300 seconds,
+   do not restart PostgreSQL: wait until it is `healthy`, then run `--upgrade` again.
+
+5. **Check.** On the workstation `scripts/deploy-staging.sh --recheck 13`: `SECTION 13: ALL PASS` with 20
+   checks, `keycloak-admin` last. On the host, with section 2's helpers:
+
+   ```bash
+   compose exec -T rabbitmq rabbitmqctl version </dev/null
+   docker inspect --format '{{json .HostConfig.Tmpfs}}' "$(compose ps -q keycloak)"
+   ```
+
+   Expected: `4.4.2`; both directories under `/opt/keycloak/data` with `uid=1000,gid=0,mode=0700`.
+
+No step by hand remains besides starting the VMs, the unlock and the runner's questions. `deploy.sh --rollback`
+goes back to v0.4.3's backend, which is also N-1; RabbitMQ stays on 4.4.2. Record the outputs and each step's
+UTC time in the evidence file.
+
+Then come the re-keying of the existing tenants (section 20, "A later session"), the
+[load trial](staging-load-trial.md) and the [game day](staging-game-day.md), in this order. The test users and
+the tenants of the load trial are kept: create neither again.
 
 ## 14. Publicly trusted certificates
 
@@ -1443,6 +1531,19 @@ endpoint secrets cannot be shown again. Re-key then: in the dashboard revoke eac
 create a new one (paste it as above), and rotate each endpoint's signing secret, saving the new one
 (`POST /v1/endpoints/{id}/rotate-secret` returns it once; `endpoint-<name>` files are re-created from
 `GET /v1/endpoints`). Record the re-keying in the evidence file.
+
+**The state since 2026-12-28.** The database holds two sets of these four organizations: game day 3's, which are
+deactivated, and the load trial's, which are active, with their projects, keys and five endpoints. The next load
+trial and the game day use the active set and only re-key it. **Do not create a third set:** GD-4 step 0 of the
+game day expects each name exactly twice.
+
+**Emails of a re-keying: 13.** Staging sends real notices: one for each revoked key (4), each new key (4) and each
+rotated secret (5), all to `gd-owner`, the only owner or admin of the four organizations (`SecurityMail`;
+[EMAIL_PLAN.md](../EMAIL_PLAN.md), section 8.1). `HOOKRELAY_EMAIL_BUDGET_DAILY` allows 20 per UTC day, so **a second
+re-keying on the same UTC day goes over the limit.** What is over it is not lost: it waits until 00:00 UTC. The
+alert `HookRelayEmailQuotaOrBudgetExhausted` fires after 10 minutes with waiting emails and no budget left.
+The count is read from the code, not measured.
+
 `curl -H @file` reads the header from the file, so no key appears on a command line. Endpoints and
 subscriptions (one per tenant for the game day, plus a dead-letter endpoint for tenant A), each
 endpoint's signing secret saved once, in the same directory:

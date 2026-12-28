@@ -23,6 +23,7 @@ V040 = 'f890e6faef2fa1ca288ef735437facb7d923c0c1'
 V041 = '3a9a89e4cfa2caef36c472343b0e2232d67812ef'
 V042 = 'bc62781cbc9cf780bc4aefd88d66924824995280'
 V043 = '65194f8df59c4786439733ace07385b94a91750b'
+V044 = 'TAG_COMMIT_MISSING_V044'
 
 # The setting names of deploy/.env.prod.example at every candidate of the runner's table (v0.3.0,
 # v0.3.1 and v0.3.2: the same 38, in the same order). The runner reads the example at the candidate's
@@ -52,9 +53,11 @@ EMAIL_CANDIDATE_EXAMPLE_KEYS = (
 # The example each pinned commit serves in the tests (the fake git), and that the real commit has.
 EXAMPLE_KEYS_AT = {V030: CANDIDATE_EXAMPLE_KEYS, V031: CANDIDATE_EXAMPLE_KEYS, V032: CANDIDATE_EXAMPLE_KEYS,
                    V040: EMAIL_CANDIDATE_EXAMPLE_KEYS, V041: EMAIL_CANDIDATE_EXAMPLE_KEYS,
-                   V042: EMAIL_CANDIDATE_EXAMPLE_KEYS, V043: EMAIL_CANDIDATE_EXAMPLE_KEYS}
+                   V042: EMAIL_CANDIDATE_EXAMPLE_KEYS, V043: EMAIL_CANDIDATE_EXAMPLE_KEYS,
+                   V044: EMAIL_CANDIDATE_EXAMPLE_KEYS}
 # A synthetic reply-to mailbox: shape only, never a real mailbox. No test asserts on a real value.
 REPLY_FIXTURE = 'reply-fixture@hook-relay.dev'
+RABBITMQ_FIXTURE = 'rabbitmq:4.4.2-management@sha256:' + 'd' * 64
 
 # Offline stand-ins on PATH. The fake OpenSSH records its arguments and runs the remote command
 # locally (stdin preserved unless -n), so the remote transport is exercised without a network.
@@ -93,7 +96,7 @@ git() {
         *) return 94 ;;
     esac
 }
-pinned() { case "$1" in backend) command cat "$FAKE_ROOT/releases/image-digest.txt" ;; *) command cat "$FAKE_ROOT/deploy/$1-image-digest.txt" ;; esac; }
+pinned() { case "$1" in rabbitmq) echo "$FIX_RABBITMQ_IMAGE" ;; backend) command cat "$FAKE_ROOT/releases/image-digest.txt" ;; *) command cat "$FAKE_ROOT/deploy/$1-image-digest.txt" ;; esac; }
 docker() {
     if [ "$1" = volume ]; then printf '%s\n' "${FIX_MOUNTPOINT:-/srv/hookrelay-data/docker/volumes/$3/_data}"; return; fi
     if [ "$1" = inspect ]; then
@@ -432,7 +435,8 @@ docker() {
         config = compose or {'services': {'caddy': {'ports': caddy_ports, 'deploy': {'resources': {'limits': {'cpus': 0.5}}}},
                                           'backend': {'environment': {'SPRING_PROFILES_ACTIVE': 'prod'}},
                                           'postgres': {}}}
-        env = dict(self.env, FAKE_ROOT=str(host), FIX_COMPOSE_JSON=json.dumps(config), FIX_DEPLOY_FAILS='')
+        config['services'].setdefault('rabbitmq', {'image': RABBITMQ_FIXTURE})
+        env = dict(self.env, FAKE_ROOT=str(host), FIX_COMPOSE_JSON=json.dumps(config), FIX_DEPLOY_FAILS='', FIX_RABBITMQ_IMAGE=RABBITMQ_FIXTURE)
         env.update(fixtures)
         body = (self.root / 'section13.sh').read_text()
         return subprocess.run(['bash', '-c', SECTION13_FAKES + body, 'remote-script', V032, *([phase] if phase else [])],
@@ -552,6 +556,8 @@ docker() {
             'rolled-back backend': dict(FIX_OTHER_IMAGE='backend'),
             'other frontend': dict(FIX_OTHER_IMAGE='frontend'),
             'keycloak stopped': dict(FIX_STOPPED='keycloak'),
+            'rabbitmq not replaced': dict(FIX_OTHER_IMAGE='rabbitmq'),
+            'rabbitmq stopped': dict(FIX_STOPPED='rabbitmq'),
         }
         for name, fixture in cases.items():
             with self.subTest(case=name):
@@ -1358,11 +1364,11 @@ az() {
         assert block, 'RELEASE_TABLE not found in the runner'
         return dict(re.findall(r'(?m)^\s+(v\d+\.\d+\.\d+)=([0-9a-f]{40})(?:\s+#.*)?$', block[1]))
 
-    def test_givenRunnerSource_whenReleaseTableRead_thenItPinsTheSevenReleasesInOrderWithFullCommits(self):
+    def test_givenRunnerSource_whenReleaseTableRead_thenItPinsTheEightReleasesInOrderWithFullCommits(self):
         r = self.bash('printf "%s\\n" "${RELEASE_TABLE[@]}"')
         entries = [line.split('=', 1) for line in r.stdout.splitlines()]
         self.assertEqual(entries, [['v0.3.0', V030], ['v0.3.1', V031], ['v0.3.2', V032], ['v0.4.0', V040], ['v0.4.1', V041],
-                                   ['v0.4.2', V042], ['v0.4.3', V043]])
+                                   ['v0.4.2', V042], ['v0.4.3', V043], ['v0.4.4', V044]])
         self.assertEqual(self.pinned_table(), dict(entries))
         self.assertNotIn('EXPECTED_RC_SHA', SOURCE)
 
@@ -1393,7 +1399,25 @@ az() {
         # Then
         table = list(self.pinned_table())
         self.assertEqual(r.stdout.split(), [table[-1], table[-2]])
-        self.assertEqual(r.stdout.strip(), 'v0.4.3 v0.4.2')
+        self.assertEqual(r.stdout.strip(), 'v0.4.4 v0.4.3')
+
+    def test_givenEntryWithoutACommit_whenItsCommitIsLookedUp_thenRefused(self):
+        # Given: an entry prepared before its tag exists
+        source = self.root / 'runner.sh'
+        source.write_text(re.sub(r'(?m)^  v0\.4\.3=[0-9a-f]{40}$', '  v0.4.3=TAG_COMMIT_MISSING', SOURCE))
+
+        # When
+        r = subprocess.run(['bash', '-c', 'source "$1"; pinned_commit v0.4.3; echo LEAKED', 'test', str(source)],
+                           env=self.env, capture_output=True, text=True, timeout=15)
+
+        # Then
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn('LEAKED', r.stdout)
+        self.assertIn('no commit for v0.4.3 yet', r.stderr)
+
+    def test_givenDocumentedReleaseTable_whenCompared_thenItHasTheRunnersReleasesAndCommits(self):
+        guide = (SCRIPT.parents[1] / 'docs' / 'operations' / 'staging-deployment.md').read_text()
+        self.assertEqual(dict(re.findall(r'(?m)^\| (v\d+\.\d+\.\d+) \| `([0-9a-f]{40})` \|', guide)), self.pinned_table())
 
     def test_givenPinnedRelease_whenItsCommitIsLookedUp_thenTheFullCommitIsReturnedAndOthersRefused(self):
         r = self.bash('pinned_commit v0.3.0; pinned_commit v0.3.1; pinned_commit v0.3.2')
@@ -1842,6 +1866,22 @@ remote_script() { printf '%s\n' "$@" > "$FAKE_LOG/remote.args"; cat > "$FAKE_LOG
         m = self.manifest()
         self.assertEqual((m['rc'], m['n1'], [h['rc'] for h in m['history']]), ('v0.4.3', 'v0.4.2', ['v0.4.1']))
         self.assertIn('manual steps of the release notes', r.stdout)
+
+    def test_givenV043HostAfterTheLoadTrial_whenUpgradedToV044_thenEveryStepRunsInOrderAndTheStateMoves(self):
+        # Given: the state the upgrade to v0.4.3 left; the load trial changed neither the environment file
+        # nor an identity, so nothing about the host is asked
+        env = dict(self.legacy_state(rc='v0.4.3', rc_commit=V043, n1='v0.4.2', n1_commit=V042, schema='3', email_reply_to=REPLY_FIXTURE),
+                   RC='v0.4.4', N1='v0.4.3', HR_EMAIL_REPLY_TO=REPLY_FIXTURE)
+
+        # When
+        r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', env=env)
+
+        # Then
+        self.assertEqual(self.calls(r), self.upgrade_calls('begin', dump=False) + [
+            'dump begin', 'download', 'assert_release_hashes', 'build-env', 'checkout', 'env from=v0.4.3', 'receiver', 'deploy'])
+        m = self.manifest()
+        self.assertEqual((m['rc'], m['rc_commit'], m['n1'], m['n1_commit']), ('v0.4.4', V044, 'v0.4.3', V043))
+        self.assertEqual([h['rc'] for h in m['history']], ['v0.4.3'])
 
     # ==================== GAME-DAY CHANGES BEFORE AN UPGRADE (GD-4, GD-6, P11) ====================
 
@@ -2503,7 +2543,7 @@ release_hashes() { :; }
     @staticmethod
     def release_runs(*tags):
         commits = {'v0.3.0': V030, 'v0.3.1': V031, 'v0.3.2': V032, 'v0.4.0': V040, 'v0.4.1': V041, 'v0.4.2': V042,
-                   'v0.4.3': V043}
+                   'v0.4.3': V043, 'v0.4.4': V044}
         return json.dumps([dict(status='completed', conclusion='success', headSha=commits[t], event='push', headBranch=t)
                            for t in tags])
 
