@@ -2446,8 +2446,8 @@ recheck_section13() {
 # release from v0.3.0 to v0.3.2 adds, removes or changes another key or a secret, their notes; from
 # v0.4.0 on, the seven email settings are added once, as v0.4.0's mandatory steps require), §12 (the
 # receiver's own Compose project, from RC's checkout) and §13
-# (the checkout's firewall reloaded and its Docker drop-in installed; for an upgrade that turns email on, the store with resend-api-key
-# installed after the checkout; the normal unlock and deployment; for a candidate that sends email,
+# (the checkout's firewall reloaded and its Docker drop-in installed; for an upgrade that turns email
+# on, the store with resend-api-key installed after the checkout; the normal unlock and deployment; for a candidate that sends email,
 # verify-egress.sh and the backend's probe of api.resend.com:443; §13's assertions for RC). Every
 # other section's checkpoint carries over: the host, its firewall configuration, the store's other
 # entries, Keycloak's realm, the backups, the drill and the synthetic tenants do not depend on

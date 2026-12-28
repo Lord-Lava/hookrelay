@@ -1810,6 +1810,21 @@ remote_script() { printf '%s\n' "$@" > "$FAKE_LOG/remote.args"; cat > "$FAKE_LOG
                 if ok:
                     self.assertEqual(oct(target.stat().st_mode & 0o777), '0o600')
 
+    def test_givenV041HostAfterGameDay3_whenUpgradedToV043_thenEveryStepRunsInOrderAndTheStateMoves(self):
+        # Given: the state of game day 3's deployment, and the host identity rotated since (P11)
+        env = dict(self.legacy_state(rc='v0.4.1', rc_commit=V041, n1='v0.4.0', n1_commit=V040, schema='3', email_reply_to=REPLY_FIXTURE),
+                   RC='v0.4.3', N1='v0.4.2', HR_EMAIL_REPLY_TO=REPLY_FIXTURE, HR_STAGING_HOST_RECIPIENT='age1' + 'f' * 58)
+
+        # When
+        r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', env=env)
+
+        # Then: no email prerequisite is asked again; the dump comes before the state and the hosts change
+        self.assertEqual(self.calls(r), self.upgrade_calls('begin', dump=False) + [
+            'confirm hr-staging', 'dump begin', 'download', 'assert_release_hashes', 'build-env', 'checkout', 'env from=v0.4.1', 'receiver', 'deploy'])
+        m = self.manifest()
+        self.assertEqual((m['rc'], m['n1'], [h['rc'] for h in m['history']]), ('v0.4.3', 'v0.4.2', ['v0.4.1']))
+        self.assertIn('manual steps of the release notes', r.stdout)
+
     # ==================== GAME-DAY CHANGES BEFORE AN UPGRADE (GD-4, GD-6, P11) ====================
 
     RESTORED = 'hookrelay-prod_postgres_data-20261227T090556Z'
