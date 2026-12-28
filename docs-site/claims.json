@@ -800,7 +800,8 @@
       },
       "pages": [
         "docs-site/src/content/docs/concepts/retries-and-duplicates.mdx",
-        "docs-site/src/content/docs/changelog/v0.4.1.mdx"
+        "docs-site/src/content/docs/changelog/v0.4.1.mdx",
+        "docs-site/src/content/docs/changelog/v0.4.4.mdx"
       ]
     },
     {

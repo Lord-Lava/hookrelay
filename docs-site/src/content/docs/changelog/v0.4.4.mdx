@@ -1,0 +1,23 @@
+---
+title: v0.4.4
+description: Changes in release v0.4.4.
+since: 0.4.4
+release: v0.4.4
+contractVersion: 0.2.0
+slug: changelog/v0.4.4
+---
+
+import Claim from '../../../components/Claim.astro';
+
+Contract version `0.2.0`: the documented requests, responses, statuses and headers are unchanged.
+
+## Changed
+
+- The top of the range of the random wait before a delivery's next attempt is lower again. An
+  attempt that starts a little late now has more room to stay within its documented interval, which is
+  unchanged:
+  <Claim id="retry-intervals" />
+
+## Security
+
+- The service's internal message broker is updated to a release that fixes published vulnerabilities.
