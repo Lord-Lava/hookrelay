@@ -189,10 +189,13 @@ after the start (stop if `available` falls below 200 MiB). The base performance 
   ```bash
   cd /opt/hookrelay
   compose() { docker compose --env-file /opt/hookrelay/deploy/.env.prod -f /opt/hookrelay/deploy/compose.prod.yml -f /opt/hookrelay/deploy/compose.alert-private.yml "$@"; }
-  prom() { compose exec -T prometheus wget -qO- "http://127.0.0.1:9090$1"; }   # /api/v1/alerts, /api/v1/targets, /metrics
-  am() { compose exec -T alertmanager wget -qO- "http://127.0.0.1:9093$1"; }   # /api/v2/alerts, /api/v2/alerts/groups, /api/v2/status, /metrics
-  psql_app() { compose exec -T postgres psql -U hookrelay -d hookrelay -At -v ON_ERROR_STOP=1 "$@"; }
-  mgmt() { compose exec -T backend bash -c 'exec 3<>/dev/tcp/127.0.0.1/9090; printf "GET %s HTTP/1.0\r\n\r\n" "$1" >&3; cat <&3' mgmt "$1"; }
+  prom() { compose exec -T prometheus wget -qO- "http://127.0.0.1:9090$1" </dev/null; }   # /api/v1/alerts, /api/v1/targets, /metrics
+  am() { compose exec -T alertmanager wget -qO- "http://127.0.0.1:9093$1" </dev/null; }   # /api/v2/alerts, /api/v2/alerts/groups, /api/v2/status, /metrics
+  psql_app() {  # with arguments (-c) it reads no input; without any it runs the SQL of its standard input (<<'SQL')
+    if [ "$#" -gt 0 ]; then compose exec -T postgres psql -U hookrelay -d hookrelay -At -v ON_ERROR_STOP=1 "$@" </dev/null
+    else compose exec -T postgres psql -U hookrelay -d hookrelay -At -v ON_ERROR_STOP=1; fi
+  }
+  mgmt() { compose exec -T backend bash -c 'exec 3<>/dev/tcp/127.0.0.1/9090; printf "GET %s HTTP/1.0\r\n\r\n" "$1" >&3; cat <&3' mgmt "$1" </dev/null; }
   export GD_DIR="/var/lib/hookrelay/gameday/$(date -u +%F)"; install -d -m 0700 "$GD_DIR"
   install -d -m 0700 /run/hookrelay/gameday   # tmpfs: synthetic credentials only, gone at reboot
   ```
@@ -204,6 +207,24 @@ after the start (stop if `available` falls below 200 MiB). The base performance 
   inside their containers, which publish nothing; `compose exec -T alertmanager amtool alert query
   --alertmanager.url=http://127.0.0.1:9093` lists the alerts, and
   `compose exec -T grafana wget -qO- http://127.0.0.1:3000/api/health` checks Grafana.
+- **A block run through SSH instead of pasted** (an agent, a script): never pipe it into `bash -s`. Bash
+  then reads the script from standard input line by line, and a command that reads standard input as
+  well takes the rest of it: `docker compose exec -T` always forwards it, so `deploy.sh`,
+  `pgbackrest.sh` and the helpers above did. Bash reaches the end of the input and exits 0, and the
+  lines after that command never run (the deployment of 2026-12-13 and the load trial of
+  2026-12-28). The blocks here therefore give such commands `</dev/null`; keep it when you copy one. Send
+  the block, with the helpers it needs in front, as a file through this function, which reads all of it
+  first and runs it without standard input:
+
+  ```bash
+  run_block() {  # run_block <hr-staging|hr-staging-receiver> < block.sh
+    ssh "$1" 'sudo -n bash -c '\''script=$(cat); exec bash -c "$script" </dev/null'\'
+  }
+  ```
+
+  End the file with `echo "block complete"`: without that line in the output, the block did not run to its
+  end. A block that asks for something (section 15, the keys of section 20) needs a terminal: paste it into
+  `ssh -t <host> sudo -i`. The runner's `remote_script` does the same with a token that it checks.
 - **Identities** go from their local file to `unlock.sh` on standard input, never as an argument,
   never through a terminal, never copied to a VM.
 - **Expected output** follows each block. A different output is a stop: record it in the deployment
@@ -759,18 +780,18 @@ compose logs keycloak | grep -E "Realm 'hookrelay' (imported|already exists)" | 
 docker volume inspect hookrelay-prod_postgres_data --format '{{.Mountpoint}}'
 psql_app -c "SELECT max(version::int) FROM flyway_schema_history WHERE success"
 mgmt /actuator/health/readiness | head -n 1
-/opt/hookrelay/deploy/bin/deploy.sh --check
+/opt/hookrelay/deploy/bin/deploy.sh --check </dev/null
 /opt/hookrelay/deploy/bin/host-state.py status
 find /run/hookrelay -maxdepth 1 \( -name '.unlock.*' -o -name '.render-secrets.*' -o -name '.restore.*' -o -name '.drill.*' \)
-compose exec -T backend sh -c '[ -z "${JAVA_TOOL_OPTIONS:-}" ] && echo "JAVA_TOOL_OPTIONS empty" || echo "JAVA_TOOL_OPTIONS SET"'
-compose exec -T backend env | grep -c -i -E 'SSLBUNDLE|SSL_BUNDLE|SPRING_SSL|TRUSTSTORE'
+compose exec -T backend sh -c '[ -z "${JAVA_TOOL_OPTIONS:-}" ] && echo "JAVA_TOOL_OPTIONS empty" || echo "JAVA_TOOL_OPTIONS SET"' </dev/null
+compose exec -T backend env </dev/null | grep -c -i -E 'SSLBUNDLE|SSL_BUNDLE|SPRING_SSL|TRUSTSTORE'
 grep -n 'ssl-bundle:' backend/src/main/resources/application*.yml
 compose config | grep -nE "ports|profiles|SPRING_PROFILES_ACTIVE"
 compose config --profiles
 prom /api/v1/targets | python3 -c 'import json, sys; print(sorted((t["labels"]["job"], t["health"]) for t in json.load(sys.stdin)["data"]["activeTargets"]))'
 am /api/v2/alerts | python3 -c 'import json, sys; print([(a["labels"]["alertname"], a["status"]["state"], [r["name"] for r in a["receivers"]]) for a in json.load(sys.stdin) if a["labels"]["alertname"] == "HookRelayAlertingHeartbeat"])'
-compose exec -T alertmanager amtool alert query --alertmanager.url=http://127.0.0.1:9093
-compose exec -T grafana wget -qO- http://127.0.0.1:3000/api/health
+compose exec -T alertmanager amtool alert query --alertmanager.url=http://127.0.0.1:9093 </dev/null
+compose exec -T grafana wget -qO- http://127.0.0.1:3000/api/health </dev/null
 ```
 
 Expected: nine containers (`caddy`, `backend`, `postgres`, `rabbitmq`, `keycloak`, `frontend`,
@@ -1040,9 +1061,9 @@ databases go on from game day 3's state.
 
    ```bash
    dc exec keycloak /opt/keycloak/bin/kcadm.sh config credentials --config /tmp/kcadm.config --server http://localhost:8080 --realm master --user tmp-admin
-   id=$(dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r master -q username=tmp-admin -q exact=true --fields id --format csv --noquotes --config /tmp/kcadm.config | tr -d '\r')
-   dc exec -T keycloak /opt/keycloak/bin/kcadm.sh delete "users/$id" -r master --config /tmp/kcadm.config
-   dc exec -T keycloak rm -f /tmp/kcadm.config
+   id=$(dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r master -q username=tmp-admin -q exact=true --fields id --format csv --noquotes --config /tmp/kcadm.config </dev/null | tr -d '\r')
+   dc exec -T keycloak /opt/keycloak/bin/kcadm.sh delete "users/$id" -r master --config /tmp/kcadm.config </dev/null
+   dc exec -T keycloak rm -f /tmp/kcadm.config </dev/null
    ```
 
 6. **Check.** On the workstation `scripts/deploy-staging.sh --recheck 13`: `SECTION 13: ALL PASS` with 20
@@ -1228,20 +1249,20 @@ On the host as root ([backup-restore.md, First setup on the host](backup-restore
 steps 3 and 4; [deploy/README.md, step 9](../../deploy/README.md#provisioning-order)):
 
 ```bash
-/opt/hookrelay/scripts/backup/pgbackrest.sh stanza-create
-/opt/hookrelay/scripts/backup/pgbackrest.sh check
+/opt/hookrelay/scripts/backup/pgbackrest.sh stanza-create </dev/null
+/opt/hookrelay/scripts/backup/pgbackrest.sh check </dev/null
 install -m 0644 /opt/hookrelay/deploy/systemd/hookrelay-* /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now hookrelay-host-state.service
 systemctl enable --now hookrelay-backup-full.timer hookrelay-backup-diff.timer hookrelay-backup-verify.timer \
   hookrelay-logical-dump.timer hookrelay-rabbitmq-export.timer hookrelay-storage-check.timer
-/opt/hookrelay/deploy/bin/host-state.py run-overdue; echo "exit=$?"
+/opt/hookrelay/deploy/bin/host-state.py run-overdue </dev/null; echo "exit=$?"
 /opt/hookrelay/deploy/bin/host-state.py status
-/opt/hookrelay/scripts/backup/pgbackrest.sh info
+/opt/hookrelay/scripts/backup/pgbackrest.sh info </dev/null
 compose exec -T postgres psql -U postgres -d hookrelay -At -c \
-  "SELECT archived_count, failed_count, last_archived_time FROM pg_stat_archiver"
+  "SELECT archived_count, failed_count, last_archived_time FROM pg_stat_archiver" </dev/null
 compose exec -T postgres psql -U postgres -d hookrelay -At -c \
-  "SELECT count(*) FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready'"
+  "SELECT count(*) FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready'" </dev/null
 systemctl list-timers --all 'hookrelay-*' --no-pager
 ```
 
@@ -1311,8 +1332,8 @@ Before tenants exist the host is idle, so the drill is `--latest`
 ([backup-restore.md, Which repository drill](backup-restore.md#the-drill)). On the host as root:
 
 ```bash
-compose exec -T postgres psql -U postgres -d hookrelay -At -c 'SELECT pg_switch_wal()'
-/opt/hookrelay/scripts/backup/pgbackrest.sh check
+compose exec -T postgres psql -U postgres -d hookrelay -At -c 'SELECT pg_switch_wal()' </dev/null
+/opt/hookrelay/scripts/backup/pgbackrest.sh check </dev/null
 compose exec -T postgres psql -U postgres -d hookrelay -At -f - < scripts/backup/manifest.sql > "$GD_DIR/expected.manifest.json"
 ```
 
@@ -1349,7 +1370,7 @@ export HOOKRELAY_PGBACKREST_REPO_PATH=$(sed -n 's/^HOOKRELAY_PGBACKREST_REPO_PAT
 scripts/backup/restore-drill.sh --image "$(cat deploy/postgres-image-digest.txt)" --latest \
   --secrets-dir /run/hookrelay/drill-secrets --expected "$GD_DIR/expected.manifest.json" \
   --app-check "$(cat /var/lib/hookrelay/releases/image-digest.txt)" --expect-keycloak-realm \
-  --report "$GD_DIR/drill-report-provisioning.json" --max-rto 7200; echo "exit=$?"
+  --report "$GD_DIR/drill-report-provisioning.json" --max-rto 7200 </dev/null; echo "exit=$?"
 rm -rf /run/hookrelay/drill-secrets
 unset HOOKRELAY_PGBACKREST_REPO_TYPE HOOKRELAY_PGBACKREST_AZURE_ACCOUNT HOOKRELAY_PGBACKREST_REPO_PATH
 python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["status"], r["mode"], r["rto_seconds"], r["flyway_version"], r["app_readiness_http_status"], r["keycloak_realm_rows"], r["problems"])' "$GD_DIR/drill-report-provisioning.json"
@@ -1486,7 +1507,7 @@ On the host as root (and after every later redeploy):
 ss -lntup | grep -v -E '127\.0\.0\.(1|53|54)(%[a-z0-9]+)?:|\[::1\]|:68 ' | awk '{print $1, $5, $7}'
 nft list table inet hookrelay_egress | grep -c counter
 /opt/hookrelay/deploy/egress/load-egress-policy.sh --verify-loaded
-/opt/hookrelay/deploy/bin/deploy.sh --check
+/opt/hookrelay/deploy/bin/deploy.sh --check </dev/null
 /opt/hookrelay/deploy/bin/host-state.py status
 cat /run/hookrelay/state/hookrelay-host.prom | grep -E '^hookrelay_host_(unlocked|secret_storage_ok) '
 docker inspect --format '{{.Name}} ro={{.HostConfig.ReadonlyRootfs}} caps={{.HostConfig.CapDrop}} user={{.Config.User}} restarts={{.RestartCount}}' $(compose ps -q)

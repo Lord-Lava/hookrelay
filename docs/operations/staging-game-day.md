@@ -1404,7 +1404,7 @@ psql_app -c "SELECT status, last_error_code, count(*) FROM deliveries GROUP BY 1
 psql_app -c "SELECT error_code, outcome, count(*) FROM delivery_attempts GROUP BY 1, 2 ORDER BY 1, 2"
 psql_app -c "SELECT count(*) FROM delivery_attempts WHERE error_code = 'LEASE_EXPIRED' AND started_at >= '<baseline start UTC>'"
 psql_app -c "SELECT count(*) FROM deliveries WHERE status = 'DEAD_LETTERED' AND terminal_at >= '<baseline start UTC>'"
-compose exec -T rabbitmq rabbitmqctl list_queues name messages
+compose exec -T rabbitmq rabbitmqctl list_queues name messages </dev/null
 export_window baseline <baseline start UTC>
 ```
 
@@ -1636,7 +1636,7 @@ says when GD-2 may then start without a written instruction. Readiness not `200`
 **Before T0** (host): the broker DLQ depth and the Flyway history:
 
 ```bash
-compose exec -T rabbitmq rabbitmqctl list_queues name messages
+compose exec -T rabbitmq rabbitmqctl list_queues name messages </dev/null
 psql_app -c "SELECT max(installed_rank), count(*) FROM flyway_schema_history"
 ```
 
@@ -1666,7 +1666,7 @@ const worker = async (w) => {
     console.log(at, "w" + w, sample);
   }
 };
-Promise.all([0, 1, 2, 3].map(worker)).then(() => console.log("done"));' > "$GD_DIR/gd2-backend-contract.log"
+Promise.all([0, 1, 2, 3].map(worker)).then(() => console.log("done"));' </dev/null > "$GD_DIR/gd2-backend-contract.log"
 unset HR_GD_KEY HR_GD_UNTIL_MS
 sleep $(( T1_EPOCH - $(date +%s) )); T1=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "T1=$T1"
 compose start postgres
@@ -1708,7 +1708,7 @@ During the outage also:
 
 ```bash
 docker inspect --format '{{.RestartCount}}' "$(compose ps -q backend)"
-compose exec -T rabbitmq rabbitmqctl list_queues name messages
+compose exec -T rabbitmq rabbitmqctl list_queues name messages </dev/null
 compose logs --since 10m backend | grep -c '"log":{"level":"ERROR"'
 ```
 
@@ -1731,7 +1731,7 @@ record either way), possibly `HookRelaySchedulerLoopStalled`; for each that fire
 psql_app -c "SELECT count(*) FROM deliveries WHERE status = 'IN_PROGRESS' AND lease_expires_at < clock_timestamp() - interval '10 seconds'"
 psql_app -c "SELECT count(*) FROM delivery_attempts WHERE error_code = 'LEASE_EXPIRED' AND started_at >= '$T0'"
 psql_app -c "SELECT max(installed_rank), count(*) FROM flyway_schema_history"
-compose exec -T rabbitmq rabbitmqctl list_queues name messages
+compose exec -T rabbitmq rabbitmqctl list_queues name messages </dev/null
 ```
 
 Expected `0` stale rows; the recovered attempts counted (they are re-sent: duplicates in the
@@ -2053,7 +2053,7 @@ conditions hold, and a re-run needs its own record.
 1. **G-A1 counts before:**
 
    ```bash
-   compose exec -T postgres psql -U postgres -d keycloak -At -c "SELECT count(*) FROM user_entity u JOIN realm r ON r.id = u.realm_id WHERE r.name = 'hookrelay'"
+   compose exec -T postgres psql -U postgres -d keycloak -At -c "SELECT count(*) FROM user_entity u JOIN realm r ON r.id = u.realm_id WHERE r.name = 'hookrelay'" </dev/null
    psql_app -c "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM organization_memberships)"
    ```
 
@@ -2088,12 +2088,12 @@ conditions hold, and a re-run needs its own record.
    2 minutes, on the host:
 
    ```bash
-   /opt/hookrelay/scripts/backup/pgbackrest.sh backup diff
-   /opt/hookrelay/scripts/backup/pgbackrest.sh info | tail -n 12          # for the evidence file
-   LABEL=$(/opt/hookrelay/scripts/backup/pgbackrest.sh info --output=json \
+   /opt/hookrelay/scripts/backup/pgbackrest.sh backup diff </dev/null
+   /opt/hookrelay/scripts/backup/pgbackrest.sh info </dev/null | tail -n 12          # for the evidence file
+   LABEL=$(/opt/hookrelay/scripts/backup/pgbackrest.sh info --output=json </dev/null \
      | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["backup"][-1]["label"])'); echo "LABEL=$LABEL"   # the newest backup, as listed above
    RP=gd4-tb-r2                  # a new name for every run: game day 3 used gd4-tb; gd4-tb-r3 for the next run, and so on
-   /opt/hookrelay/scripts/backup/restore-point.sh --name "$RP" --manifest "$GD_DIR/$RP.manifest.json" \
+   /opt/hookrelay/scripts/backup/restore-point.sh --name "$RP" --manifest "$GD_DIR/$RP.manifest.json" </dev/null \
      | tee "$GD_DIR/$RP.restore-point.txt"; echo "restore-point exit=${PIPESTATUS[0]}"
    python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); print(len(m["tables"]), "tables,", m["tables"].get("events"), "events, flyway", m["flyway"]["version"])' "$GD_DIR/$RP.manifest.json"
    ```
@@ -2113,7 +2113,7 @@ conditions hold, and a re-run needs its own record.
    seconds later, now with `--lock-wait 900`, **at most twice**, so three commands in all (RS-9):
 
    ```bash
-   /opt/hookrelay/scripts/backup/restore-point.sh --name "$RP" --manifest "$GD_DIR/$RP.manifest.json" --lock-wait 900 \
+   /opt/hookrelay/scripts/backup/restore-point.sh --name "$RP" --manifest "$GD_DIR/$RP.manifest.json" --lock-wait 900 </dev/null \
      | tee "$GD_DIR/$RP.restore-point.txt"; echo "restore-point exit=${PIPESTATUS[0]}"
    ```
 
@@ -2155,7 +2155,7 @@ conditions hold, and a re-run needs its own record.
    RUN=/run/hookrelay/gameday   # tmpfs (section 2): the log and the report stay here until step 6a is clean
    scripts/backup/restore-host.sh --target-name "$RP" --set "$LABEL" --expected "$GD_DIR/$RP.manifest.json" \
      --stop-services --no-start --confirm-host hr-staging \
-     --report "$RUN/$RP.restore-report.json" 2>&1 | tee "$RUN/$RP.restore.log"; echo "restore exit=${PIPESTATUS[0]}"
+     --report "$RUN/$RP.restore-report.json" </dev/null 2>&1 | tee "$RUN/$RP.restore.log"; echo "restore exit=${PIPESTATUS[0]}"
    find /run/hookrelay -maxdepth 1 -name '.restore.*'
    python3 - "$RUN/$RP.restore-report.json" "$GD_DIR/$RP.manifest.json" <<'PY'
    import json, sys
@@ -2259,7 +2259,7 @@ conditions hold, and a re-run needs its own record.
 8. **Start the stack** (the runbook's step 5):
 
    ```bash
-   /opt/hookrelay/deploy/bin/deploy.sh; echo "deploy exit=$?"
+   /opt/hookrelay/deploy/bin/deploy.sh </dev/null; echo "deploy exit=$?"
    T_READY=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "T_ready=$T_READY"
    python3 -c 'import sys; from datetime import datetime; t = [datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ") for v in sys.argv[1:]]; print("RTO seconds", int((t[1] - t[0]).total_seconds()))' "$T_STOP" "$T_READY"
    ```
@@ -2278,8 +2278,8 @@ conditions hold, and a re-run needs its own record.
    psql_app -c "SELECT count(*) FROM events"
    psql_app -c "SELECT max(version::int), bool_and(success) FROM flyway_schema_history"
    compose logs backend | grep -E 'Successfully validated [0-9]+ migration' | tail -n 1
-   compose exec -T postgres psql -U postgres -d hookrelay -At -c 'SELECT last_archived_wal, last_failed_wal FROM pg_stat_archiver'
-   compose exec -T postgres psql -U postgres -d keycloak -At -c "SELECT count(*) FROM user_entity u JOIN realm r ON r.id = u.realm_id WHERE r.name = 'hookrelay'"
+   compose exec -T postgres psql -U postgres -d hookrelay -At -c 'SELECT last_archived_wal, last_failed_wal FROM pg_stat_archiver' </dev/null
+   compose exec -T postgres psql -U postgres -d keycloak -At -c "SELECT count(*) FROM user_entity u JOIN realm r ON r.id = u.realm_id WHERE r.name = 'hookrelay'" </dev/null
    psql_app -c "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM organization_memberships)"
    ```
 
@@ -2556,17 +2556,17 @@ workstation variables):
 ```bash
 RC=$(git -C /opt/hookrelay describe --tags --exact-match HEAD); N1=v0.4.2; echo "RC=$RC N1=$N1"   # N1: the runner's N1 for this RC (v0.4.2 for v0.4.3)
 git -C /opt/hookrelay diff --stat "$N1".."$RC" -- backend/src/main/resources/db/migration | tail -n 1
-HOOKRELAY_IMAGE="$(cat /var/lib/hookrelay/releases/n1-image-digest.txt)" /opt/hookrelay/deploy/bin/deploy.sh; n1_status=$?; echo "N-1 exit=$n1_status"
+HOOKRELAY_IMAGE="$(cat /var/lib/hookrelay/releases/n1-image-digest.txt)" /opt/hookrelay/deploy/bin/deploy.sh </dev/null; n1_status=$?; echo "N-1 exit=$n1_status"
 mgmt /actuator/health/readiness | head -n 1
 if [ "$n1_status" -eq 0 ]; then
   # N-1 is recorded in .last-good, the candidate in .last-good.previous: --rollback rolls forward
-  /opt/hookrelay/deploy/bin/deploy.sh --rollback; echo "roll-forward exit=$?"
+  /opt/hookrelay/deploy/bin/deploy.sh --rollback </dev/null; echo "roll-forward exit=$?"
 else
   # a failed deployment records nothing, so --rollback would redeploy the release BEFORE the
   # candidate; redeploy the candidate itself, the image .env.prod names (the one deploy.sh printed)
   if [ "$(sed -n 's/^HOOKRELAY_IMAGE=//p' /opt/hookrelay/deploy/.env.prod)" = "$(cat /opt/hookrelay/deploy/.last-good)" ]; then
     echo ".env.prod names the recorded candidate"
-    /opt/hookrelay/deploy/bin/deploy.sh; echo "candidate redeploy exit=$?"
+    /opt/hookrelay/deploy/bin/deploy.sh </dev/null; echo "candidate redeploy exit=$?"
   else
     echo "MISMATCH: stop, nothing redeployed; compare with deploy.sh's printed command"
   fi
@@ -2608,7 +2608,7 @@ UTC date in the evidence file).
 **Restart under load.** Receiver: `gen a $half 600 gd7 & gen b $half 600 gd7 &`. After 2 minutes, T0:
 
 ```bash
-/opt/hookrelay/deploy/bin/deploy.sh --recreate-backend; echo "exit=$?"
+/opt/hookrelay/deploy/bin/deploy.sh --recreate-backend </dev/null; echo "exit=$?"
 docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' "$(compose ps -q backend)"
 docker logs --since 10m "$(docker ps -a --filter name=hookrelay-prod-backend --format '{{.ID}}' | tail -n 1)" 2>&1 | grep -E 'Commencing graceful shutdown|Graceful shutdown (complete|aborted)' | cut -c1-200
 ```
@@ -2737,7 +2737,7 @@ const token = (i) => [b64({ alg: "RS256", typ: "JWT", kid: "gd-unknown-" + i }),
   const by = {}; for (const [s, ms] of results) { (by[s] = by[s] || []).push(ms); }
   for (const s in by) { const v = by[s].sort((x, y) => x - y); console.log(s, "n=" + v.length, "p50=" + v[Math.floor(v.length / 2)], "max=" + v[v.length - 1]); }
   console.log("wave ms", Date.now() - t0);
-})();'
+})();' </dev/null
 nsenter -t "$pid" -n tc qdisc del dev "$iface" root; echo "S-A3 delay removed"
 else
   echo "S-A3 not executed on staging: no netem delay (record the R9.1 in-process result)"
