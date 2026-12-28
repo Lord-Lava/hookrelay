@@ -2742,25 +2742,22 @@ id=$(docker ps --all --quiet --filter label=com.docker.compose.project=hookrelay
 [ "$(wc -l <<< "$id")" = 1 ] || fail "more than one Keycloak container"
 image=none # a recreation that failed half way can leave no container
 if [ -n "$id" ]; then image=$(docker inspect --format '{{.Config.Image}}' "$id"); fi
+state=$(deploy/bin/host-state.py status)
+# Every success ends at the script's last line: an `exit 0` would skip remote_script's completion token.
 if [ "$image" != "$origin" ]; then
   [ "$stamp" != none ] || fail "Keycloak's container is not the earlier release's, and no dump from before is recorded: a dump taken now is no way back; escalate (keycloak-operations.md)"
-  recorded_dump
-  exit 0
-fi
-state=$(deploy/bin/host-state.py status)
-if ! grep -q '^host: unlocked' <<< "$state"; then
+elif ! grep -q '^host: unlocked' <<< "$state"; then
   [ "$stamp" != none ] || fail "the host is locked: PostgreSQL does not run, so no dump can be taken" 75
-  recorded_dump
-  exit 0
+else
+  [ "$(docker inspect --format '{{.State.Running}}' "$id")" = true ] || fail "the host is unlocked, but Keycloak does not run; investigate before the upgrade"
+  started=$(date -u +%Y%m%dT%H%M%SZ)
+  deploy/bin/host-state.py run logical-dump >&2 || fail "the logical dump failed (above)"
+  newest=$(find "$dir" -maxdepth 1 -type f -name 'keycloak-*.dump.age' -printf '%f\n' | sort | tail -n 1)
+  stamp=${newest#keycloak-} stamp=${stamp%.dump.age}
+  [[ "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] && [[ ! "$stamp" < "$started" ]] || fail "the job wrote no new dump of the database keycloak"
+  sha=$(sha256sum "$dir/$newest" | cut -d ' ' -f 1)
+  grep -qxF "$sha  $newest" "$dir/hookrelay-$stamp.sha256" || fail "the new Keycloak dump does not match its checksum file"
 fi
-[ "$(docker inspect --format '{{.State.Running}}' "$id")" = true ] || fail "the host is unlocked, but Keycloak does not run; investigate before the upgrade"
-started=$(date -u +%Y%m%dT%H%M%SZ)
-deploy/bin/host-state.py run logical-dump >&2 || fail "the logical dump failed (above)"
-newest=$(find "$dir" -maxdepth 1 -type f -name 'keycloak-*.dump.age' -printf '%f\n' | sort | tail -n 1)
-stamp=${newest#keycloak-} stamp=${stamp%.dump.age}
-[[ "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] && [[ ! "$stamp" < "$started" ]] || fail "the job wrote no new dump of the database keycloak"
-sha=$(sha256sum "$dir/$newest" | cut -d ' ' -f 1)
-grep -qxF "$sha  $newest" "$dir/hookrelay-$stamp.sha256" || fail "the new Keycloak dump does not match its checksum file"
 recorded_dump
 REMOTE
   ) || status=$?
@@ -2939,18 +2936,18 @@ print("\n".join(s+"\t"+t for s,t in v))') || { echo "the caddy service's configu
 # The lock deploy.sh and unlock.sh hold: no other deployment changes the stack meanwhile.
 exec 9>/run/lock/hookrelay-deploy.lock
 flock -n 9 || { echo "another deployment is running" >&2; exit 1; }
+# No `exit 0`: it would skip remote_script's completion token.
 if current; then
   echo "Caddy runs the checkout's configuration files (deploy/caddy)"
-  exit 0
-fi
-if grep -qxF 'apply_caddy_configuration() {' deploy/bin/deploy.sh; then
+elif grep -qxF 'apply_caddy_configuration() {' deploy/bin/deploy.sh; then
   echo "deploy.sh left Caddy on configuration files other than the checkout's (deploy/caddy): its apply_caddy_configuration failed to apply them" >&2
   exit 1
+else
+  echo "Caddy's mounted configuration files differ from the checkout's (a candidate before v0.4.1): recreating Caddy"
+  compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate caddy
+  current || { echo "the recreated Caddy has not mounted the checkout's configuration files" >&2; exit 1; }
+  echo "Caddy recreated with the checkout's configuration files (deploy/caddy)"
 fi
-echo "Caddy's mounted configuration files differ from the checkout's (a candidate before v0.4.1): recreating Caddy"
-compose up --detach --wait --wait-timeout 300 --no-deps --force-recreate caddy
-current || { echo "the recreated Caddy has not mounted the checkout's configuration files" >&2; exit 1; }
-echo "Caddy recreated with the checkout's configuration files (deploy/caddy)"
 REMOTE
 }
 

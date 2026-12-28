@@ -375,6 +375,24 @@ docker() {
                 self.assertNotIn('RAN', r.stdout)
                 self.assertFalse((self.root / 'ssh.args').exists())
 
+    # The last command that remote_script appends to every script: a harness that runs a script's body
+    # without the transport adds it, so a success that skips the completion token fails there as well.
+    COMPLETION = '\nprintf "%s\\n" SCRIPT-COMPLETED\n'
+
+    def completed(self, result):
+        """Requires the completion line at the end of a successful remote script's output and removes it."""
+        if result.returncode == 0:
+            self.assertTrue(result.stdout.endswith('SCRIPT-COMPLETED\n'),
+                            'a success without the completion token, which remote_script refuses:\n' + result.stdout)
+        result.stdout = result.stdout.removesuffix('SCRIPT-COMPLETED\n')
+        return result
+
+    def test_givenRunnerSource_whenScanned_thenNoRemoteScriptExitsWithSuccessBeforeItsCompletionToken(self):
+        scripts = re.findall(r"<<'REMOTE'[^\n]*\n(.*?)\nREMOTE(?:\n|$)", SOURCE, re.S)
+        self.assertGreater(len(scripts), 20)
+        for script in scripts:
+            self.assertNotRegex(script, r'(?m)(^|[;{]|&&|\|\||then|else)\s*exit(\s+0)?\s*($|[;}#])')
+
     def test_givenRunnerSource_whenScanned_thenEveryRemoteHeredocUsesRemoteScript(self):
         code = [line for line in SOURCE.splitlines() if not line.lstrip().startswith('#')]
         heredocs = [line for line in code if "<<'REMOTE'" in line]
@@ -1862,8 +1880,8 @@ docker() {
     python3 -I -c 'import json,os,sys; v=json.loads(os.environ["FIX_VOLUMES"]).get(sys.argv[2]); v or sys.exit(1); print(v[1] if "Mountpoint" in sys.argv[1] else v[0])' "$4" "$5"
 }
 """
-        return subprocess.run(['bash', '-c', fake + body, 'remote-script'], capture_output=True, text=True, timeout=30,
-                              stdin=subprocess.DEVNULL, env=dict(self.env, FIX_VOLUMES=json.dumps(volumes)))
+        return self.completed(subprocess.run(['bash', '-c', fake + body + self.COMPLETION, 'remote-script'], capture_output=True, text=True,
+                                             timeout=30, stdin=subprocess.DEVNULL, env=dict(self.env, FIX_VOLUMES=json.dumps(volumes))))
 
     def test_givenHostSettings_whenRead_thenOnlyARestoredVolumeOnTheDataDiskAndAKeyVersionPass(self):
         disk = '/srv/hookrelay-data/docker/volumes/x/_data'
@@ -2028,12 +2046,12 @@ case "$*" in
 esac
 """)
         tool.chmod(0o755)
-        r = subprocess.run(['bash', '-c', fake + body, 'remote-script', self.ORIGIN_KEYCLOAK, stamp, sha], capture_output=True,
+        r = subprocess.run(['bash', '-c', fake + body + self.COMPLETION, 'remote-script', self.ORIGIN_KEYCLOAK, stamp, sha], capture_output=True,
                            text=True, timeout=30, stdin=subprocess.DEVNULL,
                            env=dict(self.env, FAKE_HOST=str(host), FAKE_BACKUPS=str(backups), FIX_IMAGE=image or self.ORIGIN_KEYCLOAK,
                                     FIX_RUNNING=running, FIX_JOB=job, FIX_IDS=ids,
                                     FIX_HOST='unlocked at 2026-12-28T08:00:00Z' if unlocked else 'LOCKED; booted 2026-12-28T07:00:00Z'))
-        return r, host
+        return self.completed(r), host
 
     @staticmethod
     def hours_ago(hours):
@@ -2180,8 +2198,8 @@ systemctl() {
     esac
 }
 """
-        r = subprocess.run(['bash', '-c', fake + body, 'remote-script'], capture_output=True, text=True, timeout=30,
-                           stdin=subprocess.DEVNULL, env=dict(self.env, FAKE_HOST=str(host), FAKE_TARGET=str(target), **fixtures))
+        r = self.completed(subprocess.run(['bash', '-c', fake + body + self.COMPLETION, 'remote-script'], capture_output=True, text=True, timeout=30,
+                                          stdin=subprocess.DEVNULL, env=dict(self.env, FAKE_HOST=str(host), FAKE_TARGET=str(target), **fixtures)))
         calls = (host / 'systemctl').read_text().splitlines() if (host / 'systemctl').exists() else []
         return r, target, calls
 
@@ -2273,11 +2291,11 @@ print(json.dumps({"services":{"caddy":{"volumes":binds+[{"type":"volume","source
         body = (self.root / 'caddy.sh').read_text()
         self.assertEqual(1, body.count('/run/lock/hookrelay-deploy.lock'))
         body = body.replace('/run/lock/hookrelay-deploy.lock', str(host / 'deploy.lock'))
-        result = subprocess.run(['bash', '-c', self.CADDY_FAKES + body, 'remote-script'],
+        result = subprocess.run(['bash', '-c', self.CADDY_FAKES + body + self.COMPLETION, 'remote-script'],
                                 env=dict(self.env, FAKE_ROOT=str(host), **fixtures), capture_output=True, text=True,
                                 timeout=60, stdin=subprocess.DEVNULL)
         calls = (self.root / 'docker').read_text().splitlines() if (self.root / 'docker').exists() else []
-        return result, [call for call in calls if '--force-recreate caddy' in call]
+        return self.completed(result), [call for call in calls if '--force-recreate caddy' in call]
 
     RELEASE_CADDY = {'Caddyfile': '# Caddyfile of the release\n', 'hookrelay-site.caddy': '# hookrelay-site.caddy of the release\n'}
     EARLIER_CADDY = dict(RELEASE_CADDY, **{'hookrelay-site.caddy': '# earlier\n'})
