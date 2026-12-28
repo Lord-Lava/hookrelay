@@ -23,7 +23,9 @@ The trial answers three questions on the game day's candidate:
 3. Do retries still start late, and does that depend on the load?
 
 It does not judge any criterion, and it changes nothing by itself: the load of the game day is the
-maintainer's decision ([PD-5](staging-game-day.md#14-proposed-decisions-for-game-day-4-not-in-force)).
+maintainer's decision, registered in
+[section 3 of the game day](staging-game-day.md#3-session-setup) (PD-5, accepted on 2026-12-28). Part 2 is also the
+start gate of the game day (PD-7, accepted on 2026-12-28).
 
 ## 2. Limits
 
@@ -138,10 +140,11 @@ At the end: `wait_terminal "<T0>" 3000`.
 |---|---|---|
 | Refused requests | receiver: `histogram` and `dispositions` for each generator. A `503` after 2 seconds or more is the pool's timeout | every answer is `202`, no request error, in both parts |
 | Connection pool | workstation: the queries below; `sampler.log` shows when | timeouts `0`; no two samples in a row with waiting threads |
-| Drain time | `gd-prom.py steady <minute 5> <minute 20>` gives `S`; then `gd-prom.py drain <T0> <T1> 20 <L>` | the backlog falls to 20 rows or less within the printed bound and stays there for 2 minutes. Record the result with `S` instead of `20` too (decision C1 as in force) |
+| Drain time | `gd-prom.py steady <minute 5> <minute 20>` gives `S`; then `gd-prom.py drain <T0> <T1> 20 <L>` | the backlog falls to 20 rows or less within the printed bound and stays there for 2 minutes. For the record only, run `drain` again with the printed `hold_level` (C1 as amended on 2026-12-28) and with `S` |
 | Data disk | workstation: the Azure query below; `disk.log` for the peaks | steady state: average of minutes 5 to 20 at most 70 % of the IOPS, and no minute at 95 % or more. Outage and drain: recorded |
 | Slow commits | host: the `grep` of [database-outage.md, Diagnosis](../runbooks/database-outage.md#diagnosis), with `--since` the start | recorded |
-| Retry lateness (part 2) | host: `export_window lt<L> "<T0>" "<phase b start>"`, then `python3 "$GD_DIR/gd-attempts.py" "$GD_DIR/attempts-lt<L>.csv" "<endpoint id of a1>" "<phase b start>" "<T0>" "$GD_DIR/lt<L>-backend.log" 20` | judged apart, see below: `verdict_from_export`, `counted_outside`, `outside_attribution`, `lateness_seconds_p99`, `lateness_seconds_max` |
+| Retry lateness (part 2) | host: `export_window lt<L> "<T0>" "<phase b start>"`, then `python3 "$GD_DIR/gd-attempts.py" "$GD_DIR/attempts-lt<L>.csv" "<endpoint id of a1>" "<phase b start>" "<T0>" "$GD_DIR/lt<L>-backend.log" 20` | judged apart, as the start gate: `counted_outside` `0`, `verdict_from_export` `PASS if V1 and V3 hold`, and V1 and V3 hold (next row). Record also `outside_attribution`, `lateness_seconds_p99`, `lateness_seconds_max` |
+| C5a's V1 and V3 (part 2) | the commands of GD-3, [section 7](staging-game-day.md#7-exercises-gd-1-to-gd-7): on the receiver the report of `gen-ltretrya<L>-a.json` (its `rate`, `durationSeconds` and records); on the host the count of running backends, the environment's key names and the image's entrypoint and command | V1: `rate 4 durationSeconds 600`, at most 2,400 records. V3: one backend, exactly the two key names and the entrypoint that GD-3 names |
 | CPU credits, memory | staging-deployment.md, section 4; `resources.log`, `oom` | no global stop condition was met |
 
 ```bash
@@ -170,15 +173,16 @@ capacity targets and not criteria.
    get a pass; only a void run is (a generator killed by the slice's cap, a credit pause), under a new
    label such as `lt20b`.
 3. Level 10 fails: no game day. The capacity is then a defect to fix in the software first.
-4. Part 2 with `counted_outside` above 0: `R9.2-GD3-C5A-GAPS` is still there, and GD-3 would fail
-   criterion 5. Run part 2 once more at the next lower level, only to learn whether the load matters. Do
-   not lower the load for this reason alone; the decision is PD-7. `verdict_from_export` can also be
-   `FAIL` or `NOT MET` with `counted_outside` 0: GD-3 would then not pass criterion 5 either. Record the
-   value that caused it (C5a names them) and treat it in the same way.
+4. **The start gate (PD-7).** The game day may start only when part 2 passed the whole C5a verdict at the load
+   that is registered. `counted_outside` above 0, `verdict_from_export` `FAIL` or `NOT MET`, or a failed V1 or
+   V3 closes the gate: `R9.2-GD3-C5A-GAPS` is then fixed first, in a new release with a new trial. Record the
+   value that caused it (C5a names them). Run part 2 once more at the next lower level, only to learn whether
+   the load matters; that run does not open the gate, and the load is not lowered for this reason alone.
 5. One pass is one observation, not a guarantee. If a level passes only just (one minute close to a limit),
    say so in the proposal.
 
-The maintainer decides the load in writing before slot 1 of the game day. After slot 1 the load is not
+The maintainer decides the load in writing before slot 1 of the game day, and a reviewed change puts the value
+into section 3 of the game day ("Registered load"). After slot 1 the load is not
 changed any more, whatever the results are.
 
 ## 7. Record and time
@@ -188,12 +192,12 @@ changed any more, whatever the results are.
 | Start, T0, T1, end (UTC) | | | |
 | Requests, answers by status, request errors | | | |
 | Pool timeouts, most waiting threads, longest wait for a connection | | | |
-| `S`, drain time to 20 rows, drain time by C1, bound | | | |
+| `S`, drain time to 20 rows, `H`, hold level, drain time by C1, bound | | | |
 | IOPS consumed in steady state: average, highest minute | | | |
 | IOPS consumed in outage and drain: highest minute, minutes at 95 % or more | | | |
 | Highest `writes_s` and `write_ms` of `disk.log` | | | |
 | Commits over 1 second, checkpoints (times) | | | |
-| Part 2: judged gaps, `counted_outside`, classes, lateness p99 and max | | | |
+| Part 2: judged gaps, `counted_outside`, classes, lateness p99 and max, `verdict_from_export`, V1, V3; gate open or closed | | | |
 | Part 2: refused requests, tenant B's p99 (`gd-ledger.py`), optional | | | |
 | CPU credits at start and end, lowest free memory | | | |
 | Result and proposal | | | |

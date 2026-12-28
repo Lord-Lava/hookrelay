@@ -12,9 +12,10 @@ and how the evidence file `docs/verification/GAME_DAY_<date>.md` is written from
 
 **Status (2026-12-28): game day 4 is being prepared; it has not run.** Its candidate is **v0.4.3** and
 its N-1 is **v0.4.2** ("Game day 4" below: preconditions). The exercises are named GD-1 to GD-7 in every
-run; "GD-4" is always the restore exercise, never the fourth game day. Some questions that would change
-how a criterion is measured, the load or a stop are open: they are PROPOSED in
-[section 14](#14-proposed-decisions-for-game-day-4-not-in-force) and not in force. Game day 3
+run; "GD-4" is always the restore exercise, never the fourth game day. The maintainer accepted eight
+decisions for it on 2026-12-28 (PD-1 to PD-8): sections 1 to 13 state them as rules, and
+[section 14](#14-decisions-for-game-day-4-accepted) gives the reasons. The load itself is registered only after the load
+trial (PD-5). Game day 3
 ran on 2026-12-26 and 27 with v0.4.1 under P11 and failed: criteria 1 (`R9.2-GD3-GD1-POOL`), 5
 (`R9.2-GD3-C5A-GAPS`), 9 (unfixed blocking deviation `R9.2-V12` / `R9.2-GD3-GA2-ADMIN-URL`; log
 attested and signed under P4) and 13 (open defects) failed; criteria 2, 3, 4, 6, 7 (Option A,
@@ -58,11 +59,20 @@ preconditions, each recorded in the evidence file before slot 1:
    `git rev-parse 'v0.4.2^{commit}'` and `git rev-parse 'v0.4.3^{commit}'` print the two commits above.
 2. v0.4.3's GitHub release is published with its digest assets, and the release run of its tag push
    succeeded (staging-deployment.md, section 3).
-3. **Staging email (P7 as amended).** EMAIL_PLAN.md E7 steps 1 to 10 passed on staging with v0.4.1
+3. **Staging email (P7 as amended; PD-6).** EMAIL_PLAN.md E7 steps 1 to 10 passed on staging with v0.4.1
    ([email-staging.md](../verification/email-staging.md), 2026-12-14 to 26). Since then the release
-   changed and the backend's Resend key was replaced (game day 3's record, section 1). Whether that
-   record still counts is open (PD-6, section 14); slot 1 does not start before the maintainer has
-   decided it.
+   changed and the backend's Resend key was replaced (game day 3's record, section 1). That record counts
+   for steps 1, 2, 6, 7, 8 and 10. The others are repeated on v0.4.3 before slot 1, and the results are added
+   to `email-staging.md` with date and release:
+   - step 3: the new key is rendered (`render-secrets: rendered resend-api-key`, a name only);
+   - step 4: the egress check and the probe of `api.resend.com:443`, from the output of the upgrade
+     (precondition 4);
+   - step 5, one invitation, after precondition 8: `gd-owner` invites `gd-member` to `gd-tenant-c`, never to
+     S-A4's `gd-tenant-a`. It is delivered; `spf`, `dkim` and `dmarc` pass; the link is not rewritten; it is
+     accepted once. Then `gd-owner` removes the member;
+   - step 9: the log check, counts only.
+
+   If one of them fails, the game day does not start.
 4. **The upgrade.** The staging host, deployed with v0.4.1, is upgraded as
    [From v0.4.1 to v0.4.3](staging-deployment.md#from-v041-to-v043) says, steps 1 to 6: they include the
    mandatory steps of the [v0.4.2](../release-notes/v0.4.2.md) and [v0.4.3](../release-notes/v0.4.3.md)
@@ -101,16 +111,75 @@ preconditions, each recorded in the evidence file before slot 1:
    | Left over | Consequence for this run |
    |---|---|
    | the four deactivated organizations with nine endpoints (`c-hold-1` to `c-hold-4` disabled) and no active API key | `organizations` holds each `gd-tenant-*` name twice (GD-4 step 0); GD-6's re-encryption also counts the nine old endpoints; `gd-owner` sees only the new organizations |
-   | about 1,200 dead letters in the old organizations | `HookRelayDeadLetterAge` (`info`, older than one day) is expected to be `firing` from the first session on: see PD-8. SQL counts without a start time include them |
+   | about 1,200 dead letters in the old organizations | `HookRelayDeadLetterAge` (`info`, older than one day) is expected to be `firing` from the first session on: section 6 names it as the one exception (PD-8). SQL counts without a start time include them |
    | the restored volume `hookrelay-prod_postgres_data-20261227T090556Z`, which `HOOKRELAY_PG_VOLUME` names | it is GD-4's **starting** volume; the volume `hookrelay-prod_postgres_data` no longer exists |
    | the database cluster on timeline 2, and the used restore point name `gd4-tb` | GD-4 lands on timeline 3 and uses the new name `gd4-tb-r2` |
    | `SIGNING_KEY_VERSION=v3` and an empty decryption key ring (`v1` and `v2` are in escrow) | GD-6 rotates `v3` to `v4` |
    | raw evidence in the dated directories on both hosts | not touched; this run writes to directories of its own dates |
 
-10. **The load trial** ([staging-load-trial.md](staging-load-trial.md)) has run on v0.4.3, and the maintainer
-    has decided the open items of [section 14](#14-proposed-decisions-for-game-day-4-not-in-force), above
-    all the load (PD-5), in writing. An accepted item is moved into its section by a reviewed change
-    before slot 1. The trial's numbers are not evidence for any criterion.
+10. **The load trial** ([staging-load-trial.md](staging-load-trial.md)) has run on v0.4.3, and:
+    - *the load (PD-5):* the maintainer has registered it in writing, and a reviewed change has put the value
+      into section 3 ("Registered load");
+    - *the start gate (PD-7):* part 2 of the trial at that load passed the **whole** C5a verdict:
+      `counted_outside` `0`, `verdict_from_export` `PASS if V1 and V3 hold`, and V1 and V3 hold. With
+      `FAIL`, `NOT MET` or a failed V1 or V3 the game day does not start: `R9.2-GD3-C5A-GAPS` is fixed first,
+      in a new release with a new trial.
+
+    The trial's numbers are not evidence for any criterion.
+11. **Game day 3's hold level (PD-1).** C1's new hold level `H` (section 2) was accepted on the condition
+    that the level game day 3 would have had is computed and recorded first. It changes no verdict of game
+    day 3. On the host (root, helpers of staging-deployment.md section 2), read-only, from Prometheus's own
+    data; it keeps 15 days, so run this **before 2027-01-10**:
+
+    ```bash
+    while read -r name query; do
+      prom "/api/v1/query?$(python3 -c 'import sys, urllib.parse; print(urllib.parse.urlencode({"query": sys.argv[1], "time": "2026-12-26T21:50:39Z"}))' "$query")" </dev/null \
+        | python3 -c 'import json, sys; r = json.load(sys.stdin)["data"]["result"]; print(sys.argv[1], r[0]["value"][1] if r else "no data")' "$name"
+    done <<'EOF'
+    samples count_over_time(sum(hookrelay_outbox_backlog)[1801s:15s])
+    S quantile_over_time(0.95, sum(hookrelay_outbox_backlog)[1801s:15s])
+    H quantile_over_time(0.95, max_over_time(sum(hookrelay_outbox_backlog)[2m:15s])[28m:15s])
+    EOF
+    ```
+
+    Expected form: three lines, `samples 120` (or `121`), `S 1.05` (game day 3's recorded value, about
+    `1.0499...` when unrounded: it proves that the data is the right one) and `H <number>`. Copy the lines
+    into the evidence file (template, section 1). An `H` above 20 rows means that the cap would have applied to
+    game day 3 and its level would have been `S`: record that too.
+
+    *If the data is missing* (`no data`, fewer samples or another `S`), use the baseline series that game day 3
+    saved on the same host. It prints one line per series in the file; the right one has `S 1.05`:
+
+    ```bash
+    f=$(find /var/lib/hookrelay/gameday -name preserve-prom-baseline.json); echo "$f"
+    python3 - "$f" <<'PY'
+    import collections, json, sys
+    from datetime import datetime
+    start, end = (datetime.fromisoformat(t).timestamp() for t in ('2026-12-26T21:20:38+00:00', '2026-12-26T21:50:39+00:00'))
+    def p95(values):  # as PromQL's quantile_over_time: linear between the neighbouring ranks
+        v = sorted(values); rank = 0.95 * (len(v) - 1); low = int(rank)
+        return v[low] + (v[min(low + 1, len(v) - 1)] - v[low]) * (rank - low)
+    def walk(node, path):
+        if isinstance(node, dict) and isinstance(node.get('result'), list):
+            sums = collections.defaultdict(lambda: collections.defaultdict(float))
+            for series in node['result']:
+                for t, value in series.get('values', []):
+                    if start <= float(t) <= end: sums[series.get('metric', {}).get('__name__', '-')][float(t)] += float(value)
+            for name, points in sums.items():
+                times = sorted(points)
+                peaks = [max(points[u] for u in times if t - 120 < u <= t) for t in times if t > end - 1680]
+                if peaks: print(path, name, 'samples', len(times), 'S', round(p95(points.values()), 2), 'H', round(p95(peaks), 2))
+        elif isinstance(node, dict):
+            for key, child in node.items(): walk(child, f'{path}/{key}')
+        elif isinstance(node, list):
+            for index, child in enumerate(node): walk(child, f'{path}/{index}')
+    walk(json.load(open(sys.argv[1])), '')
+    PY
+    ```
+
+    If neither source gives a line with `S 1.05`, record "not computable" with both outputs. The condition of
+    PD-1 is then not met, and C1 is judged with the level `S` instead of `H`, unless the maintainer decides
+    otherwise in writing before slot 1.
 
 **Game day 3 (2026-12-26 and 27)** had the candidate **v0.4.1** (`3a9a89e4cfa2caef36c472343b0e2232d67812ef`) and N-1
 **v0.4.0** (`f890e6faef2fa1ca288ef735437facb7d923c0c1`). Its preconditions had the numbers used above, 1 to 6; its record
@@ -148,7 +217,7 @@ format (section 3).
 11. [Cleanup](#11-cleanup)
 12. [Measurement-window review: Standard_B4s_v2](#12-measurement-window-review-standard_b4s_v2)
 13. [Capacity follow-up: the 3-hour broker drill](#13-capacity-follow-up-the-3-hour-broker-drill)
-14. [Proposed decisions for game day 4 (not in force)](#14-proposed-decisions-for-game-day-4-not-in-force)
+14. [Decisions for game day 4 (accepted)](#14-decisions-for-game-day-4-accepted)
 
 ## 1. Roles, rules and authority
 
@@ -191,12 +260,13 @@ Rules:
   never relax the host policy or the SSRF rules to make a step pass.
 - **Criteria as the plan states them.** The decisions of section 2 fix how criteria 1, 2, 3 and 7
   are measured, and P4 who counts as criterion 9's non-author; they change no bound except the
-  maintainer's amendments of criteria 3 and 9 of 2026-12-15 (the plan's Step R9.2, section O); P11
+  maintainer's amendments of criteria 3 and 9 of 2026-12-15 (the plan's Step R9.2, section O); the
+  amendment of 2026-12-28 changes C1's hold level, not criterion 1's time bound; P11
   (2026-12-16) settles who may conduct and how, and changes no bound. C3
   names the one 500 that the API's contract itself prescribes, a `COMMIT` whose outcome is unknown,
   and how the logs prove it; every other 500 still fails criterion 3. Every other criterion is
-  judged as written in the plan's section H, with the plan's dated amendments of 2026-12-15 and
-  2026-12-16 (Step R9.2, section O).
+  judged as written in the plan's section H, with the plan's dated amendments of 2026-12-15,
+  2026-12-16 and 2026-12-28 (Step R9.2, section O).
 - **Every number has its command.** Where a value cannot be measured, write "not measured" and say
   why.
 
@@ -315,20 +385,22 @@ the procedure's text leaves room, the narrower reading that P11 adds is marked "
 | RS-6 | the monitoring tunnel does not work | record a deviation and use `prom`, `am` and `GD_PROM_VIA_COMPOSE=1` | section 3 |
 | RS-7 | GD-4 step 0: the loaded firewall is not the checkout's | `systemctl reload hookrelay-egress`, then the guard again | GD-4 step 0 |
 | RS-8 | GD-4 step 0: the G4-1 comparison shows another service, a `DIFFERENT` or its `STOP` line | record a deviation and run both scripts with `HOOKRELAY_COMPOSE` as written there | GD-4 step 0 |
-| RS-9 | GD-4 step 4: `exit=1` with "no restore point was created" | the same command again a few seconds later; each attempt recorded | GD-4 step 4 |
+| RS-9 | GD-4 step 4: `exit=1` with "no restore point was created" | the command again a few seconds later with `--lock-wait 900`, at most twice, so three commands in all; each recorded. After the third failure GD-4 stops before step 5, and only a written instruction resumes it (PD-3, 2026-12-28) | GD-4 step 4 |
 | RS-10 | GD-4 step 6: exit `3` that names the firewall, or exit `2` | reload the policy as in RS-7, or correct the command to exactly step 6's text, then step 6 again; logged as a deviation when the runbook did not say it. P11: an exit `3` that names any other precondition is an ambiguity and a stop | GD-4 step 6, exit status |
 | RS-11 | GD-4 failed and the script's last line says `HOOKRELAY_PG_VOLUME still names ..., which is UNTOUCHED` | `deploy/bin/deploy.sh` brings the stack back; the day continues with GD-4 recorded as FAIL | GD-4, end |
 | RS-12 | GD-4 failed after the switch (`HOOKRELAY_PG_VOLUME names the RESTORED volume`) | the runbook's step 3, "Finishing a run that failed after the switch", then GD-4 steps 7 and 8. P11: the day goes on only on the maintainer's written instruction | GD-4, end |
 | RS-13 | GD-6 stuck leases: fewer than 11 in three rounds | another round, all within 15 minutes of the first | GD-6 |
 | RS-14 | GD-6 rollback: N-1's `deploy.sh` failed | the plain `deploy.sh` redeploys the candidate as written; the `MISMATCH` line is a stop | GD-6 |
 | RS-15 | a skip that the procedure itself prescribes: S-A3 without `sch_netem` (the block prints its `not executed` line); `HookRelayDeadLetterRatio` without its quiet period; G-A2 already done at provisioning (the provisioning record shows it) | record it as the procedure says. P11: the quiet period is objective. The dead-letter generator starts once no generator has run for 30 minutes (the generators' records) and no delivery attempt other than the rotation's canary deliveries to `b1` started in those 30 minutes (`psql_app -c "SELECT count(*) FROM delivery_attempts a JOIN deliveries d ON d.project_id = a.project_id AND d.id = a.delivery_id WHERE a.started_at >= now() - interval '30 minutes' AND d.endpoint_id <> '<endpoint id of b1>'"` prints `0`); the conductor waits for that and records "promtool only" only when the session reaches its end (section 4's 19:00 UTC schedule or a credit pause) first | sections 7 and 8 |
+| RS-16 | GD-1 stopped by a `STOP` line of `gd_pair` (PD-2, 2026-12-28) | GD-1 is recorded as FAIL of criterion 1 and is not repeated in this run. GD-2 starts without a written instruction only when all of these hold: the broker runs; `wait_terminal` returned with `0`; the `dispositions` of both generators are recorded; the ledger check shows no missing event; section 6's preconditions hold; no global stop condition is open. If one does not hold, the stop holds until the maintainer instructs. An authorisation that says the run ends after such a stop goes first | GD-1, stop conditions |
 
 Without such a rule, every other stop holds until the maintainer instructs in writing. That covers:
 
 - every other condition of section 5;
-- GD-1's `STOP` line, and GD-1 with readiness not `200`;
+- GD-1's `STOP` line when a condition of RS-16 does not hold, and GD-1 with readiness not `200`;
 - a failed stop-path rehearsal (GD-1 does not start);
 - a backend restart in GD-2;
+- GD-4 step 4 without a restore point after the third command (RS-9);
 - every other GD-4 stop condition (a secret value or a leftover `.restore.*` directory, counts that
   differ, step 10's `NOT removed`, which keeps the volume);
 - an unexpected GD-6 dead-letter probe ("stop and fix the endpoint": the fix is the maintainer's
@@ -655,7 +727,8 @@ environment's own rootful daemon (otherwise it is a stop). `gd-keycloak.py creat
 `docker compose run -e` keeps the variable in that short-lived container's configuration, which the
 Docker daemon holds until the container is removed (`--rm`): part of the accepted Keycloak exception,
 and the reason nothing inspects a container meanwhile. A step that ends on an unexpected page exits 1 with a fixed code (for example
-`rekey failed: find-gd-c`); that is an ambiguity under item 2 and a stop. `gd-hygiene.py` runs
+`rekey failed: find-gd-c`); that is an ambiguity under item 2 and a stop. The one exception is
+`sa4-remove failed: sa4-observation`: S-A4 (section 8) allows one second reading of the page first (PD-4). `gd-hygiene.py` runs
 before every `gd-values.py delete --all`, which also deletes the digest index. Local verification of
 the scripts (fakes only; nothing reaches staging, Keycloak or a mailbox): `scripts/test_game_day_*.py`,
 with the browser steps against a local fake of the dashboard and the pinned Keycloak 26.8.4 image when
@@ -670,7 +743,10 @@ apply from game day 3 on, the evidence file repeats them with that date, and the
 2026-12-13 and 2026-12-14 keep their verdicts. **Amended by the maintainer on 2026-12-16** (P11, the
 delegated conductor), before game day 3 and before any of its measurements, on the same terms.
 **Amended by the maintainer on 2026-12-16** (C5a, criterion 5's phase a), before game day 3 and before
-any of its measurements, on the same terms.
+any of its measurements, on the same terms. **Amended by the maintainer on 2026-12-28** (C1's hold level,
+P7's email record, and the load that "10" stands for in C5a), before game day 4 and before any of its
+measurements; the amendments apply from game day 4 on, and every earlier record keeps its verdict. The
+other decisions of that day are in the sections they change; section 14 lists all eight with their reasons.
 
 | ID | Decision | What the procedure does |
 |---|---|---|
@@ -680,15 +756,15 @@ any of its measurements, on the same terms.
 | P4 | **Amended by the maintainer on 2026-12-15, from game day 3 on:** the non-author operator of criterion 9 is the delegated assistant that the maintainer authorises in writing for the run, or the maintainer (section 1). The operator wrote and edited none of the runbooks it executes, before or during the run: a deviation's fix is written by someone else in a reviewed pull request and then re-run by the operator. The operator attests the deviation log. **The maintainer signs the deviation log** after the run, with name and UTC date; the signature states that the maintainer authorised this operator for this run before slot 1, has read every row of the log, agrees with the blocking or non-blocking classification of each row, and knows of no ambiguity, missing step or changed step of the runbooks executed that the log omits. A log without the signature does not meet criterion 9. (Wording of 2026-12-12: "The maintainer is the non-author operator"; game day 2's delegated operation did not meet it, and its record keeps that.) | the authorisation is recorded before slot 1 (template, section 1); the operator's attestation and the maintainer's signature close the deviation log (template, section 7), which R9.3 checks blind |
 | P5 | The 3-hour broker drill of [capacity/README.md](../capacity/README.md#5-approved-targets) runs as a separate session after the game day, recorded as a capacity follow-up | section 13; not part of the game-day criteria |
 | P6 | Live two-JVM dispatcher evidence (ADR-017's R3.5 addendum, ruling X-12) is recorded as **not executed**, citing `TwoInstanceClaimExclusivityIntegrationTest` and `CompletionTriggeredDispatchIntegrationTest` (two in-process engines on one PostgreSQL), and carried to R9.3 | the evidence file's not-executed list |
-| P7 | The two synthetic test users are created with kcadm and `emailVerified=true`, with the evidence the keycloak-operations runbook requires, and deleted at cleanup; SMTP stays off. Keycloak SMTP stays **off** on staging for the game day; the Keycloak SMTP change (v0.4.0) makes `deploy.sh` accept `KEYCLOAK_SMTP_ENABLED=true` on the beta and the staging host only and refuse it in production, and staging's bounded SMTP verification window (evidence item E7 and the keycloak-operations runbook) runs only after the game day. **Extended by the maintainer on 2026-12-13:** Keycloak SMTP stays disabled for the initial deployment and all of R9.2, although the staging store holds `keycloak-smtp-password` (a Resend key restricted to `notify.staging.hook-relay.dev`), so E7 comes only after R9.2. **Amended by the maintainer on 2026-12-15, for game day 3:** its candidate v0.4.1 refuses a console without email (CFG-21), so staging's transactional email from the backend is turned on and verified under [EMAIL_PLAN.md](../EMAIL_PLAN.md) milestone E7, steps 1 to 10, **before** game day 3 (status, precondition 3), not after R9.2. Those steps do not enable Keycloak SMTP: it stays off for game day 3, its bounded SMTP verification window (the keycloak-operations runbook) still comes only after R9.2, and the test users are still created with kcadm and `emailVerified=true`. With email on, the security notices that game-day actions cause (EMAIL_PLAN.md section 8) go to the test users' addresses on the operator's own mailbox and use staging's share; the evidence file records the email alerts that fire | [staging-deployment.md, section 15](staging-deployment.md#15-keycloak-realm-and-clients); section 11 |
+| P7 | The two synthetic test users are created with kcadm and `emailVerified=true`, with the evidence the keycloak-operations runbook requires, and deleted at cleanup; SMTP stays off. Keycloak SMTP stays **off** on staging for the game day; the Keycloak SMTP change (v0.4.0) makes `deploy.sh` accept `KEYCLOAK_SMTP_ENABLED=true` on the beta and the staging host only and refuse it in production, and staging's bounded SMTP verification window (evidence item E7 and the keycloak-operations runbook) runs only after the game day. **Extended by the maintainer on 2026-12-13:** Keycloak SMTP stays disabled for the initial deployment and all of R9.2, although the staging store holds `keycloak-smtp-password` (a Resend key restricted to `notify.staging.hook-relay.dev`), so E7 comes only after R9.2. **Amended by the maintainer on 2026-12-15, for game day 3:** its candidate v0.4.1 refuses a console without email (CFG-21), so staging's transactional email from the backend is turned on and verified under [EMAIL_PLAN.md](../EMAIL_PLAN.md) milestone E7, steps 1 to 10, **before** game day 3 (status, precondition 3), not after R9.2. Those steps do not enable Keycloak SMTP: it stays off for game day 3, its bounded SMTP verification window (the keycloak-operations runbook) still comes only after R9.2, and the test users are still created with kcadm and `emailVerified=true`. With email on, the security notices that game-day actions cause (EMAIL_PLAN.md section 8) go to the test users' addresses on the operator's own mailbox and use staging's share; the evidence file records the email alerts that fire. **Amended by the maintainer on 2026-12-28, for game day 4 (PD-6):** the E7 record of v0.4.1 counts for steps 1, 2, 6, 7, 8 and 10; steps 3, 4, 5 (one invitation) and 9 are repeated on v0.4.3 before slot 1, as precondition 3 states | [staging-deployment.md, section 15](staging-deployment.md#15-keycloak-realm-and-clients); section 11 |
 | P8 | G-A3 expects a re-sign-in: the dashboard's in-memory sessions are deliberate (ADR-037). G-A3 passes on "re-sign-in without a password prompt, a clean redirect, the Keycloak session intact"; phase-a-identity.md carries the dated amendment | section 8 |
 | P9 | A reviewed, scripted real restore, `scripts/backup/restore-host.sh` (a sibling of `restore-drill.sh` that restores into a fresh volume behind host and confirmation guards; `restore-from-backup.md` calls it), owned by R8.5/R8.6, added before the release candidate. **Merged on 2026-12-12** (pull request #97, with `scripts/backup/restore-point.sh`) | GD-4 uses both by name through the runbook; this document gives no hand-built restore commands |
 | P10 | The plan's hygiene grep matches its own command line once quoted in the evidence file | section 10 quotes an equivalent pattern that cannot match itself |
-| P11 | **Added by the maintainer on 2026-12-16, from game day 3 on.** The conductor may be the maintainer or a delegated agent that the maintainer authorises in writing for the named run, recorded before slot 1. The authorisation names the game day number and its dates, the agent (a session started for the run, with no task of writing runbooks), the candidate and N-1, the roles covered, and its date. It is made in a server-timestamped artefact of the maintainer's account, which the record links; each written instruction is made the same way. One authorisation may cover conductor and operator, and it may give GD-4's authorisation (G4-5) in advance in the same message. A delegated conductor's decisions are rule-based. A global stop condition, an exercise stop condition, a blocking deviation or an ambiguity about a destructive step stops the exercise and is recorded. It makes no discretionary continue or skip. Resumption needs a rule that this procedure already has (RS-1 to RS-15, with the narrower readings P11 adds marked) or the maintainer's written instruction. Every question that the procedure's text does not answer is a blocking deviation and a stop. The GD-1 and GD-2 incident's decisions are fixed in advance. Elevated access is granted for the run's window only, in an environment that holds nothing else, and logged without values. It is SSH from the allowlisted address with a run key; the Azure CLI for VM power and metrics with a run credential limited to `hookrelay-staging`, never the maintainer's sign-in; and the staging host age identity for unlocks and the store edits of GD-6 and G-A3. No repository write credential is granted. No secret value may enter the agent's output or transcript. The synthetic values of each session's re-keying and of the test users' browser steps are captured by the agent straight into 0600 files of its own in the run environment, never on a command line or in an environment variable, and used headlessly by scripts reviewed before slot 1. They are deleted at cleanup (amended the same day). The temporary Keycloak administrator's password is file-captured as well, generated into such a file and used through Keycloak's non-interactive interfaces (`--password:env`, `KC_CLI_PASSWORD`, passed by name only). That environment-variable exception holds only with the maintainer's written acceptance, quoted before slot 1; without it, the temporary-administrator steps stay the maintainer's. S-A4's invitation link and other synthetic mail are read by a reviewed script from one dedicated synthetic test mailbox, which the maintainer sets up before slot 1 with a read-only credential file, moving the test users' addresses to it and setting their passwords; its address is never written into the repository or the evidence. The age identity is held, but the store's contents and unlock's rendered files are never read into an output; the store edits decrypt the store only inside the edit method. The run SSH key and Azure credential, the Grafana password and the Resend keys stay no-view. The maintainer's in-run list is empty (amended again the same day): the maintainer's part is the set-up before slot 1, the signature and the post-run revocations and rotations, which now include the mailbox, a check that no temporary administrator remains, and the escrow of GD-6's retired key after the run. After the run, the agent removes its SSH key from both hosts. The maintainer deletes the Azure credential and verifies both hosts and the Activity Log. The maintainer also rotates the staging host age identity and the store's recipients, the store values that reach beyond the staging hosts, and the synthetic tenants' keys or lists them as residual. GD-6's master-key rotation does not count as rotating away from a key the agent held. The residual (the agent could read every staging store value, the staging database and its backups during the window; synthetic data only) is accepted and recorded. With one agent as conductor, operator and scribe, criterion 9's non-author property rests on two things: the agent having written and edited none of the runbooks (attested for its session), and the maintainer's post-run signature of the deviation log, which stays required, unchanged (P4). Without the signature criterion 9 is not met. No criterion's bound, C3, P7, or the staging-only and synthetic-data rules change | section 1, [Delegated conductor](#delegated-conductor-p11); the authorisation, the access record and the stop log (template, sections 1 and 3); revocation and rotation (section 11) |
-| C1 | Criterion 1, "drained": the outbox backlog (`sum(hookrelay_outbox_backlog)`) returns to the baseline's steady-state level, its **p95 over the 30-minute baseline**, within the bound `1.5 * P` after the broker's start, and stays at or below it for 2 minutes. The ledger check still requires every event to be delivered | `gd-prom.py steady` and `drain` (section 3) |
+| P11 | **Added by the maintainer on 2026-12-16, from game day 3 on.** The conductor may be the maintainer or a delegated agent that the maintainer authorises in writing for the named run, recorded before slot 1. The authorisation names the game day number and its dates, the agent (a session started for the run, with no task of writing runbooks), the candidate and N-1, the roles covered, and its date. It is made in a server-timestamped artefact of the maintainer's account, which the record links; each written instruction is made the same way. One authorisation may cover conductor and operator, and it may give GD-4's authorisation (G4-5) in advance in the same message. A delegated conductor's decisions are rule-based. A global stop condition, an exercise stop condition, a blocking deviation or an ambiguity about a destructive step stops the exercise and is recorded. It makes no discretionary continue or skip. Resumption needs a rule that this procedure already has (RS-1 to RS-15, with the narrower readings P11 adds marked; RS-16 since 2026-12-28) or the maintainer's written instruction. Every question that the procedure's text does not answer is a blocking deviation and a stop. The GD-1 and GD-2 incident's decisions are fixed in advance. Elevated access is granted for the run's window only, in an environment that holds nothing else, and logged without values. It is SSH from the allowlisted address with a run key; the Azure CLI for VM power and metrics with a run credential limited to `hookrelay-staging`, never the maintainer's sign-in; and the staging host age identity for unlocks and the store edits of GD-6 and G-A3. No repository write credential is granted. No secret value may enter the agent's output or transcript. The synthetic values of each session's re-keying and of the test users' browser steps are captured by the agent straight into 0600 files of its own in the run environment, never on a command line or in an environment variable, and used headlessly by scripts reviewed before slot 1. They are deleted at cleanup (amended the same day). The temporary Keycloak administrator's password is file-captured as well, generated into such a file and used through Keycloak's non-interactive interfaces (`--password:env`, `KC_CLI_PASSWORD`, passed by name only). That environment-variable exception holds only with the maintainer's written acceptance, quoted before slot 1; without it, the temporary-administrator steps stay the maintainer's. S-A4's invitation link and other synthetic mail are read by a reviewed script from one dedicated synthetic test mailbox, which the maintainer sets up before slot 1 with a read-only credential file, moving the test users' addresses to it and setting their passwords; its address is never written into the repository or the evidence. The age identity is held, but the store's contents and unlock's rendered files are never read into an output; the store edits decrypt the store only inside the edit method. The run SSH key and Azure credential, the Grafana password and the Resend keys stay no-view. The maintainer's in-run list is empty (amended again the same day): the maintainer's part is the set-up before slot 1, the signature and the post-run revocations and rotations, which now include the mailbox, a check that no temporary administrator remains, and the escrow of GD-6's retired key after the run. After the run, the agent removes its SSH key from both hosts. The maintainer deletes the Azure credential and verifies both hosts and the Activity Log. The maintainer also rotates the staging host age identity and the store's recipients, the store values that reach beyond the staging hosts, and the synthetic tenants' keys or lists them as residual. GD-6's master-key rotation does not count as rotating away from a key the agent held. The residual (the agent could read every staging store value, the staging database and its backups during the window; synthetic data only) is accepted and recorded. With one agent as conductor, operator and scribe, criterion 9's non-author property rests on two things: the agent having written and edited none of the runbooks (attested for its session), and the maintainer's post-run signature of the deviation log, which stays required, unchanged (P4). Without the signature criterion 9 is not met. No criterion's bound, C3, P7, or the staging-only and synthetic-data rules change | section 1, [Delegated conductor](#delegated-conductor-p11); the authorisation, the access record and the stop log (template, sections 1 and 3); revocation and rotation (section 11) |
+| C1 | **Amended by the maintainer on 2026-12-28, from game day 4 on (PD-1).** Criterion 1, "drained": the outbox backlog (`sum(hookrelay_outbox_backlog)`) falls to the **hold level** within the bound `1.5 * P` after the broker's start, and stays at or below it for 2 minutes. The hold level is `H`, the p95 of the baseline's 2-minute maxima, `quantile_over_time(0.95, max_over_time(sum(hookrelay_outbox_backlog)[2m:15s])[28m:15s])` at the end of the 30-minute baseline, recorded before GD-1. **Cap:** if `H` is above 20 rows, the baseline is not steady and the hold level is `S`, the p95 of the baseline's single samples (the level of game days 1 to 3). The same holds when the condition of precondition 11 is not met. The evidence gives the result with `H` and with `S`. The time bound, the 2 minutes, "0 non-202" and the ledger check (every event delivered) are unchanged | `gd-prom.py steady` prints `S`, `H` and the hold level, `gd-prom.py drain` judges it (section 3) |
 | C2 | Criterion 2, TTA: from the first Prometheus evaluation at which the rule's **condition** is true to the first at which the alert is `firing`, compared with the rule's `for` plus two scrape intervals (30 s). Injection to condition-true is recorded separately as TTD | Prometheus's `activeAt` (the first evaluation with the condition true) and Alertmanager's `startsAt` (the evaluation at which the alert fired), `updatedAt` and receiver, from `alerts.log` (section 3); `gd-prom.py tta` cross-checks them |
 | C3 | **Added by the maintainer on 2026-12-15, from game day 3 on.** Criterion 3: a `500` answered during GD-2 meets the contract, and counts as a conforming sample of the 100 % and not as a "status 500" of the criterion, only when it is a `500 application/problem+json` without `BODY-LEAK` (where the sample records them: the probe and the edge sampler) and the backend's own log shows that the request's session had ended before its `COMMIT` reply arrived (the `COMMIT` was in flight when the database stopped). That is the one case that `components.responses.ServiceUnavailable` of `docs/openapi.yaml` answers with `500`, because the outcome is unknown (pull request #136, `common/DatabaseUnavailability.java`: a session ended before `COMMIT` is the database `503`; `DatabaseShutdownIntegrationTest` pins the `COMMIT` case at `500`). The evidence is a **COMMIT case**: one `requestId` (set by `RequestIdFilter` on every line a request logs, and returned as `X-Request-Id`) whose backend lines in the GD-2 window (T0 to T1 plus 60 s) contain, in this order, (a) the WARN of logger `com.zaxxer.hikari.pool.ProxyConnection` `... marked as broken because of SQLSTATE(<state>), ...` with `<state>` one of `57P01`, `57P02`, `57P03` (`SERVER_SHUTDOWN_STATES`) or `08000`, `08001`, `08003`, `08004`, `08006` (`CONNECTION_LOST_STATES`); (b) the ERROR of logger `org.springframework.jdbc.support.JdbcTransactionManager` `Commit exception overridden by rollback exception` with `error.type` `org.springframework.dao.DataAccessResourceFailureException` and an `error.message` that begins with `JDBC commit;`; and (c) the ERROR of logger `com.hookrelay.api.ApiExceptionHandler` `Unexpected exception while handling a request` with `error.type` `org.springframework.transaction.TransactionSystemException`. **Matching**, by `requestId` first: a probe `500` by its `X-Request-Id` (the backend probe records it for every response that is not `503`). Then every other `500` of the window, the generators' (their request records) and the edge sampler's, by time: the COMMIT case's line (c) falls within the request's span (generator: `startedAt` to `startedAt + durationMs`; edge sample: `at` to `at` plus 5 s), widened by the two hosts' recorded clock offsets and 1 ms of rounding. Each COMMIT case matches at most one `500`. **Criterion 3 fails** on any `500` left unmatched, and on any `OTHER-500` of the helper, whether or not a sample recorded its response: an `Unexpected exception while handling a request` line that is not line (c) of a COMMIT case, or an ERROR line of a logger under `org.apache.catalina` (Tomcat's own `500` for an exception that left the filters, which carries no `requestId`; any such line in the window counts, even one that no request explains, so the rule fails closed). A COMMIT case that no sample matched is recorded and fails nothing. Every other ERROR line of the window is recorded and explained; one that no known cause explains is a defect (section 10). A COMMIT-case `500` is not counted as accepted: its event may or may not exist | GD-2: the probe prints `X-Request-Id` for every response that is not `503`; after T1 plus 60 s, `gd2_commit_cases` classifies the backend log of the window (counts, logger names, `error.type` and `requestId`s; a message only for the known loggers); the evidence file lists every `500` with its matched COMMIT case, the three lines' times and the SQLSTATE (template, section 3) |
-| C5a | **Added by the maintainer on 2026-12-16, from game day 3 on.** Criterion 5's part "A's attempt gaps within D-04 plus or minus 50 %" is judged in GD-3's phase a on a load whose retry demand stays within the documented per-project start rate, and every retry gap of the phase is judged. **Why.** `rate-per-project-per-second` (20 attempt starts per second per project on each instance; the production default, unchanged) caps a project whose only endpoint fails. At 10 events per second, phase a asks `a1` for up to about 40 attempts per second (the first attempts plus those of D-04's first three steps), so retries queue behind the start limit and leave D-04's tolerance whatever the lane's speed: game day 2 had 4,771 gaps outside, and its attempts export shows `a1` at never more than 20 starts in one second, and at 20 in 242 of 600 seconds (benchmark B4c, [capacity/README.md](../capacity/README.md) section 4.3, the ADR-017 amendment of 2026-12-15). That run measured the start limit, not D-04. The limit is documented behaviour of the candidate v0.4.1 in ADR-017 and `application.yml`; the public contract states it from 0.4.2. **Load.** Phase a sends tenant A **4 events per second** (`gen a 4 600 gd3a`). `a1`'s nominal demand then rises in steps to 16 attempts per second (4, then 8, 12 and 16 as each retry step joins), 80 % of the limit on one instance; jitter still lets single seconds reach the limit. Tenant B sends 10 per second throughout, and tenant A's load in phases b and c is again 10 per second (`gen a 10 900 gd3bc`, started with phase b). The maintainer's "about 18 per second" would be 4.5 events per second. 4 is chosen so that the verdict rests on the exclusion below as little as possible: a queue model of the lane (the limit as a sliding one-second window, the 250 ms poll, a lane cycle of 29 to 45 ms, the production jitter), which gives about 5,040 gaps outside at 10 events per second (game day 2: 4,771; B4c: 4,809 to 4,816), leaves no gap outside in 100 of 100 runs at 4 and some in 6 to 8 of 100 at 4.5. **Why an exclusion as well.** Even at 4 events per second a burst of due retries can meet the limit in a single second, and a retry whose jitter drew the top second leaves its band when it starts about 1 s late (ADR-018 leaves out the top second as the margin for the attempt's duration and the claim): a one-off laptop run of B4c's phase a with `a1` at 4 per second and `b1` at 10 on the production settings (a local change of the benchmark's arrival rate, not committed; its report's description still says 10 events/s for both) gave 5,419 gaps within and 1 outside, 3 ms beyond its band, with at most 21 starts in one second. A rule that fails a correct system for its documented limit would not test D-04. **Classes.** Each retry's due time is the `nextAttemptAt` of the backend's `Delivery attempt finished` line for the attempt before it (that line carries `deliveryId`, `cycle` and `attempt`); its lateness is its start minus that due time. Every gap outside D-04 gets exactly one class, in this order: `due_unknown` (no line gives its due time); `early` (it started more than 1 ms before its due time); `schedule` (the logged due time minus the earlier attempt's start lies outside the step's band: the scheduler placed it there); `start_rate` (the due time was within the band and the start came so late that the gap left it, while the limit held A's project: at least the start limit minus 2 project starts in the second before the start, and on average at least 0.8 times the limit per second from the due time to the start); `other` (the rest: the lane, the claim, a stall). The start limit is 20 times the number of backend instances. Minus 2 allows for a freed slot that is used a claim late and for the gap between a claim and its `started_at` (capacity README section 4.3); 0.8 (16 per second) lies below every rate measured on a saturated lane (B4c 19.1 to 19.2; game day 1's staging lane about 16.8; game day 2's whole phase, ramp included, 17.7) and well above a stalled dispatcher. An early start is counted even when its gap is within D-04. Only `start_rate` gaps are excused: they are the retries that the documented limit delayed. **Verdict of phase a's part, in this order.** (1) **FAIL** when a gap of the classes `due_unknown`, `early`, `schedule` or `other` is counted (`counted_outside` above 0), or (V5) an attempt of A's project in phase a ended `LEASE_EXPIRED`, or a cycle misses an attempt number (`d04_cycles_skipped_numbering_gap`). (2) Otherwise **NOT MET** when a check fails: (V1) A's phase-a generator was `gen a 4 600 gd3a` (its report's `rate` 4 and `durationSeconds` 600) with at most 2,400 records; (V2) no attempt of A's project on another endpoint started in phase a (`other_endpoint_starts_of_project` 0); (V3) one running `backend`, whose container environment names no key that sets the dispatcher or the retry policy besides `DELIVERY_DISPATCHER_ENABLED` and `HOOKRELAY_DELIVERY_DISPATCHER_INSTANCEID`, and no `SPRING_APPLICATION_JSON`, `SPRING_CONFIG_`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `JAVA_OPTS` key, with the image's entrypoint and command recorded (so the defaults hold: 20 starts per second per project, 4 in flight per project, claims at least 25 ms apart, the D-04 schedule); (V4) at least 2,000, 1,800 and 600 judged gaps of steps 1, 2 and 3 (`d04_gaps_by_step`, within plus outside; expected about 2,360, 2,120 and 930); (V6) the backend log is complete: its first line is at most 5 s after T0 and every judged gap has a due time; or the excused and excluded gaps together (`start_rate` and the slow-attempt exclusions, `excused_and_excluded`) are more than 1 % of the gaps (`excused_ceiling`): then the run's demand was not within the documented rate (1 % is about 54 gaps; the model expects none at 4 events per second). (3) Otherwise **PASS**. `gd-attempts.py` prints the part it can derive from the export as `verdict_from_export`; V1 and V3 are read from the generator's report and the container. Game day 2's shape (10 events per second) cannot pass: in the model nearly every outside gap is `start_rate`, far above the ceiling, so it is not met, and on staging any `other` among them would fail it. GD-3 is not repeated to obtain a verdict for this part; RS-2 (a generator killed by the slice's cap) still applies. The classes, starts per second and lateness are recorded with the verdict (template, section 3). **Unchanged and changed.** Unchanged: B's p99 bound in phases a, b and c, 0 `LEASE_EXPIRED` in phase b, criterion 6, C3, P7, P11 and every other criterion, bound and gate rule. Changed, and stated with the result: tenant A runs two generators; in phase a, A's failing endpoint adds at most about 16 attempts per second to the dispatcher instead of 20 (B's p99 there is measured beside about 26 attempt starts per second instead of 30); and phase c's drain starts with fewer of phase a's deliveries (about 4,500 due instead of 6,700, estimated from the schedule). That is still a drain at the start limit for several minutes, far more than the 1 % of the window that a p99 reads, so B's p99 in phase c still measures B's tail beside a capped drain. The records of 2026-12-13 and 2026-12-14 keep their verdicts | GD-3: the generators, phase b's start, the backend log of phase a captured 60 s after phase b's start, the measurements (`gd-attempts.py` with the phase-a arguments, the instance and settings check, the generator reports); `gd-attempts.py`'s `c5a` output (section 3); template, section 3 |
+| C5a | **Added by the maintainer on 2026-12-16, from game day 3 on.** Criterion 5's part "A's attempt gaps within D-04 plus or minus 50 %" is judged in GD-3's phase a on a load whose retry demand stays within the documented per-project start rate, and every retry gap of the phase is judged. **Why.** `rate-per-project-per-second` (20 attempt starts per second per project on each instance; the production default, unchanged) caps a project whose only endpoint fails. At 10 events per second, phase a asks `a1` for up to about 40 attempts per second (the first attempts plus those of D-04's first three steps), so retries queue behind the start limit and leave D-04's tolerance whatever the lane's speed: game day 2 had 4,771 gaps outside, and its attempts export shows `a1` at never more than 20 starts in one second, and at 20 in 242 of 600 seconds (benchmark B4c, [capacity/README.md](../capacity/README.md) section 4.3, the ADR-017 amendment of 2026-12-15). That run measured the start limit, not D-04. The limit is documented behaviour of the candidate v0.4.1 in ADR-017 and `application.yml`; the public contract states it from 0.4.2. **Load.** (Since 2026-12-28, PD-5: tenant A's 4 events per second stay; every "10 per second" of tenant B and of tenant A's phases b and c below is game day 3's and is now `L / 2` of the registered load, section 3.) Phase a sends tenant A **4 events per second** (`gen a 4 600 gd3a`). `a1`'s nominal demand then rises in steps to 16 attempts per second (4, then 8, 12 and 16 as each retry step joins), 80 % of the limit on one instance; jitter still lets single seconds reach the limit. Tenant B sends 10 per second throughout, and tenant A's load in phases b and c is again 10 per second (`gen a 10 900 gd3bc`, started with phase b). The maintainer's "about 18 per second" would be 4.5 events per second. 4 is chosen so that the verdict rests on the exclusion below as little as possible: a queue model of the lane (the limit as a sliding one-second window, the 250 ms poll, a lane cycle of 29 to 45 ms, the production jitter), which gives about 5,040 gaps outside at 10 events per second (game day 2: 4,771; B4c: 4,809 to 4,816), leaves no gap outside in 100 of 100 runs at 4 and some in 6 to 8 of 100 at 4.5. **Why an exclusion as well.** Even at 4 events per second a burst of due retries can meet the limit in a single second, and a retry whose jitter drew the top second leaves its band when it starts about 1 s late (ADR-018 leaves out the top second as the margin for the attempt's duration and the claim): a one-off laptop run of B4c's phase a with `a1` at 4 per second and `b1` at 10 on the production settings (a local change of the benchmark's arrival rate, not committed; its report's description still says 10 events/s for both) gave 5,419 gaps within and 1 outside, 3 ms beyond its band, with at most 21 starts in one second. A rule that fails a correct system for its documented limit would not test D-04. **Classes.** Each retry's due time is the `nextAttemptAt` of the backend's `Delivery attempt finished` line for the attempt before it (that line carries `deliveryId`, `cycle` and `attempt`); its lateness is its start minus that due time. Every gap outside D-04 gets exactly one class, in this order: `due_unknown` (no line gives its due time); `early` (it started more than 1 ms before its due time); `schedule` (the logged due time minus the earlier attempt's start lies outside the step's band: the scheduler placed it there); `start_rate` (the due time was within the band and the start came so late that the gap left it, while the limit held A's project: at least the start limit minus 2 project starts in the second before the start, and on average at least 0.8 times the limit per second from the due time to the start); `other` (the rest: the lane, the claim, a stall). The start limit is 20 times the number of backend instances. Minus 2 allows for a freed slot that is used a claim late and for the gap between a claim and its `started_at` (capacity README section 4.3); 0.8 (16 per second) lies below every rate measured on a saturated lane (B4c 19.1 to 19.2; game day 1's staging lane about 16.8; game day 2's whole phase, ramp included, 17.7) and well above a stalled dispatcher. An early start is counted even when its gap is within D-04. Only `start_rate` gaps are excused: they are the retries that the documented limit delayed. **Verdict of phase a's part, in this order.** (1) **FAIL** when a gap of the classes `due_unknown`, `early`, `schedule` or `other` is counted (`counted_outside` above 0), or (V5) an attempt of A's project in phase a ended `LEASE_EXPIRED`, or a cycle misses an attempt number (`d04_cycles_skipped_numbering_gap`). (2) Otherwise **NOT MET** when a check fails: (V1) A's phase-a generator was `gen a 4 600 gd3a` (its report's `rate` 4 and `durationSeconds` 600) with at most 2,400 records; (V2) no attempt of A's project on another endpoint started in phase a (`other_endpoint_starts_of_project` 0); (V3) one running `backend`, whose container environment names no key that sets the dispatcher or the retry policy besides `DELIVERY_DISPATCHER_ENABLED` and `HOOKRELAY_DELIVERY_DISPATCHER_INSTANCEID`, and no `SPRING_APPLICATION_JSON`, `SPRING_CONFIG_`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `JAVA_OPTS` key, with the image's entrypoint and command recorded (so the defaults hold: 20 starts per second per project, 4 in flight per project, claims at least 25 ms apart, the D-04 schedule); (V4) at least 2,000, 1,800 and 600 judged gaps of steps 1, 2 and 3 (`d04_gaps_by_step`, within plus outside; expected about 2,360, 2,120 and 930); (V6) the backend log is complete: its first line is at most 5 s after T0 and every judged gap has a due time; or the excused and excluded gaps together (`start_rate` and the slow-attempt exclusions, `excused_and_excluded`) are more than 1 % of the gaps (`excused_ceiling`): then the run's demand was not within the documented rate (1 % is about 54 gaps; the model expects none at 4 events per second). (3) Otherwise **PASS**. `gd-attempts.py` prints the part it can derive from the export as `verdict_from_export`; V1 and V3 are read from the generator's report and the container. Game day 2's shape (10 events per second) cannot pass: in the model nearly every outside gap is `start_rate`, far above the ceiling, so it is not met, and on staging any `other` among them would fail it. GD-3 is not repeated to obtain a verdict for this part; RS-2 (a generator killed by the slice's cap) still applies. The classes, starts per second and lateness are recorded with the verdict (template, section 3). **Unchanged and changed.** Unchanged: B's p99 bound in phases a, b and c, 0 `LEASE_EXPIRED` in phase b, criterion 6, C3, P7, P11 and every other criterion, bound and gate rule. Changed, and stated with the result: tenant A runs two generators; in phase a, A's failing endpoint adds at most about 16 attempts per second to the dispatcher instead of 20 (B's p99 there is measured beside about 26 attempt starts per second instead of 30); and phase c's drain starts with fewer of phase a's deliveries (about 4,500 due instead of 6,700, estimated from the schedule). That is still a drain at the start limit for several minutes, far more than the 1 % of the window that a p99 reads, so B's p99 in phase c still measures B's tail beside a capped drain. The records of 2026-12-13 and 2026-12-14 keep their verdicts | GD-3: the generators, phase b's start, the backend log of phase a captured 60 s after phase b's start, the measurements (`gd-attempts.py` with the phase-a arguments, the instance and settings check, the generator reports); `gd-attempts.py`'s `c5a` output (section 3); template, section 3 |
 | C7 | Criterion 7: at `T_b`, a named PostgreSQL restore point (`pg_create_restore_point`) and the table counts are taken in one transaction; the restore goes to exactly that restore point, so the counts must be **equal** (no range). "Checksum verified" means `pgbackrest verify` succeeds and the SHA-256 of the backup's manifest is recorded | GD-4: `restore-point.sh` takes the point and the count snapshot in one transaction; `restore-host.sh --target-name --expected` restores to exactly it, and its report gives `comparison` `exact` with no problem (counts equal), `repository_verified` `true` (`pgbackrest verify`) and `backup_manifest_sha256` with `backup_label` |
 
 **Named restore point: support check.** PostgreSQL recovers to a named restore point with
@@ -798,12 +874,13 @@ cat > "$GD_LOCAL/gd-prom.py" <<'PY'
 """Prometheus queries of the staging game day (staging-game-day.md, sections 2 and 4), through the tunnel
 (localhost:9091), or with GD_PROM_VIA_COMPOSE=1 as root on the host, inside the prometheus container.
   tta ALERT T0 [END]           TTD (T0 to condition true), TTA (condition true to firing), reset
-  steady START END             p95 of sum(hookrelay_outbox_backlog) over the baseline window
-  drain T0 T1 STEADY RATE      criterion 1: drained time against 1.5 * P, P = r*T/(d - r) + 60 s
+  steady START END             C1 over the baseline window: S (p95 of the samples), H (p95 of the 2-minute maxima)
+                               and the hold level (H, or S when H is above 20 rows)
+  drain T0 T1 LEVEL RATE       criterion 1: drained time against 1.5 * P, P = r*T/(d - r) + 60 s
 Times are UTC, for example 2026-12-13T10:15:00Z."""
 import json, os, subprocess, sys, urllib.parse, urllib.request
 from datetime import datetime, timezone
-BASE, STEP, D_REFERENCE, BACKOFF = 'http://127.0.0.1:9091', 15, 2426.0, 60.0
+BASE, STEP, D_REFERENCE, BACKOFF, HOLD_CAP = 'http://127.0.0.1:9091', 15, 2426.0, 60.0, 20.0
 COMPOSE = ['docker', 'compose', '--env-file', '/opt/hookrelay/deploy/.env.prod', '-f', '/opt/hookrelay/deploy/compose.prod.yml',
            '-f', '/opt/hookrelay/deploy/compose.alert-private.yml']
 def get(path, **params):
@@ -845,18 +922,24 @@ if mode == 'tta':
 elif mode == 'steady':
     start, end = at(sys.argv[2]), at(sys.argv[3])
     window = int(end - start)
-    query = f'quantile_over_time(0.95, sum(hookrelay_outbox_backlog)[{window}s:{STEP}s])'
-    result = get('/api/v1/query', query=query, time=end)['result']
-    print(json.dumps({'query': query, 'time': iso(end), 'steady_p95': float(result[0]['value'][1]) if result else None}))
+    queries = {'S': f'quantile_over_time(0.95, sum(hookrelay_outbox_backlog)[{window}s:{STEP}s])',
+               'H': f'quantile_over_time(0.95, max_over_time(sum(hookrelay_outbox_backlog)[2m:{STEP}s])[{max(1, window // 60 - 2)}m:{STEP}s])'}
+    out = {'time': iso(end), 'queries': queries}
+    for name, query in queries.items():
+        result = get('/api/v1/query', query=query, time=end)['result']
+        out[name] = float(result[0]['value'][1]) if result else None
+    if None not in (out['S'], out['H']):
+        out['hold_level'] = out['H'] if out['H'] <= HOLD_CAP else out['S']
+    print(json.dumps(out))
 elif mode == 'drain':
-    t0, t1, steady, rate = at(sys.argv[2]), at(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5])
+    t0, t1, level, rate = at(sys.argv[2]), at(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5])
     outage = t1 - t0
     p = rate * outage / (D_REFERENCE - rate) + BACKOFF
     series = samples('sum(hookrelay_outbox_backlog)', t1, t1 + 3600)
     hold = 120 // STEP + 1
     drained = next((t for i, (t, _) in enumerate(series)
-                    if len(series[i:i + hold]) == hold and all(v <= steady for _, v in series[i:i + hold])), None)
-    out = {'outage_seconds': round(outage), 'rate': rate, 'P_seconds': round(p, 1), 'bound_seconds': round(1.5 * p, 1), 'steady_p95': steady,
+                    if len(series[i:i + hold]) == hold and all(v <= level for _, v in series[i:i + hold])), None)
+    out = {'outage_seconds': round(outage), 'rate': rate, 'P_seconds': round(p, 1), 'bound_seconds': round(1.5 * p, 1), 'level': level,
            'drained_at': iso(drained) if drained else None}
     if drained:
         out.update(drain_seconds=round(drained - t1), within_bound=drained - t1 <= 1.5 * p)
@@ -865,7 +948,7 @@ PY
 python3 "$GD_LOCAL/gd-prom.py" steady "$(date -u -v-5M +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '-5 minutes' +%Y-%m-%dT%H:%M:%SZ)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ```
 
-Expected: a JSON line with a number (the tunnel and Prometheus work).
+Expected: a JSON line with numbers for `S`, `H` and `hold_level` (the tunnel and Prometheus work).
 
 **Alert evidence (host, root, its own SSH session, for the whole day).** Every 15 s (Prometheus's
 scrape and evaluation interval), each alert as Prometheus holds it (`state` `pending` or `firing`,
@@ -889,7 +972,8 @@ alerts_poll | tee -a "$GD_DIR/alerts.log"
 Expected from the first line on: `HookRelayAlertingHeartbeat` `firing` in Prometheus and `active` in
 Alertmanager with the receiver `heartbeat` only, never `page` or `ticket` (ADR-040: always firing,
 severity `info`, exempt from every inhibition; on staging `heartbeat` pings nothing), the positive
-check that routing works; no other alert. `unreadable` on two lines in a
+check that routing works; no other alert, except `HookRelayDeadLetterAge`
+under section 6's one exception (PD-8). `unreadable` on two lines in a
 row outside an injection that stops the stack is a finding.
 
 **Receiver (root, `ssh -t hr-staging-receiver sudo -i`):** the load generator of R5.4 runs here.
@@ -957,8 +1041,24 @@ connection) took about 14 MiB more on HTTPS. The baseline records the slice's `M
 with two generators (it counts the slice's page cache too); when more run at once (S-A5 adds tenant
 D) check it again.
 
-The fixed ingest rate is **20 events per second, 10 to tenant A and 10 to tenant B** (the plan's
-default; R5.4 published no different beta target; whether game day 4 keeps it is PD-5, section 14). It stays below the project request limit
+**Registered load (PD-5, 2026-12-28).** The ingest rate is `L` events per second, `L / 2` to tenant A and
+`L / 2` to tenant B. `L` is the highest of 20, 15 and 10 that passes the load trial.
+
+> **`L` = `<TO BE REGISTERED after the load trial: 20, 15 or 10>`**, decided by the maintainer on
+> `<date, link>`. Slot 1 does not start while this line has no value.
+
+The value is set before slot 1 because of the trial alone, and never changed after a result of the game day
+is known. Game days 1 to 3 had 20 (the plan's default; R5.4 published no different beta target). With 15 or
+10 the game day proves less: its record, and any statement about what the beta host supports, name the lower
+rate. On the receiver, once per session, for every generator command below (GD-3's phase a, S-A1, S-A5 and
+GD-6 have fixed rates of their own, none above 10 per second in all):
+
+```bash
+L=<registered load>
+half=$(python3 -c 'import sys; load = int(sys.argv[1]); assert load in (20, 15, 10); print(load / 2)' "$L"); echo "L=$L, $half per tenant"
+```
+
+It stays below the project request limit
 (1,000 requests per 60 s per project, about 16.7 per second). Each project's API reads count against
 the same limit: keep analysis reads off the load window or under 5 per second.
 
@@ -1219,7 +1319,7 @@ then on the receiver: `python3 "$GDR/gd-ledger.py" /run/hr-gameday "$GDR/deliver
 | TTA | from condition-true to the first evaluation at which the alert is `firing` (C2): Alertmanager's `startsAt` minus Prometheus's `activeAt`; criterion 2 compares it with `for` plus 30 s; the reset is the first `alerts.log` line without the alert | `alerts.log` (`activeAt`, `startsAt`, `updatedAt`, receiver); cross-check `gd-prom.py tta` |
 | First visible change | the first sampler line after T0 whose health or metric shows the fault (resolution 5 s); supporting evidence, not TTD | `sampler.log` |
 | TTR | from the recovery command until the exercise's steady state holds (stated per exercise) | Prometheus, sampler, SQL |
-| Drain (criterion 1) | C1: `gd-prom.py steady` over the baseline, then `gd-prom.py drain` | Prometheus |
+| Drain (criterion 1) | C1: `gd-prom.py steady` over the baseline gives the hold level, then `gd-prom.py drain` with it, and once more with `S` for the record | Prometheus |
 | RTO | GD-4: from `T_stop` (Caddy, the dashboard and the backend stopped) to `T_ready`, readiness `200` and `deploy.sh`'s smoke passed. The restore report's `rto_seconds` ends at the full backup (`rto_ends_at` `full_backup`, because `--no-start` is mandatory with fan-out), so the RTO adds the reconciliation and `deploy.sh`'s time to readiness | timeline (GD-4 steps 5 and 8), report |
 | RPO | GD-4: the number of events committed before the destruction and absent after the restore, and the time from the restore point to the destruction | SQL |
 | Duplicates | per endpoint, receiver requests on `/hook/ok` for a delivery beyond its first | `gd-ledger.py` |
@@ -1254,11 +1354,23 @@ Only two have a rule for going on, and neither applies during a destructive step
 ## 6. Order of the day and baseline
 
 Preconditions of every exercise (the plan's): backlog at its steady state, no alert `firing` besides
-the always-firing `HookRelayAlertingHeartbeat` (`alerts.log`), at least 10 minutes since the
+the always-firing `HookRelayAlertingHeartbeat` (`alerts.log`) and the one exception below, at least 10 minutes since the
 previous exercise ended, receiver `ok` for every endpoint, the previous exercise's timeline closed
 in the evidence. The order below differs from the plan's GD-1 to GD-7 sequence (GD-1a added, the
 identity scenarios before GD-4, the GD-5 synthetic triggers after GD-7): that is a recorded plan
 deviation (template, section 7).
+
+**The one exception (PD-8, 2026-12-28).** `HookRelayDeadLetterAge` may be `firing` when every dead letter
+older than one day was created before this run. Host, before **each** exercise, because the old rows hide a
+new one from the alert (`<start of the run>` is the UTC start of slot 1 of the first session):
+
+```bash
+psql_app -c "SELECT count(*) FILTER (WHERE created_at < '<start of the run>'), count(*) FILTER (WHERE created_at >= '<start of the run>') FROM deliveries WHERE status = 'DEAD_LETTERED' AND terminal_at < now() - interval '1 day'"
+```
+
+The first number is recorded once; the second must be `0`. If it is not, the exception does not apply and
+the exercise does not start. Every other alert still stops the start of an exercise. The old rows are not
+deleted by SQL.
 
 | Slot | Exercise | Length (about) |
 |---|---|---|
@@ -1268,7 +1380,7 @@ deviation (template, section 7).
 | 4 | GD-2 | 25 min |
 | 5 | GD-3 | 25 min + drain (up to 50 min) |
 | 6 | S-A1, S-A2, S-A3, S-A4, S-A5 | 90 min |
-| 7 | GD-4 with G-A1 (the maintainer's written authorisation recorded first: GD-4, G4-5) | 75 min |
+| 7 | GD-4 with G-A1 (the maintainer's written authorisation recorded first: GD-4, G4-5) | 80 min |
 | 8 | GD-6 runbooks (stuck leases, DLQ growth after 30 quiet minutes, master-key rotation, rollback and roll-forward; G-A2 if not done at provisioning, G-A3) | 150 min |
 | 9 | GD-7, then the GD-5 synthetic triggers | 60 min |
 | 10 | G-A4 summary, evidence, cleanup | 30 min |
@@ -1278,7 +1390,7 @@ from a deallocated VM begins with the unlock; `HookRelayHostLocked` cannot fire 
 no node exporter runs to scrape the host state (ADR-040; section 9). G-A4 runs throughout
 (`resources.log`).
 
-**Baseline (30 minutes).** Receiver: `gen a 10 1800 baseline & gen b 10 1800 baseline & wait`; at
+**Baseline (30 minutes).** Receiver: `gen a $half 1800 baseline & gen b $half 1800 baseline & wait`; at
 its end `systemctl show hr-gameday.slice --property=MemoryPeak` and `docker stats --no-stream`.
 Host, at the end:
 
@@ -1295,11 +1407,11 @@ export_window baseline <baseline start UTC>
 The first three queries count the whole database, the rows of game day 3 and of the load trial included;
 the two with the start time are the baseline's `LEASE_EXPIRED` and dead letters.
 
-Workstation: `python3 "$GD_LOCAL/gd-prom.py" steady <baseline start> <baseline end>` gives the
-steady-state level `S` of C1 (record it with the query it printed).
+Workstation: `python3 "$GD_LOCAL/gd-prom.py" steady <baseline start> <baseline end>` gives C1's
+`S`, `H` and `hold_level` (record all three with the queries it printed, before GD-1).
 
 Record: the generator histograms (all `202`), the ledger analysis per endpoint (p50 and p99
-end-to-end latency, missing 0, duplicates 0, invalid signatures 0), `S`, `LEASE_EXPIRED` 0, dead
+end-to-end latency, missing 0, duplicates 0, invalid signatures 0), `S`, `H` and the hold level, `LEASE_EXPIRED` 0, dead
 letters 0, CPU and memory from `resources.log`, the slice's peak memory, and CPU credits. Every
 later relative criterion uses these numbers.
 
@@ -1312,7 +1424,7 @@ conditions, evidence, cleanup. Commands run on the host as root unless marked.
 
 **GD-1a calibration (diagnostic only, P3).** The B5 method of
 [capacity/README.md](../capacity/README.md#b5-broker-outage-recovery-drill) at the fixed rate:
-receiver `gen a 10 600 gd1a & gen b 10 600 gd1a &`; after 2 minutes `compose stop rabbitmq`, 180 s
+receiver `gen a $half 600 gd1a & gen b $half 600 gd1a &`; after 2 minutes `compose stop rabbitmq`, 180 s
 later `compose start rabbitmq`; from Prometheus (`sum(hookrelay_outbox_backlog)`), the peak backlog,
 the time from the start until the backlog is back at `S`, and the gross drain rate
 `d_staging = (peak - S) / drain time + r`. It does not decide criterion 1; section 12 says why it
@@ -1395,14 +1507,14 @@ Expected within about 10 s: one `STOP (--fail-fast)` line with `class=http_503`,
 is never typed or printed). Anything else is a defect of the harness: GD-1 does not start. Record
 the lines; the rehearsal files keep the label `rehearsal`.
 
-**Injection.** Receiver, its own session: `gd_pair 10 2100 gd1` (35 minutes). After 2 minutes of
+**Injection.** Receiver, its own session: `gd_pair $half 2100 gd1` (35 minutes). After 2 minutes of
 steady state, T0 and `compose stop rabbitmq`; after 15 minutes, T1 and `compose start rabbitmq`.
 
 **Observe** (expected per the plan):
 
 - generator: only `202` during the outage (criterion 1); a `STOP` line is the stop condition below;
 - sampler: `readiness=200` and `liveness=200` throughout; `hookrelay_broker_connected 0`;
-  `hookrelay_outbox_backlog` grows by about 20 rows per second and
+  `hookrelay_outbox_backlog` grows by about `L` rows per second and
   `hookrelay_outbox_oldest_unpublished_age_seconds` linearly;
 - backend log: bounded publisher WARNs and no ERROR line (record the three numbers). Since
   R9.2-D9 the fan-out listener logs an acknowledgement that the broker stop cut off as one WARN,
@@ -1470,12 +1582,13 @@ gives the reset.
 **Recovery and measurements.** Workstation, after the drain (C1, C2):
 
 ```bash
-python3 "$GD_LOCAL/gd-prom.py" drain <T0> <T1> <S> 20
+python3 "$GD_LOCAL/gd-prom.py" drain <T0> <T1> <hold_level> <L>     # criterion 1
+python3 "$GD_LOCAL/gd-prom.py" drain <T0> <T1> <S> <L>              # for the record only
 for a in HookRelayBrokerDisconnected HookRelayOutboxBacklogAgeWarning HookRelayOutboxPublishFailureRatio; do python3 "$GD_LOCAL/gd-prom.py" tta "$a" <T0>; done
 ```
 
-`within_bound` true is criterion 1's drain part (the rate is the measured ingest rate: use the
-generators' achieved rates if they differ from 20). Criterion 2, for each of the three: from
+`within_bound` true with the hold level is criterion 1's drain part (the rate is the measured ingest rate:
+use the generators' achieved rates if they differ from `L`). Criterion 2, for each of the three: from
 `alert-times.log` (and `alerts.log`), TTD (`activeAt` minus T0) recorded and TTA (Alertmanager's
 `startsAt` minus Prometheus's `activeAt`, `tta_seconds`) at most the rule's `for` plus 30 s, routed
 to its receiver, and a line after the recovery on which the alert is gone; `gd-prom.py tta` agrees
@@ -1508,7 +1621,9 @@ for this exercise. Deviations go to the log.
 **Stop conditions.** A `STOP` line of `gd_pair` (any non-`202` response or request error: FAIL of
 criterion 1). Then start the broker at once if it is stopped (record the time as T1), leave the
 generators' files as they are (`gd_pair` has stopped both generators) and record `dispositions` of
-both: the stopped request's record is the evidence of what the client saw. Readiness not `200`.
+both: the stopped request's record is the evidence of what the client saw. GD-1 is not repeated in this
+run. The commands above (`wait_terminal`, the export and the ledger check) still run; RS-16 (section 1)
+says when GD-2 may then start without a written instruction. Readiness not `200`.
 
 ### GD-2 Database outage (5 minutes) — runbook database-outage
 
@@ -1519,7 +1634,7 @@ compose exec -T rabbitmq rabbitmqctl list_queues name messages
 psql_app -c "SELECT max(installed_rank), count(*) FROM flyway_schema_history"
 ```
 
-**Injection and contract sampling.** Receiver: `gen a 10 1200 gd2 & gen b 10 1200 gd2 &`. After 2
+**Injection and contract sampling.** Receiver: `gen a $half 1200 gd2 & gen b $half 1200 gd2 &`. After 2
 minutes, on the host:
 
 ```bash
@@ -1714,12 +1829,12 @@ mode_a() {  # mode_a ok|http503|slowdrip|hold
     --data "{\"url\":\"https://receiver.staging.hook-relay.dev/hook/$1?ep=a1\"}" \
     "https://api.staging.hook-relay.dev/v1/endpoints/$(cat endpoint-a1)"
 }
-gen a 4 600 gd3a & gen b 10 1500 gd3 &
+gen a 4 600 gd3a & gen b $half 1500 gd3 &
 ```
 
 Tenant A's phase-a load is 4 events per second (C5a, section 2): its failing endpoint's retries then
 stay within the per-project start rate, so phase a judges D-04 and not the start limit. Its phase b
-and c load stays 10 per second, from a second generator.
+and c load is `L / 2`, from a second generator.
 
 - **Phase a (10 min):** T0, `mode_a http503`. Expected: A's deliveries cycle `IN_PROGRESS` to
   `RETRY_SCHEDULED`; the receiver answers `503` with `Retry-After: 5`, which never raises a delay
@@ -1728,7 +1843,7 @@ and c load stays 10 per second, from a second generator.
   expectation (C5a; it decides nothing): no gap outside, a lateness p99 well under 1 s, and single
   seconds at the start limit.
 - **Phase b (5 min):** at T0 plus 600 s, `mode_a slowdrip`, then at once, in the same receiver shell,
-  `gen a 10 900 gd3bc &` (A's phase-a generator has just ended). On the host, at phase b's start
+  `gen a $half 900 gd3bc &` (A's phase-a generator has just ended). On the host, at phase b's start
   plus 60 s (the last attempt of phase a has ended by then), capture phase a's backend log before
   the day's later lines can rotate it away (C5a, V6):
   `compose logs --no-log-prefix --since "<T0>" --until "<phase b start plus 60 s, UTC>" backend > "$GD_DIR/gd3-backend.log"`.
@@ -1768,8 +1883,8 @@ for label in gd3a gd3bc; do
 done
 ```
 
-Expected for `gd3a`: `rate 4 durationSeconds 600` and at most 2,400 records; for `gd3bc`: `rate 10
-durationSeconds 900`.
+Expected for `gd3a`: `rate 4 durationSeconds 600` and at most 2,400 records; for `gd3bc`: the rate
+`L / 2` and `durationSeconds 900`.
 
 Criterion 5, as the plan states it (FAIL on any violation), with phase a's part as amended (C5a):
 B's p99 (`gd-ledger.py` per phase window, `b1`) at most twice the baseline's in phases a, b and c;
@@ -1963,7 +2078,8 @@ conditions hold, and a re-run needs its own record.
    `verify`, `repo-get`, `repo-ls`) therefore use the store's `rwdl` token, the deployment's own
    credential, which PostgreSQL also uses for archiving and the new full backup after the switch.
 4. **Backup under load, then the restore point `T_b`** (C7). Receiver:
-   `gen a 10 600 gd4 & gen b 10 600 gd4 &` (10 minutes). After 2 minutes, on the host:
+   `gen a $half 900 gd4 & gen b $half 900 gd4 &` (15 minutes, so that three commands fit: PD-3). After
+   2 minutes, on the host:
 
    ```bash
    /opt/hookrelay/scripts/backup/pgbackrest.sh backup diff
@@ -1987,8 +2103,18 @@ conditions hold, and a re-run needs its own record.
    that holds the point back from the repository. Expected: `restore-point: created gd4-tb-r2 at
    <LSN> (<UTC>), manifest ...; segment <WAL file> archived` (that UTC is `T_b`), `restore-point
    exit=0`, and the table count, events and Flyway version of the manifest. On `exit=1` with "no
-   restore point was created" (no attempt got its locks in 60 s), nothing was created: run
-   the same command again a few seconds later and record each attempt. On `exit=1` with any other
+   restore point was created" (no attempt got its locks in 60 s), nothing was created. Run it again a few
+   seconds later, now with `--lock-wait 900`, **at most twice**, so three commands in all (RS-9):
+
+   ```bash
+   /opt/hookrelay/scripts/backup/restore-point.sh --name "$RP" --manifest "$GD_DIR/$RP.manifest.json" --lock-wait 900 \
+     | tee "$GD_DIR/$RP.restore-point.txt"; echo "restore-point exit=${PIPESTATUS[0]}"
+   ```
+
+   Record each command with its output. With 900 ms an attempt can hold writers up for almost a second, so
+   more requests can be answered `503`. After the third failure GD-4 **stops here, before step 5**. Taking
+   the point with the writers stopped needs the maintainer's written instruction; the evidence then says
+   that "restore under load" and the loss window (RPO) were not measured. On `exit=1` with any other
    message the point may exist: stop. Record any ingest `503` during the attempts. The point lies after the end of `LABEL` (the backup ended before it), as a
    named target requires. Ingest continues until the generators end, more than 5 minutes after
    `T_b`.
@@ -2009,7 +2135,7 @@ conditions hold, and a re-run needs its own record.
    fi
    ```
 
-   The generators have ended by `T_stop` (their 10 minutes); if one still runs, wait for it before
+   The generators have ended by `T_stop` (their 15 minutes); if one still runs, wait for it before
    `compose stop caddy ...`. Keycloak and PostgreSQL keep running until the script stops them (step
    6); RabbitMQ keeps running throughout (its queued notifications matter to the reconciliation of
    step 7), and so does the monitoring stack, so `HookRelayTargetDown` fires during the restore
@@ -2229,7 +2355,8 @@ conditions hold, and a re-run needs its own record.
     handled by a new restore from the repository (a new restore point or `--latest`), not by
     switching back.
 
-**Stop conditions.** `restore exit` 1, a report other than `PASS`, `counts equal ...: False`, or a
+**Stop conditions.** No restore point after the third command of step 4 (RS-9): stop before step 5.
+`restore exit` 1, a report other than `PASS`, `counts equal ...: False`, or a
 Flyway failure: FAIL of criterion 7; step 10 does not run, keep every volume and log, never retry
 over it by deleting volumes. A secret value in the script's output, or a `.restore.*` directory left
 after the script has ended (the `find` of step 6; it holds copies of the host's backup secrets), is
@@ -2472,7 +2599,7 @@ UTC date in the evidence file).
 
 ### GD-7 Graceful restart and egress policy
 
-**Restart under load.** Receiver: `gen a 10 600 gd7 & gen b 10 600 gd7 &`. After 2 minutes, T0:
+**Restart under load.** Receiver: `gen a $half 600 gd7 & gen b $half 600 gd7 &`. After 2 minutes, T0:
 
 ```bash
 /opt/hookrelay/deploy/bin/deploy.sh --recreate-backend; echo "exit=$?"
@@ -2559,7 +2686,7 @@ sampler).
 | S-A1 | `compose stop keycloak` for 15 minutes with the console loop and `gen a 5 1200 sa1` running, then `compose start keycloak` | generator only `202`; console loop `200` while the access token is valid and the BFF can serve, then the dashboard asks to try again (record when): since 2026-12-15 (defect R9.2-GD2-CONSOLE-REFRESH) the page answers `307` to `/auth/sign-in-unavailable` (which answers `503` with `Retry-After: 10`), within the 4-second refresh deadline for the first request after each 10-second pause and at once otherwise, never `500`; after the start the same session answers `200` again without a sign-in; `https://auth.staging.hook-relay.dev/realms/hookrelay/.well-known/openid-configuration` answers `502` during the stop; `hookrelay_console_jwks_fetch_failures_total` grows only after the 5-minute JWKS cache (sampler); `HookRelayConsoleJwksFetchFailing` (`increase[10m] > 0` for 10m) fires about 10 minutes after the first failed fetch and resolves 10 minutes after the last (`gd-prom.py tta`); in game day 3 the counter stayed at 0, because the dashboard's own refresh failed before it called the backend: then record the rule as `promtool` only; a new sign-in after the start works without a backend restart (`RestartCount` 0) |
 | S-A2 | `docker network disconnect hookrelay-prod_data "$(compose ps -q keycloak)"`; after 5 minutes `docker network connect --ip 172.29.0.12 hookrelay-prod_data "$(compose ps -q keycloak)"` | `compose ps keycloak` shows Keycloak `unhealthy` at most 54 s after the disconnect (since 2026-12-15, defect R9.2-GD2-IDENTITY-READINESS: three failed checks; record the time); sign-in fails; record the time from the reconnect until a sign-in succeeds and whether Keycloak needed a restart ([keycloak-outage.md](../runbooks/keycloak-outage.md)) |
 | S-A3 | delay Keycloak's `edge` interface by 5 s, then a wave of more than 48 console requests with unknown `kid` from inside the dashboard container (block below) while the console loop and the machine API are measured | every unknown-`kid` request `401` in about `jwks-unknown-kid-wait` (100 ms) plus queueing, never after 5 s; cached-`kid` console requests (console loop) and machine requests (`curl -w '%{time_total}'` of `GET /v1/endpoints` with tenant B's key) below 1 s; `hookrelay_console_jwks_unknown_kid_wait_expiries_total` grows; `tomcat_threads_busy_threads` may touch its maximum; no `5xx`. Without `sch_netem` (`modprobe sch_netem` fails on the Azure kernel), record S-A3 as "not executed on staging" with the R9.1 in-process result |
-| S-A4 | `gd-owner` adds `gd-member` to `gd-tenant-a` as a developer; `gd-member` signs in; then `gd-owner` lowers the role to viewer in the dashboard, and later removes the member | `gd-member`'s next console page: `403` `insufficient-role` for a write after the lowering, `404` for the organization after the removal, with the same session; the organization's audit log shows both changes |
+| S-A4 | `gd-owner` adds `gd-member` to `gd-tenant-a` as a developer; `gd-member` signs in; then `gd-owner` lowers the role to viewer in the dashboard, and later removes the member | `gd-member`'s next console page: `403` `insufficient-role` for a write after the lowering, `404` for the organization after the removal, with the same session. **PASS (PD-4, 2026-12-28) needs all three, seen in this run:** the write after the lowering is refused (`403`); the member's next page is the not-found page; the dashboard's audit page of `gd-tenant-a` shows exactly one role change and one removal more than before the invitation (none before in a new `gd-tenant-a`, so `sa4-remove` prints `role changes 1, removals 1`; the script itself also accepts higher numbers, which are a FAIL here). If only the script's reading of the page fails, the same page is read once more as `gd-owner`, by its table rows, and that is logged as a deviation. The rows of `organization_audit_events` support the result and do not replace the page |
 | S-A5 | `gen d 10 300 sa5` (tenant D, which exists only for this scenario); after 2 minutes `gd-owner` deactivates `gd-tenant-d` in the dashboard (the exact name) | the generator's histogram: `202` until the commit, then `401`; no `5xx`; every event answered `202` reaches a terminal delivery (`wait_terminal <start> 900`, then `export_window sa5 <start>` and the status counts for `d1`); the deactivation time from the organization audit log. Tenant C is not touched, so GD-6's stuck-lease injection in tenant C can follow in slot 8 |
 | G-A1 | GD-4 steps 1 and 9 | as GD-4 |
 | G-A2 | [keycloak-operations.md](../runbooks/keycloak-operations.md#bootstrap-administrator): the temporary administrator and the admin console through the SSH tunnel (`ssh -N -L 8081:172.30.0.30:8080 hr-staging`, then `http://localhost:8081/admin/master/console/`), by the operator from the runbook alone. The runbook's check of realm `master`'s issuer comes before the tunnel; when it prints the public host, `configure-realm.sh` runs first, with the same administrator (a delegated conductor: `gd-keycloak.py configure-realm`) | every deviation logged; at the end `kcadm.sh get users -r master -q username=tmp-admin` lists nothing |
@@ -2623,11 +2750,11 @@ anchor).
 | `HookRelayMetricsSamplerFailing` | warning, none | GD-2 (borderline: 300 s) | promtool |
 | `HookRelayLeaseExpiryStorm` | warning, none | GD-6 stuck leases; must **not** fire in GD-3 phase b | promtool |
 | `HookRelayDeliveryResultFenced` | warning, none | GD-6 stuck leases | promtool |
-| `HookRelayWorkerSaturated` | warning, 10m | none expected at 20 events per second | promtool |
+| `HookRelayWorkerSaturated` | warning, 10m | none expected at the registered load | promtool |
 | `HookRelayWorkerRejection` | critical, none | none | promtool |
 | `HookRelayAttemptLatencyP95High` | warning, 15m | none (GD-3 phase b lasts 5 minutes) | promtool |
 | `HookRelayDeadLetterRatio` | warning, 15m | GD-6 dead letters, after 30 quiet minutes, 20 minutes of generator | promtool |
-| `HookRelayDeadLetterAge` | info, 1h | none (needs a day-old dead letter) | promtool |
+| `HookRelayDeadLetterAge` | info, 1h | none by an exercise; expected `firing` throughout from game day 3's dead letters, the one exception of section 6 (PD-8) | promtool |
 | `HookRelayDbPoolPending` | warning, 5m | GD-2 (borderline) | promtool |
 | `HookRelayDbPoolTimeouts` | critical, none | GD-2 | promtool |
 | `HookRelayApiKeyUsageWriteFailing` | warning, 15m | none (GD-2 lasts 5 minutes) | promtool |
@@ -2716,7 +2843,7 @@ game day; that is possible only for the rules with a live trigger above: record 
   | R9.2-D3 | `restore-from-backup.md` gives no restore command and no repository script restores into a persisted volume or to a named restore point (P9, C7) | R8.5 / R8.6 | yes for GD-4 | fixed: pull request #97, merged 2026-12-12 (`restore-host.sh`, `restore-point.sh`, the runbook); first run on a host in game day 3's GD-4: PASS, with the restore point taken while the writers were stopped |
   | R9.2-GD2-SAMPLER | Found on game day 2 (2026-12-14, deviation R9.2-V-GD2-SAMPLER): the backend sampler of section 3 printed the next `== path` marker on the line of a health body without a line feed, so its parser reported the last response's status as `readiness=`, `liveness=none` and no metrics | R9.2 | no (game day 2 kept its independent observation) | fixed by the pull request that adds `scripts/test_game_day_sampler.py` (an `echo` after each body); re-run at the start of game day 3: the codes matched |
   | R9.2-GD3-GD1-POOL | Game day 3, GD-1 after T1 and GD-3 phase b: requests queued on the project's rate-limit row behind slow commits and used up the connection pool; 8 and 115 answers `503` | R5 | yes for GD-1 | changed in v0.4.3 (pull request #234: the rate-limit write no longer waits for the disk, and readiness no longer needs a pooled connection; pull request #236: PostgreSQL writes less often); not tried on staging, and v0.4.3's notes say that some `503`s remain possible when the disk is at its limit. Re-run: the load trial, then GD-1 and GD-3 |
-  | R9.2-GD3-C5A-GAPS | Game day 3, GD-3 phase a: 27 retry gaps outside D-04 of class `other`; lateness p99 3.4 s | R3 | no in game day 3's record; PD-7 proposes yes | **open, not fixed in v0.4.3** |
+  | R9.2-GD3-C5A-GAPS | Game day 3, GD-3 phase a: 27 retry gaps outside D-04 of class `other`; lateness p99 3.4 s | R3 | yes, for criterion 13, until a game day's GD-3 has no counted gap (PD-7, 2026-12-28; game day 3's record had it as not blocking) | **open, not fixed in v0.4.3**; the load trial's part 2 is the start gate (precondition 10) |
   | R9.2-GD3-GD4-RP-TIMEOUT | Game day 3, GD-4 step 4: `restore-point.sh` got no restore point in five attempts at 20 events per second, and writers were answered `503` | R8.5 | yes for GD-4 | fixed in v0.4.3 (pull request #236); not tried on staging. Re-run: GD-4 step 4 |
   | R9.2-GD3-GA2-ADMIN-URL | Game day 3, G-A2: the admin console sent its sign-in to the public host, where realm `master` is `404` | A.1 / R8.3a | yes for G-A2 | fixed in v0.4.3 (pull request #236), after the manual step of precondition 7; checked locally only. Re-run: G-A2 |
   | R9.2-GD3-SA4-SCRIPT | Game day 3, S-A4: `gd-browser.py sa4-remove` read the audit page before its rows were shown | R9.2 | no | fixed in v0.4.3 (pull request #236): it waits for the rows and for the not-found page. Re-run: S-A4 |
@@ -2825,13 +2952,22 @@ Deallocating does not free quota (maintainer, 2026-12-11).
 before the day: `P = r*T/(d - r) + 60 s` with `d` = 2,426 messages/s, the measured ingest rate `r`
 and the measured outage `T`; drained as C1 defines it; bound `1.5 * P`. At `r` = 20 per second and
 `T` = 900 s (18,000 rows): `P` = 18,000 / 2,406 + 60 = **67.5 s**, bound **101 s**. GD-1a is a
-diagnostic only. Caveats recorded with the decision:
+diagnostic only. At the lower loads that PD-5 allows, the same formula gives:
+
+| `L` | Rows after 15 minutes | `P` | Bound `1.5 * P` | Drain rate needed |
+|---|---|---|---|---|
+| 20 | 18,000 | 67.5 s | 101.2 s | about 457 messages/s |
+| 15 | 13,500 | 65.6 s | 98.4 s | about 367 messages/s |
+| 10 | 9,000 | 63.7 s | 95.6 s | about 263 messages/s |
+
+Caveats recorded with the decision, for 20 per second:
 
 - The criterion passes only if the staging host drains at about **457 messages/s or more**: the
   bound leaves 101 - 60 = 41 s for 18,000 rows, and 18,000 / 41 s + 20 = about 457 messages/s.
   GD-1a's `d_staging` shows on which side of that line the host is before GD-1 runs. In game day 3
   (v0.4.1) the backlog fell from 17,774 rows to 2 in about 85 s, inside the bound; C1's two-minute hold
-  was then reset by small blips until 285 s (PD-1, section 14).
+  was then reset by small blips until 285 s. The hold level `H` replaces `S` for that reason (C1, amended
+  2026-12-28).
 - The data disk, not the CPU, was at its limit right after that, while the backlog's deliveries were sent:
   100 % of its 500 IOPS for four minutes (22:31 to 22:34 UTC), with the CPU at 35 to 39 %
   ([architecture.md, ADR-011](../architecture.md), amendment of 2026-12-27).
@@ -2864,165 +3000,72 @@ with `SELECT n_dead_tup FROM pg_stat_user_tables WHERE relname = 'outbox_message
 with `rabbitmqctl status`, the credit samples). Its result is labelled "non-reference: hr-staging
 (Standard_B2s_v2)".
 
-## 14. Proposed decisions for game day 4 (not in force)
+## 14. Decisions for game day 4 (accepted)
 
-**Everything in this section is PROPOSED (2026-12-28) and waits for the maintainer.** Until the maintainer
-accepts an item in writing, sections 1 to 13 apply as they are written. An accepted item is moved into its
-section, with its date, by a reviewed change before slot 1 and before any measurement of the game day. No
-item changes a verdict of an earlier game day.
+**All eight: Accepted (maintainer, 2026-12-28)**, in the reviewed wording, before slot 1 and before any
+measurement of game day 4. The rules themselves are in the sections named here; this section keeps the
+reasons and what was not chosen. No decision changes a verdict of an earlier game day.
 
-Three texts of sections 1 to 13 did change on 2026-12-28, because of what game day 3 left or showed; no
+Three texts of sections 1 to 13 also changed on 2026-12-28, because of what game day 3 left or showed; no
 bound changed. The baseline's `LEASE_EXPIRED` and dead letters are counted from the baseline's start, not
 over the whole database (section 6). GD-4 step 0 expects each organization name twice (section 1). S-A1
 says what to record when the backend fetches no keys (section 8).
 
-| ID | Question | Recommendation |
-|---|---|---|
-| PD-1 | C1: how "drained" is recognised | accept the new hold level; keep the time bound |
-| PD-2 | GD-1's stop: may the run go on to GD-2 after it | accept the new row RS-16; keep the stop and the FAIL |
-| PD-3 | RS-9: how often `restore-point.sh` may be repeated | accept the limit of three; no automatic fallback |
-| PD-4 | S-A4: what counts as proof | accept: this run's own audit entries, seen in the dashboard |
-| PD-5 | The registered load | decide after the load trial; keep 20 if it passes |
-| PD-6 | Does the staging email record of v0.4.1 still count | yes for what did not change, plus a short re-check |
-| PD-7 | `R9.2-GD3-C5A-GAPS` is not fixed: run anyway? | only if the trial shows no counted gap; otherwise fix first. Criterion 5 unchanged |
-| PD-8 | The alert that game day 3's dead letters cause | accept it as a named exception in section 6 |
+| ID | Decision | Status | In force in |
+|---|---|---|---|
+| PD-1 | C1's hold level is `H`, capped at 20 rows; time bound unchanged | Accepted (maintainer, 2026-12-28), on the condition of precondition 11 | C1 (section 2); sections 3, 4, 6; GD-1; precondition 11 |
+| PD-2 | After GD-1's stop, GD-2 may start by rule; the stop and the FAIL stay | Accepted (maintainer, 2026-12-28) | RS-16 (section 1); GD-1, stop conditions |
+| PD-3 | At most three `restore-point.sh` commands; no automatic fallback | Accepted (maintainer, 2026-12-28) | RS-9 (section 1); GD-4 step 4 and stop conditions |
+| PD-4 | S-A4 is proved by this run's own audit entries, seen in the dashboard | Accepted (maintainer, 2026-12-28) | S-A4 (section 8) |
+| PD-5 | The load is registered after the load trial | Accepted (maintainer, 2026-12-28); the value is **to be registered** | section 3, "Registered load"; precondition 10 |
+| PD-6 | The email record of v0.4.1 counts in part; steps 3, 4, 5 and 9 are repeated | Accepted (maintainer, 2026-12-28) | precondition 3; P7 (section 2) |
+| PD-7 | `R9.2-GD3-C5A-GAPS`: the trial's whole C5a verdict is the start gate; the defect is blocking | Accepted (maintainer, 2026-12-28) | precondition 10; section 10, defects |
+| PD-8 | `HookRelayDeadLetterAge` from old dead letters is the one named exception | Accepted (maintainer, 2026-12-28) | section 6 |
 
-**PD-1. C1, the hold level (criterion 1, how it is measured).**
+**PD-1, why.** In game day 3 the backlog fell from 17,774 rows to 2 in about 85 s (bound 101.2 s). Then blips
+of 2 to 6 rows, the normal traffic of 20 events per second, kept restarting the 2 minutes, because the level
+`S` was 1.05 rows: C1 gave 285 s. GD-1a showed the same with blips of 2 to 7 rows. By definition up to 5 % of the
+baseline's own samples lie above `S`, so a healthy system in steady state often fails a hold of 9 samples too:
+that rule compared a value for single samples with a condition on 2-minute windows. One blip in the baseline is
+enough to raise `H` to its size, because it lies in about 7 % of the windows: `H` is close to the baseline's
+highest value, and the cap of 20 rows (one second of ingest at 20 events per second) is what keeps it small.
+Game day 3 would still have failed criterion 1, because of its eight `503`s.
 
-- *Today.* The backlog must fall to `S`, the p95 of single samples of the baseline, and stay at or below it
-  for 2 minutes (9 samples in a row), within `1.5 * P`.
-- *Game day 3.* `S` was 1.05 rows. The backlog fell from 17,774 rows to 2 in about 85 s (bound 101.2 s).
-  Then blips of 2 to 6 rows, the normal traffic of 20 events per second, kept restarting the 2 minutes:
-  C1 gave 285 s. GD-1a showed the same with blips of 2 to 7 rows.
-- *Why the rule is wrong, not only strict.* By definition up to 5 % of the baseline's own samples lie above `S`, so
-  a healthy system in steady state often fails a hold of 9 samples too. The rule compares a value for single
-  samples with a condition on 2-minute windows.
-- *Proposal.* The hold level is `H`, the p95 of the baseline's 2-minute **maxima**:
-  `quantile_over_time(0.95, max_over_time(sum(hookrelay_outbox_backlog)[2m:15s])[28m:15s])`, evaluated at
-  the baseline's end and recorded before GD-1. If `H` is above 20 rows (one second of ingest at 20 events per
-  second), the baseline is not steady and the present rule applies. The time bound `1.5 * P`, the 2 minutes,
-  the ledger check and "0 non-202" stay. The evidence gives both results, with `S` and with `H`. One blip in
-  the baseline is enough to raise `H` to its size, because it lies in about 7 % of the windows: `H` is close
-  to the baseline's highest value, and the limit of 20 rows is what keeps it small.
-- *What it does not do.* Game day 3 would still have failed criterion 1, because of its eight `503`s. The
-  maintainer can compute `H` for game day 3 from the preserved baseline series on the host before deciding.
-- *Recommendation: accept.*
+**PD-2, why.** In game day 3 the stop came at 22:33:22 UTC, almost five minutes after the broker was back. The
+host was healthy again ten minutes later, but the run waited until 06:12 UTC for the instruction to go on. The
+rule saves hours and changes no result: the overall verdict is then already FAIL. *Not chosen:* letting the
+generators run on after a refused request; it would need new, reviewed code and could not change the verdict.
 
-**PD-2. GD-1's stop condition and what follows it (resumption, new row RS-16).**
+**PD-3, why.** In game day 3 five of five attempts failed at 20 events per second, writers were answered `503`,
+and the restore point was then taken with the writers stopped, on the maintainer's instruction. So nothing was
+lost after the point, and the loss window was not exercised. v0.4.3's script tries for 60 s by itself and holds
+writers up for about 250 ms per attempt; it has not run on staging. The longer load leaves more than 5 minutes
+of writes after the point. *Not chosen:* approving the stopped writers in advance; it would make the exercise
+easier exactly when the new script fails.
 
-- *Today.* The first answer other than `202` stops both generators, criterion 1 is FAIL, and a delegated
-  conductor waits for a written instruction.
-- *Game day 3.* The stop came at 22:33:22 UTC, almost five minutes after the broker was back. The host was
-  healthy again ten minutes later, but the run waited until 06:12 UTC for the instruction to go on.
-- *Proposal.* Keep the stop and the FAIL exactly as they are; GD-1 is not repeated in the same run. Add
-  RS-16: after that stop GD-2 may start without a written instruction when all of these hold: the broker runs;
-  `wait_terminal` returned with `0`; both generators' `dispositions` are recorded; the ledger check shows no
-  missing event; section 6's preconditions hold; no global stop condition is open. If one does not hold, the
-  stop stays as today.
-- *Not proposed.* Letting the generators run on after a refused request: it would need new, reviewed code and
-  could not change the verdict.
-- *Recommendation: accept.* It saves hours and changes no result. The overall verdict is then already FAIL;
-  the maintainer can also decide in the run's authorisation that such a run ends there.
+**PD-4, why.** In game day 3 the script read the page too early and failed. The scenario was recorded as PASS
+from the database rows and a second look at the page, where each text was found six times; the count did not
+show which entries were this run's. v0.4.3's script waits for the entries. The rule is stricter than before,
+except for the one second reading: before, a delegated conductor stopped when the script failed.
 
-**PD-3. RS-9, repeats of `restore-point.sh` in GD-4 step 4.**
+**PD-5, why.** In game day 3 the baseline at 20 had no refused request. After the outage, while the backlog's
+deliveries were sent, the data disk was at 100 % of its 500 IOPS for four minutes and eight requests got `503`;
+GD-3 phase b had 115. Phase a's 4 events per second stay, because C5a's minimum numbers of gaps belong to them.
+Every bound and formula stays (section 12 has the values).
 
-- *Today.* After `exit=1` with "no restore point was created" the same command is run again, without a limit.
-- *Game day 3.* Five of five attempts failed at 20 events per second, writers were answered `503`, and the
-  restore point was then taken with the writers stopped, on the maintainer's instruction. So nothing was lost
-  after the point, and the loss window (RPO) was not exercised. v0.4.3's script tries for 60 s by itself and
-  holds writers up for about 250 ms per attempt; it has not run on staging.
-- *Proposal.* At most three commands in all: the first as written, the second and third with
-  `--lock-wait 900`. The generators of step 4 run for 15 minutes instead of 10 (`gen a 10 900 gd4`, the same
-  for `b`), so that more than 5 minutes of writes still follow the point. With 900 ms an attempt can hold
-  writers up for almost a second, so more requests can be answered `503`; they are recorded, as today. After the third failure GD-4 stops
-  before step 5. Taking the point with the writers stopped stays possible only on a written instruction, and
-  the evidence then says that "restore under load" and the loss window were not measured.
-- *Recommendation: accept,* and do not approve the fallback in advance: it would make the exercise easier
-  exactly when the new script fails.
+**PD-6, why.** In the email code between v0.4.1 and v0.4.3 only the source of the default product name changed
+(`git diff v0.4.1 v0.4.3 -- backend/src/main/java/com/hookrelay/notification`), but Spring Boot went from 4.1.2 to
+4.1.4, and the backend's Resend key was replaced after game day 3. The sending domain, its DNS records and the
+budget settings did not change. A broken key would otherwise first show in slot 6, in S-A4.
 
-**PD-4. S-A4, what counts as proof.**
+**PD-7, why.** Game day 3 had 27 counted gaps of 5,352 (class `other`), with starts up to 4.2 s late. The cause
+is not proven. Slow commits are likely, but Azure's per-minute values do not show the disk at its limit in those
+minutes (ADR-011), so v0.4.3's smaller disk use may help or not. Criterion 5, C5a and its classes stay
+unchanged. A clean part 2 is one observation, not a promise. *Not chosen:* running the game day although it can
+fail for a known defect; and allowing some late starts, because the bound of 50 % already includes tolerance and
+moving it now would only make a known defect pass.
 
-- *Today.* "The organization's audit log shows both changes", without saying where it is read or that the
-  entries must come from this run. `sa4-remove` passes with one or more entries of each kind.
-- *Game day 3.* The script read the page too early and failed. The scenario was recorded as PASS from the
-  database rows and a second look at the page, where each text was found six times. The count did not show
-  which entries were this run's. v0.4.3's script waits for the entries.
-- *Proposal.* S-A4 passes when all three are seen in this run: the write after the lowering is refused (`403`),
-  the member's next page is the not-found page, and the dashboard's audit page shows exactly one role change
-  and one removal more than before the invitation (none before, in a new `gd-tenant-a`). If only the script's
-  reading fails, one second reading of the same page is allowed and logged as a deviation. Database rows
-  support the result but do not replace the page.
-- *Recommendation: accept.* It is stricter than today, except for the one second reading: today a delegated
-  conductor stops when the script fails.
-
-**PD-5. The registered load.**
-
-- *Today.* 20 events per second, 10 per tenant (section 3); GD-3 phase a with tenant A at 4 (C5a).
-- *Game day 3.* The baseline at 20 had no refused request. After the outage, while the backlog's deliveries
-  were sent, the data disk was at 100 % of its 500 IOPS for four minutes and eight requests got `503`; GD-3
-  phase b had 115.
-- *Proposal.* Run the [load trial](staging-load-trial.md) on v0.4.3 and register the highest of 20, 15 and 10
-  events per second that passes it. With another value `L`, "10" becomes `L / 2` in the generator commands of
-  the baseline, GD-1a, GD-1, GD-2, GD-3 (tenant B, and tenant A in phases b and c), GD-4 and GD-7, and GD-1's
-  `drain` gets the rate `L`. Phase a's 4 events per second stay, because C5a's minimum numbers of gaps
-  belong to them. S-A1, S-A5 and GD-6 stay too: none sends more than 10 per second in all. Every bound and
-  formula stays; for GD-1 they give:
-
-  | `L` | Rows after 15 minutes | `P` | Bound `1.5 * P` | Drain rate needed |
-  |---|---|---|---|---|
-  | 20 | 18,000 | 67.5 s | 101.2 s | about 457 messages/s |
-  | 15 | 13,500 | 65.6 s | 98.4 s | about 367 messages/s |
-  | 10 | 9,000 | 63.7 s | 95.6 s | about 263 messages/s |
-
-- *The price of a lower load.* The game day then proves less. Its record, and any statement about what the
-  beta host supports, must name the lower rate.
-- *Recommendation:* keep 20 if the trial passes at 20. Lower it only because of the trial, before slot 1, and
-  never after a result of the game day is known.
-
-**PD-6. Staging's email record of v0.4.1 (precondition 3).**
-
-- *Today.* P7 asks for EMAIL_PLAN.md E7 steps 1 to 10 before the game day, recorded with the release they ran
-  on. They ran on v0.4.1.
-- *What changed since.* In the email code between v0.4.1 and v0.4.3 only the source of the default product
-  name changed (`git diff v0.4.1 v0.4.3 -- backend/src/main/java/com/hookrelay/notification`), but Spring Boot
-  went from 4.1.2 to 4.1.4, and the backend's Resend key was replaced after game day 3. The sending domain, its
-  DNS records and the budget settings did not change. The upgrade repeats step 4 (egress check and the probe
-  of `api.resend.com:443`).
-- *Proposal.* The record counts for steps 1, 2, 6, 7, 8 and 10. Repeat on v0.4.3 and add to
-  `email-staging.md`, with date and release: step 3's check that the new key is rendered (name only), step 4
-  from the upgrade's output, step 5 with one invitation to a synthetic test address (delivered; `spf`,
-  `dkim` and `dmarc` pass; the link is not rewritten; accepted once), and step 9's log check (counts only).
-  This invitation needs an organization outside S-A4's `gd-tenant-a`, for example `gd-tenant-c`; remove
-  the member afterwards.
-- *Recommendation: accept.* A broken key would otherwise first show in slot 6, in S-A4. If the re-check fails,
-  the game day does not start.
-
-**PD-7. `R9.2-GD3-C5A-GAPS`, not fixed in v0.4.3 (criteria 5 and 13).**
-
-- *Today.* Criterion 5 fails on one counted gap. Game day 3 had 27 of 5,352 (class `other`), with starts up to
-  4.2 s late. The cause is not proven. Slow commits are likely, but Azure's per-minute values do not show
-  the disk at its limit in those minutes (ADR-011), so v0.4.3's smaller disk use may help or not.
-- *Options.* (a) Run the game day and accept that it can fail for a known defect. (b) Use the trial's part 2 as
-  a gate. (c) Allow some late starts. (c) is **not** proposed: the bound of 50 % already includes tolerance,
-  and moving it now would only make a known defect pass.
-- *Proposal.* (b): if part 2 of the trial shows `counted_outside` 0 and `verdict_from_export` is neither
-  `FAIL` nor `NOT MET` at the chosen load, the game day may start.
-  If not, the defect is fixed first, in a new release with a new trial. Criterion 5, C5a and its classes stay
-  unchanged. The defect counts as blocking for criterion 13 until a game day's GD-3 has no counted gap; game
-  day 3's record had it as not blocking.
-- *Recommendation: accept.* A clean part 2 is one observation, not a promise.
-
-**PD-8. `HookRelayDeadLetterAge` from game day 3's dead letters (section 6, preconditions).**
-
-- *Today.* No alert may be `firing` before an exercise besides `HookRelayAlertingHeartbeat`. About 1,200 dead
-  letters of game day 3 are older than one day, so this `info` alert is expected all day. Nothing in the
-  product deletes them while retention is off, and their organizations are deactivated.
-- *Game day 3* had the same alert from game day 2 and logged it as a deviation (`R9.2-V10`).
-- *Proposal.* Section 6 names one exception: `HookRelayDeadLetterAge` may be `firing` when every dead letter
-  older than one day was created before this run. This query prints their number and the number of this
-  run's own, which must be `0`; it runs before each exercise, because the old rows hide a new one from the alert:
-  `psql_app -c "SELECT count(*) FILTER (WHERE created_at < '<start of the run>'), count(*) FILTER (WHERE created_at >= '<start of the run>') FROM deliveries WHERE status = 'DEAD_LETTERED' AND terminal_at < now() - interval '1 day'"`.
-  Every other alert still stops the start of an exercise. If accepted, section 3's "no other alert" and this
-  rule's row in section 9 change with it.
-- *Not proposed.* Deleting the rows by SQL: a change of the database by hand, for the sake of a quiet alert.
-- *Recommendation: accept.*
+**PD-8, why.** About 1,200 dead letters of game day 3 are older than one day. Nothing in the product deletes them
+while retention is off, and their organizations are deactivated. Game day 3 had the same alert from game day 2
+and logged it as a deviation (`R9.2-V10`). *Not chosen:* deleting the rows by SQL, a change of the database by
+hand for the sake of a quiet alert.
