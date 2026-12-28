@@ -10,6 +10,8 @@ the shell functions outcome_of, expect_no_route and alert_probe_targets, and run
     modes, never the base address of a pinned CIDR, and the restriction probes stay; the address
     that proves the pinning is the first candidate outside every pinned element, or the probe is
     reported as NOT VERIFIED when every candidate is pinned (or an element cannot be read).
+
+InboundDropTest covers what a real host showed first: Docker may drop a probe before the policy does.
 """
 import json
 import re
@@ -310,6 +312,108 @@ class KeycloakSmtpPathTest(unittest.TestCase):
         self.assertIn('if docker network inspect "${project}_kc-egress" >/dev/null 2>&1; then\n'
                       '\t\t\tkc_before=$(counter kc_egress_denied)\n'
                       '\t\t\tkc_output=$(probe_from "${project}_kc-egress" 172.32.0.99', text)
+
+
+class InboundDropTest(unittest.TestCase):
+    """The probes from another bridge into hr-kc-egress and hr-alert-egress on the beta host (2026-12-28,
+    Docker Engine 29.10.1): blocked, but by Docker's raw PREROUTING rule, so the policy's counter stayed at 0."""
+
+    ADDRESS, BRIDGE, COUNTER = '172.34.0.20', 'hr-alert-egress', 'alert_egress_denied'
+    HEADER = ('Chain PREROUTING (policy ACCEPT 0 packets, 0 bytes)\n'
+              '    pkts      bytes target     prot opt in     out     source               destination\n')
+    POLICY_DROP = '\t\toifname "hr-alert-egress" ct state new counter name "alert_egress_denied" drop\n'
+
+    @staticmethod
+    def rule(packets, bridge='!hr-alert-egress', address='172.34.0.20', target='DROP', extra=''):
+        return f'{packets:8d} {packets * 60:10d} {target}       0    --  {bridge} *       0.0.0.0/0            {address}{extra}\n'
+
+    def run_functions(self, body, listing='', forward=POLICY_DROP, counter=7, iptables_status=0):
+        names = ('counter', 'docker_direct_drops', 'expect_inbound_drop')
+        with tempfile.TemporaryDirectory() as scratch:
+            rules, chain = Path(scratch) / 'rules', Path(scratch) / 'chain'
+            rules.write_text(self.HEADER + listing)
+            chain.write_text('\tchain forward {\n' + forward + '\t}\n')
+            fakes = ('failures=0\npass() { echo "[PASS] $*"; }\n'
+                     'failed() { echo "[FAIL] $*"; failures=$((failures + 1)); }\n'
+                     f'iptables() {{ [ "$*" = "-w 5 -t raw -vxnL PREROUTING" ] || return 64; cat "$RULES"; return {iptables_status}; }}\n'
+                     'nft() {\n  case "$*" in\n'
+                     f'  "list counter inet hookrelay_egress {self.COUNTER}") echo "packets {counter} bytes 0" ;;\n'
+                     '  "list chain inet hookrelay_egress forward") cat "$CHAIN" ;;\n  *) return 64 ;;\n  esac\n}\n')
+            script = 'set -uo pipefail\n' + fakes + '\n'.join(shell_function(name) for name in names) + '\n' + body
+            result = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=30, check=False,
+                                    env={'PATH': '/usr/bin:/bin', 'RULES': str(rules), 'CHAIN': str(chain)})
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout
+
+    def verdict(self, before, docker_before, **state):
+        return self.run_functions(f'expect_inbound_drop {self.COUNTER} {before} {self.ADDRESS} {self.BRIDGE} '
+                                  f'{docker_before}; echo failures=$failures', **state)
+
+    def test_givenThePolicyCountedTheDrop_whenJudged_thenPassed(self):
+        # When: the counter went from 6 to 7, with no rule of Docker
+        output = self.verdict(6, 0)
+
+        # Then
+        self.assertIn('[PASS] alert_egress_denied grew by 1', output)
+        self.assertIn('failures=0', output)
+
+    def test_givenDockersRuleDroppedFirst_whenJudged_thenPassedAndSaid(self):
+        # When: the counter stayed at 7 and Docker's rule went from 8 to 16 packets
+        output = self.verdict(7, 8, listing=self.rule(16))
+
+        # Then
+        self.assertIn("[PASS] Docker's raw PREROUTING rule dropped 8 packet(s) to 172.34.0.20", output)
+        self.assertIn('failures=0', output)
+
+    def test_givenNeitherDropped_whenJudged_thenFailed(self):
+        cases = {
+            'no rule of Docker': {},
+            "Docker's rule did not grow": {'listing': self.rule(8)},
+            'the rules cannot be read': {'iptables_status': 4},
+        }
+        for label, state in cases.items():
+            with self.subTest(label):
+                # When
+                output = self.verdict(7, 8 if 'listing' in state else 0, **state)
+
+                # Then
+                self.assertIn('[FAIL] alert_egress_denied grew by 0', output)
+                self.assertIn('failures=1', output)
+
+    def test_givenDockersDropAndNoPolicyDrop_whenJudged_thenFailed(self):
+        # Given: the policy without its inbound drop, or with another bridge's only
+        for label, forward in (('no drop', ''), ('another bridge', self.POLICY_DROP.replace('hr-alert-egress', 'hr-obs'))):
+            with self.subTest(label):
+                # When
+                output = self.verdict(7, 0, listing=self.rule(4), forward=forward)
+
+                # Then
+                self.assertIn('is not in the loaded forward chain', output)
+                self.assertIn('failures=1', output)
+
+    def test_givenRawRules_whenDockersPacketsRead_thenOnlyTheExactDropCounts(self):
+        # Given: another address, another bridge, an accept and a rule with a further condition
+        listing = (self.rule(3) + self.rule(100, address='172.34.0.2') + self.rule(200, bridge='!hr-kc-egress')
+                   + self.rule(400, target='ACCEPT') + self.rule(800, extra=' tcp dpt:443'))
+
+        # When
+        output = self.run_functions(f'docker_direct_drops {self.ADDRESS} {self.BRIDGE}', listing=listing)
+
+        # Then
+        self.assertEqual('3', output.strip())
+
+    def test_givenVerifyEgress_whenRead_thenEveryInboundProbeReadsDockersRuleBeforeIt(self):
+        # Given
+        text = script_text()
+
+        # When / Then: one probe into hr-kc-egress and two into hr-alert-egress
+        for name, address, bridge, before, probe, count in (
+                ('kc_egress_denied', '172.32.0.30', 'hr-kc-egress', 'kc_docker_before', 'kc_inbound_output=', 1),
+                ('alert_egress_denied', '172.34.0.20', 'hr-alert-egress', 'alert_docker_before', '', 2)):
+            self.assertEqual(count, text.count(f'{before}=$(docker_direct_drops {address} {bridge})\n'), name)
+            self.assertEqual(count, len(re.findall(rf'expect_inbound_drop {name} "\$\w+" {address} {bridge} "\${before}"', text)), name)
+            if probe:
+                self.assertLess(text.index(f'{before}='), text.index(probe))
 
 
 if __name__ == '__main__':
