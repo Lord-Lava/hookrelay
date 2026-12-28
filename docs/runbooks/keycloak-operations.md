@@ -11,7 +11,9 @@ procedure is [keycloak-outage.md](keycloak-outage.md).
 Every command runs as root in `/opt/hookrelay` on the beta host. Keycloak has no published port and
 no administrator between procedures: an administrator exists only for the duration of one procedure
 and is deleted at its end. `kcadm.sh` runs inside the container with `--config /tmp/kcadm.config`
-(the root file system is read-only; `/tmp` is a tmpfs) and the file is deleted afterwards. When
+(the root file system is read-only; `/tmp` is a tmpfs that the container's user can always write to,
+unlike `/opt/keycloak/data/tmp` after a restart) and the file is deleted afterwards. `exec -T` forwards
+standard input, so the commands that need none get `</dev/null`. When
 `KEYCLOAK_SMTP_ENABLED=true`, Compose commands that create containers (`up`) go through
 `deploy/bin/deploy.sh`, which adds `deploy/compose.smtp.yml`; `exec`, `logs`, `stop`, `start` and
 `run` work with the base file alone.

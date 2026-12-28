@@ -1129,26 +1129,35 @@ D-A26) makes `deploy.sh` accept `KEYCLOAK_SMTP_ENABLED=true` on the beta and the
 refuse it in production, and staging's bounded SMTP verification window (evidence item E7 and
 [keycloak-operations.md, SMTP settings](../runbooks/keycloak-operations.md#smtp-settings-resend-question-q-a03))
 runs only after R9.2. kcadm's configuration goes to
-Keycloak's tmpfs `/opt/keycloak/data/tmp`, which the container mounts:
+`/tmp/kcadm.config`, as in the runbook: `/tmp` is a tmpfs that the container's user can always write to.
+Do not use Keycloak's other tmpfs, `/opt/keycloak/data/tmp`: the image has no such directory, so after a
+stop and start of the container, as in the block above, Docker mounts it owned by root with mode 0755, and
+the sign-in fails (load trial, 2026-12-28).
 
 ```bash
 dc() { docker compose --env-file deploy/.env.prod -f deploy/compose.prod.yml "$@"; }
-kc=/opt/keycloak/data/tmp/kcadm.config
+kc=/tmp/kcadm.config
 dc exec keycloak /opt/keycloak/bin/kcadm.sh config credentials --config "$kc" --server http://localhost:8080 --realm master --user tmp-admin
 for u in gd-owner gd-member; do
   read -r -p "address for $u: " address
   dc exec -T keycloak /opt/keycloak/bin/kcadm.sh create users -r hookrelay --config "$kc" \
-    -s "username=$u" -s "email=$address" -s emailVerified=true -s enabled=true
+    -s "username=$u" -s "email=$address" -s emailVerified=true -s enabled=true \
+    -s firstName=Synthetic -s "lastName=$u" </dev/null
   dc exec keycloak /opt/keycloak/bin/kcadm.sh set-password -r hookrelay --username "$address" --config "$kc"
-  dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r hookrelay -q email="$address" --fields username,emailVerified,requiredActions --config "$kc"
+  dc exec -T keycloak /opt/keycloak/bin/kcadm.sh get users -r hookrelay -q email="$address" --fields username,firstName,lastName,emailVerified,requiredActions --config "$kc" </dev/null
 done
-dc exec -T keycloak rm -f "$kc"
+dc exec -T keycloak rm -f "$kc" </dev/null
 ```
 
 `set-password` without `--new-password` prompts for the password on the terminal (no argument, no
 log); if the installed kcadm does not prompt, stop and record the deviation instead of putting a
 password on a command line. Expected: `Created new user with id '...'` twice; the listing shows both
-users with `"emailVerified" : true` and no required action. Record, as
+users with a `firstName`, a `lastName`, `"emailVerified" : true` and no required action. The names matter:
+the realm file sets no user profile of its own, so Keycloak's default one applies, which requires both of
+every user. Without them Keycloak asks for them at the first sign-in ("Update Account Information"), and
+`requiredActions` does not show it. For a user created without them, with the ID of
+`get users ... --fields id`: `dc exec -T keycloak /opt/keycloak/bin/kcadm.sh update users/<id> -r hookrelay
+--config "$kc" -s firstName=Synthetic -s lastName=<user> </dev/null`. Record, as
 [keycloak-operations.md](../runbooks/keycloak-operations.md#mark-a-known-users-email-as-verified-where-smtp-is-off)
 requires for a verified address while SMTP is off: the user, the evidence (a synthetic address
 on the operator's own mailbox, created by the operator), the operator, and the decision (P7,
@@ -1166,7 +1175,8 @@ Expected: the dashboard's start page answers with its sign-in page or a redirect
 `https://auth.staging.hook-relay.dev/realms/hookrelay/...` (record which); a sign-in that ends on the
 dashboard's error page with `token_exchange_failed` in its log means the client secret was not set
 ([deploy/README.md, step 7](../../deploy/README.md#provisioning-order)). Sign in once as each test
-account at `https://app.staging.hook-relay.dev`: no email-verification page appears. This also
+account at `https://app.staging.hook-relay.dev`: no email-verification page and no "Update Account
+Information" page appears. This also
 exercises G-A2 (the temporary administrator from the runbook alone) by the operator: record every
 deviation.
 
