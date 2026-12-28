@@ -880,7 +880,7 @@ part of the dependency lock state"; its re-run passed.
   on the runner, [`scripts/gradle-seed.sh`](../scripts/gradle-seed.sh) copies
   `~/.gradle/caches/modules-2` to `$RUNNER_TEMP/gradle-seed/modules-2` without its `*.lock` and
   `gc.properties` files (Gradle's documented way to reuse a module cache:
-  https://docs.gradle.org/9.9.3/userguide/dependency_caching.html, "Copying and reusing the
+  https://docs.gradle.org/9.9.4/userguide/dependency_caching.html, "Copying and reusing the
   cache"). A copy, because the SBOM's Gradle run writes to the live cache while the images build.
   The backend build gets it with `--build-context gradle-seed="$RUNNER_TEMP/gradle-seed"`
   (BuildKit named contexts; the ubuntu-24.04 runner has Docker 28 and Buildx 0.39).
@@ -906,7 +906,7 @@ part of the dependency lock state"; its re-run passed.
   resolved the locked 1.27.1. A tampered descriptor in the seed therefore cannot add a module or
   version that is not locked (locking adds every locked version as a `strictly` constraint and
   fails on a version mismatch, a missing module or an extra one:
-  https://docs.gradle.org/9.9.3/userguide/dependency_locking.html), and cannot bring in a file
+  https://docs.gradle.org/9.9.4/userguide/dependency_locking.html), and cannot bring in a file
   without its own checksum entry (verification fails). It can, however, choose which
   already-verified files of a locked module reach the build, because locking checks module
   versions, not files: drop a locked module's jar, swap in another verified file of the same module
@@ -939,7 +939,7 @@ part of the dependency lock state"; its re-run passed.
   `scripts/verify-compose.py --e2e` on that image, and no job of `release.yml` may load, retag or
   reuse Verify's images or outputs. The nightly restore
   drill also builds unseeded, so CI keeps proving that a plain `docker build backend` works.
-- **Why not only a retry.** Gradle 9.9.3 already retries a 429 itself (three attempts, 1 s and
+- **Why not only a retry.** Gradle 9.9.x already retries a 429 itself (three attempts, 1 s and
   2 s back-off, read from the distribution's `NetworkOperationBackOffAndRetry`; its
   `org.gradle.internal.network.retry.*` properties are internal, not a public API), and once a
   request has failed it disables the repository for the rest of the build ("Repository Gradle

@@ -13,8 +13,8 @@ Admission records for dependencies, plugins and images (identity, maintenance, l
 | Java | Eclipse Temurin 25.0.5+8 (LTS) | Current Temurin 25 patch at review date; compile with Java 25 toolchain. |
 | Spring Boot | 4.1.4 | Latest 4.1.x patch on 2026-12-26 (released 2026-12-18), adopted for the Spring Boot, Tomcat and Spring Security advisories in [dependency-review.md](dependency-review.md) ("Spring Boot 4.1.4"). A move to the 4.2 line is a separate decision. |
 | Spring Framework | 7.0.12+ | Managed by the Spring Boot 4.1.4 BOM. Never override independently without a documented security/compatibility reason. |
-| Gradle | 9.9.3 | Boot 4.1.4 supports Gradle 9.x; patch release in the 9.9 line. |
-| Gradle Wrapper | 9.9.3 `-bin` | Distribution SHA-256 is pinned in `gradle-wrapper.properties`; wrapper JAR checksum is verified by the generation script. |
+| Gradle | 9.9.4 | Boot 4.1.4 supports Gradle 9.x; security patch of 2026-12-10 in the 9.9 line, adopted for its two advisories ([dependency-review.md](dependency-review.md), "Gradle 9.9.4"). |
+| Gradle Wrapper | 9.9.4 `-bin` | Distribution SHA-256 is pinned in `gradle-wrapper.properties`; wrapper JAR checksum is verified by the generation script. |
 | Gradle DSL | Kotlin DSL | `build.gradle.kts` and `settings.gradle.kts`. |
 | PostgreSQL | 18.7 | Latest 18.x patch at review date; Docker image `postgres:18.7-alpine` (local development, CI); the beta host runs `postgres:18.7` (Debian) with pgBackRest 2.60.1, built from `deploy/postgres/Dockerfile` (remediation step R8.5). |
 | PostgreSQL JDBC | 42.7.15 | Version selected through Spring Boot's BOM. |
@@ -224,8 +224,8 @@ All Spring framework and third-party runtime dependencies should use the Spring 
 ## Compatibility checks verified
 
 - Spring Boot 4.1.4 supports Java 17 through 27 and supports Gradle 8.14+ (8.x line) or Gradle 9.x. Gradle 8.13 is below Spring Boot's supported Gradle 8 minimum.
-- Gradle 9.9.3 supports running on Java 25.
-- Gradle 9.9.1 and later include fixes for three disclosed Gradle security issues.
+- Gradle 9.9.4 supports running on Java 25.
+- Gradle 9.9.4 fixes two disclosed Gradle security issues, 9.9.2 four and 9.9.1 three.
 - PostgreSQL 18.7 was released on 2026-11-12; the official PostgreSQL 18.7 Alpine image tag is available.
 - RabbitMQ 4.4.1 is the current RabbitMQ 4.4.x patch release.
 - Next.js 16.5.3 (published 2026-12-17, npm dist-tag `latest`) is the newest stable release on 2026-12-27; no advisory in the Next.js repository affects it (the newest eight are fixed in 16.5.2). 16.6 canary builds are previews and are not used.
@@ -242,10 +242,10 @@ All Spring framework and third-party runtime dependencies should use the Spring 
 ## Official references
 
 - [Spring Boot 4.1 system requirements](https://docs.spring.io/spring-boot/4.1/system-requirements.html)
-- [Gradle 9.9.3 release notes](https://docs.gradle.org/9.9.3/release-notes.html)
-- [Gradle 9.9.3 compatibility matrix](https://docs.gradle.org/9.9.3/userguide/compatibility.html)
+- [Gradle 9.9.4 release notes](https://docs.gradle.org/9.9.4/release-notes.html)
+- [Gradle 9.9.4 compatibility matrix](https://docs.gradle.org/9.9.4/userguide/compatibility.html)
 - [Spring Boot 4.1 managed dependency coordinates](https://docs.spring.io/spring-boot/4.1/appendix/dependency-versions/coordinates.html)
-- [Gradle distribution checksums](https://github.com/gradle/gradle-distributions/releases/tag/v9.9.3)
+- [Gradle distribution checksums](https://github.com/gradle/gradle-distributions/releases/tag/v9.9.4)
 - [Eclipse Temurin 25 releases](https://github.com/adoptium/temurin25-binaries/releases)
 - [PostgreSQL 18.7 release announcement](https://www.postgresql.org/about/news/postgresql-187-1712-1616-1520-1425-and-19-rc-2-released-3442/)
 - [Official PostgreSQL Docker image tags](https://hub.docker.com/_/postgres/tags)

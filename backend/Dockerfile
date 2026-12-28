@@ -27,7 +27,7 @@ COPY --chown=gradle:gradle gradle ./gradle
 COPY --chown=gradle:gradle settings.gradle.kts build.gradle.kts gradle.properties gradle.lockfile settings-gradle.lockfile buildscript-gradle.lockfile ./
 RUN ./gradlew --no-daemon --version
 # Copies the seed's modules-2, when there is one, into the build user's Gradle home (the documented
-# way to reuse a dependency cache: https://docs.gradle.org/9.9.3/userguide/dependency_caching.html,
+# way to reuse a dependency cache: https://docs.gradle.org/9.9.4/userguide/dependency_caching.html,
 # "Copying and reusing the cache"; *.lock and gc.properties are never taken). A seed holding anything
 # but regular files and directories (a symlink, for example) fails the build before anything is copied.
 RUN --mount=type=bind,from=gradle-seed,target=/tmp/gradle-seed \

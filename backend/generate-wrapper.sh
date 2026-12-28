@@ -4,9 +4,9 @@ set -eu
 # Bootstrap the official Gradle Wrapper from a version-pinned Gradle/JDK container.
 # This avoids accidentally generating the wrapper with a globally installed Gradle 8.13 (or other version).
 BACKEND_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-GRADLE_VERSION="9.9.3"
-GRADLE_IMAGE="gradle:9.9.3-jdk25"
-DISTRIBUTION_SHA256="4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b"
+GRADLE_VERSION="9.9.4"
+GRADLE_IMAGE="gradle:9.9.4-jdk25"
+DISTRIBUTION_SHA256="b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b"
 WRAPPER_JAR_SHA256="621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8"
 
 if ! command -v docker >/dev/null 2>&1; then
