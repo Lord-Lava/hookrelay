@@ -8,7 +8,7 @@ import { DAY, HOUR, loadConfig, MINUTE } from '../src/config.ts';
 import { suppressAddress } from '../src/ops.ts';
 import { applyAfterRestore, checkRestorePoint, exportForRestore } from '../src/restore.ts';
 import { DAILY_CRON } from '../src/scheduled.ts';
-import { bodyOf, Harness, T0, type CapturedMail } from './harness.ts';
+import { bodyOf, forgedLink, Harness, T0, type CapturedMail } from './harness.ts';
 import { rewind, snapshot } from './timetravel.ts';
 
 const EMAIL = 'leaves@mail.example';
@@ -119,7 +119,7 @@ describe('after the entry is gone', () => {
   test('givenForgedLinkOfADeletedEntry_whenUsed_thenStillInvalid', async () => {
     const h = new Harness();
     const mail = await gone(h);
-    assert.equal((await h.post('/api/v1/waitlist/unsubscribe', { manageToken: `${mail.manageToken!.slice(0, -2)}AA` })).status, 400);
+    assert.equal((await h.post('/api/v1/waitlist/unsubscribe', { manageToken: forgedLink(mail.manageToken!) })).status, 400);
     assert.equal((await h.post('/api/v1/waitlist/unsubscribe', { manageToken: mail.oneClickToken })).status, 400);
     assert.equal((await oneClick(h, mail.manageToken!)).status, 400);
   });

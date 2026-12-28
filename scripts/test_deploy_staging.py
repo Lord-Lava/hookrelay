@@ -21,6 +21,8 @@ V031 = '63afdb1ba963ad67515fa973b972dc39a9316501'
 V032 = '071beb8c7df6e7165181af8d6c3092c452a06655'
 V040 = 'f890e6faef2fa1ca288ef735437facb7d923c0c1'
 V041 = '3a9a89e4cfa2caef36c472343b0e2232d67812ef'
+V042 = 'bc62781cbc9cf780bc4aefd88d66924824995280'
+V043 = '65194f8df59c4786439733ace07385b94a91750b'
 
 # The setting names of deploy/.env.prod.example at every candidate of the runner's table (v0.3.0,
 # v0.3.1 and v0.3.2: the same 38, in the same order). The runner reads the example at the candidate's
@@ -49,7 +51,8 @@ EMAIL_CANDIDATE_EXAMPLE_KEYS = (
 )
 # The example each pinned commit serves in the tests (the fake git), and that the real commit has.
 EXAMPLE_KEYS_AT = {V030: CANDIDATE_EXAMPLE_KEYS, V031: CANDIDATE_EXAMPLE_KEYS, V032: CANDIDATE_EXAMPLE_KEYS,
-                   V040: EMAIL_CANDIDATE_EXAMPLE_KEYS, V041: EMAIL_CANDIDATE_EXAMPLE_KEYS}
+                   V040: EMAIL_CANDIDATE_EXAMPLE_KEYS, V041: EMAIL_CANDIDATE_EXAMPLE_KEYS,
+                   V042: EMAIL_CANDIDATE_EXAMPLE_KEYS, V043: EMAIL_CANDIDATE_EXAMPLE_KEYS}
 # A synthetic reply-to mailbox: shape only, never a real mailbox. No test asserts on a real value.
 REPLY_FIXTURE = 'reply-fixture@hook-relay.dev'
 
@@ -97,6 +100,7 @@ docker() {
         local service=${4#id-}
         case "$3" in
             *Config.Image*) if [ "$service" = "${FIX_OTHER_IMAGE:-}" ]; then echo ghcr.io/lord-lava/other@sha256:0000; else pinned "$service"; fi ;;
+            *NanoCpus*) echo "${FIX_NANO:-500000000}" ;;
             *Mounts*) echo "${FIX_MOUNTED:-hookrelay-prod_postgres_data}" ;;
             *) return 95 ;;
         esac
@@ -115,6 +119,7 @@ docker() {
     shift
     case "$service:$*" in
         postgres:*flyway_schema_history*) echo "${FIX_FLYWAY:-61}" ;;
+        postgres:*frontendUrl*) echo "${FIX_KEYCLOAK_ADMIN:-0|http://localhost:8081}" ;;
         postgres:*realm*) echo "${FIX_REALM_ROWS:-1}" ;;
         backend:bash*) printf 'HTTP/1.1 %s \r\n' "${FIX_READINESS:-200}" ;;
         backend:sh*) return "${FIX_JAVA_TOOL_OPTIONS_STATUS:-0}" ;;
@@ -370,6 +375,24 @@ docker() {
                 self.assertNotIn('RAN', r.stdout)
                 self.assertFalse((self.root / 'ssh.args').exists())
 
+    # The last command that remote_script appends to every script: a harness that runs a script's body
+    # without the transport adds it, so a success that skips the completion token fails there as well.
+    COMPLETION = '\nprintf "%s\\n" SCRIPT-COMPLETED\n'
+
+    def completed(self, result):
+        """Requires the completion line at the end of a successful remote script's output and removes it."""
+        if result.returncode == 0:
+            self.assertTrue(result.stdout.endswith('SCRIPT-COMPLETED\n'),
+                            'a success without the completion token, which remote_script refuses:\n' + result.stdout)
+        result.stdout = result.stdout.removesuffix('SCRIPT-COMPLETED\n')
+        return result
+
+    def test_givenRunnerSource_whenScanned_thenNoRemoteScriptExitsWithSuccessBeforeItsCompletionToken(self):
+        scripts = re.findall(r"<<'REMOTE'[^\n]*\n(.*?)\nREMOTE(?:\n|$)", SOURCE, re.S)
+        self.assertGreater(len(scripts), 20)
+        for script in scripts:
+            self.assertNotRegex(script, r'(?m)(^|[;{]|&&|\|\||then|else)\s*exit(\s+0)?\s*($|[;}#])')
+
     def test_givenRunnerSource_whenScanned_thenEveryRemoteHeredocUsesRemoteScript(self):
         code = [line for line in SOURCE.splitlines() if not line.lstrip().startswith('#')]
         heredocs = [line for line in code if "<<'REMOTE'" in line]
@@ -380,7 +403,7 @@ docker() {
 
     # ==================== SECTION 13 ASSERTION TESTS ====================
 
-    def section13(self, compose=None, files=None, **fixtures):
+    def section13(self, compose=None, files=None, phase=None, **fixtures):
         """Runs the real §13 remote script locally against fake Docker and host tools."""
         self.bash('remote_script() { cat > "$FAKE_LOG/section13.sh"; }; verify_section13')
         host = Path(tempfile.mkdtemp(dir=self.root))
@@ -396,6 +419,7 @@ docker() {
             'backend/src/main/resources/db/migration/V7__early.sql': '',
             'backend/src/main/resources/db/migration/V61__latest.sql': '',
             'deploy/observability/prometheus/prometheus.prod.yml': PROMETHEUS_V032,
+            'deploy/keycloak/bin/configure-realm.sh': 'readonly admin_console_url=http://localhost:8081\n',
         }
         for name, body in dict(defaults, **(files or {})).items():
             path = host / name
@@ -405,21 +429,21 @@ docker() {
         caddy_ports = [{'published': '80', 'target': 80, 'protocol': 'tcp', 'host_ip': '0.0.0.0'},
                        {'published': '443', 'target': 443, 'protocol': 'tcp', 'host_ip': '0.0.0.0'},
                        {'published': '443', 'target': 443, 'protocol': 'udp', 'host_ip': '0.0.0.0'}]
-        config = compose or {'services': {'caddy': {'ports': caddy_ports},
+        config = compose or {'services': {'caddy': {'ports': caddy_ports, 'deploy': {'resources': {'limits': {'cpus': 0.5}}}},
                                           'backend': {'environment': {'SPRING_PROFILES_ACTIVE': 'prod'}},
                                           'postgres': {}}}
         env = dict(self.env, FAKE_ROOT=str(host), FIX_COMPOSE_JSON=json.dumps(config), FIX_DEPLOY_FAILS='')
         env.update(fixtures)
         body = (self.root / 'section13.sh').read_text()
-        return subprocess.run(['bash', '-c', SECTION13_FAKES + body, 'remote-script', V032],
+        return subprocess.run(['bash', '-c', SECTION13_FAKES + body, 'remote-script', V032, *([phase] if phase else [])],
                               env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
 
     SECTION13_CHECKS = ('deploy-check', 'flyway', 'keycloak-realm', 'readiness', 'pg-volume', 'host-unlocked',
                         'no-residue', 'java-tool-options', 'no-ssl-env', 'prom-targets', 'heartbeat-route', 'grafana',
                         'ssl-bundle-config', 'compose-ports', 'compose-profiles', 'spring-profile', 'amtool-heartbeat',
-                        'release-pins')
+                        'release-pins', 'caddy-cpu')
 
-    def test_givenHealthyHost_whenSection13Runs_thenAllEighteenChecksPassInOrder(self):
+    def test_givenHealthyHost_whenSection13Runs_thenAllNineteenChecksPassInOrder(self):
         r = self.section13()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(re.findall(r'(?m)^PASS  (\S+) ', r.stdout), list(self.SECTION13_CHECKS), r.stdout)
@@ -430,7 +454,7 @@ docker() {
         r = self.section13(FIX_DEPLOY_FAILS='1')
         self.assertNotEqual(r.returncode, 0)
         self.assertRegex(r.stdout, r'(?m)^FAIL  deploy-check ')
-        self.assertEqual(r.stdout.count('PASS  '), 17, r.stdout)
+        self.assertEqual(r.stdout.count('PASS  '), 18, r.stdout)
         self.assertIn('SECTION 13: 1 FAILED', r.stdout)
 
     def test_givenUnreadableBackendEnvironment_whenSection13Runs_thenSslCheckFailsInsteadOfCountingZero(self):
@@ -473,6 +497,34 @@ docker() {
                 self.assertNotEqual(r.returncode, 0, r.stdout)
                 self.assertRegex(r.stdout, rf'(?m)^FAIL  {re.escape(name)} ')
                 self.assertIn('SECTION 13: 1 FAILED', r.stdout)
+
+    def test_givenCaddyCpu_whenSection13Runs_thenOnlyTheCheckoutsLimitPassesAndNoneIsRequiredWithoutOne(self):
+        ports = [{'published': p, 'protocol': q, 'host_ip': '0.0.0.0'} for p, q in (('80', 'tcp'), ('443', 'tcp'), ('443', 'udp'))]
+        no_limit = {'services': {'caddy': {'ports': ports}, 'backend': {'environment': {'SPRING_PROFILES_ACTIVE': 'prod'}}}}
+        for name, fixture, ok in (('not recreated', dict(FIX_NANO='0'), False), ('a manual limit', dict(FIX_NANO='250000000'), False),
+                                  ('v0.4.1 with a manual limit', dict(compose=no_limit), True)):
+            with self.subTest(case=name):
+                r = self.section13(**fixture)
+                self.assertRegex(r.stdout, rf'(?m)^{"PASS" if ok else "FAIL"}  caddy-cpu ')
+                self.assertEqual(r.returncode == 0, ok, r.stdout)
+
+    def test_givenReleasesManualKeycloakStep_whenRechecked_thenItIsRequiredThereButNotRightAfterTheDeployment(self):
+        # Given: configure-realm.sh has not run since the upgrade, or its administrator is still there
+        cases = {'done': ('0|http://localhost:8081', True), 'not run': ('0|', False), 'administrator left': ('1|http://localhost:8081', False),
+                 'another URL': ('0|https://auth.staging.hook-relay.dev', False)}
+        for name, (rows, ok) in cases.items():
+            with self.subTest(case=name):
+                # When / Then
+                r = self.section13(phase='recheck', FIX_KEYCLOAK_ADMIN=rows)
+                self.assertRegex(r.stdout, rf'(?m)^{"PASS" if ok else "FAIL"}  keycloak-admin ')
+                self.assertEqual(r.returncode == 0, ok, r.stdout)
+                r = self.section13(FIX_KEYCLOAK_ADMIN=rows)
+                self.assertNotIn('keycloak-admin', r.stdout)
+                self.assertEqual(r.returncode, 0, r.stdout)
+        # a release before v0.4.3 has no such step
+        r = self.section13(phase='recheck', files={'deploy/keycloak/bin/configure-realm.sh': 'realm=hookrelay\n'}, FIX_KEYCLOAK_ADMIN='0|')
+        self.assertRegex(r.stdout, r'(?m)^PASS  keycloak-admin ')
+        self.assertIn('verify_section13 recheck', SOURCE)
 
     def test_givenRestoredVolumeName_whenSection13Runs_thenThePgVolumeIsReadFromTheEnvironmentFile(self):
         env_file = 'HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data-20261214T101500Z\n'
@@ -943,6 +995,36 @@ curl() {
         self.assertEqual(len(markers), 1)
         self.assertIn(f'hr-staging-receiver {markers.pop()}', (self.root / 'remote.calls').read_text().splitlines())
 
+    def test_givenReceiverCaddy_whenItsCpuLimitIsChecked_thenOnlyTheCheckoutsLimitPasses(self):
+        # Given: the CPU check of the real remote script (v0.4.2 limits the receiver's Caddy to 0.25 CPU)
+        start = SOURCE.index('cpus=$(docker compose', SOURCE.index('deploy_receiver()'))
+        body = SOURCE[start:SOURCE.index('\nREMOTE', start)]
+        fake = r"""
+set -euo pipefail
+docker() {
+    case "$*" in
+        *"config --format json") printf '%s\n' "$FIX_CONFIG" ;;
+        *"ps -q caddy") echo caddy-id ;;
+        "inspect --format {{.HostConfig.NanoCpus}} caddy-id") echo "$FIX_NANO" ;;
+        *) echo "unexpected docker: $*" >&2; return 92 ;;
+    esac
+}
+free() { :; }
+"""
+        limit = lambda cpus: json.dumps({'services': {'caddy': {'deploy': {'resources': {'limits': {'cpus': cpus}}}}}})
+        none = json.dumps({'services': {'caddy': {'deploy': {'resources': {'limits': {'memory': '134217728'}}}}}})
+        cases = {'the limit': (limit(0.25), '250000000', True), 'the limit as text': (limit('0.25'), '250000000', True),
+                 'not recreated': (limit(0.25), '0', False), 'another limit': (limit(0.25), '500000000', False),
+                 'a release without a limit': (none, '0', True), 'a manual limit there': (none, '250000000', True)}
+        for name, (config, nano, ok) in cases.items():
+            with self.subTest(case=name):
+                # When
+                r = subprocess.run(['bash', '-c', fake + body], capture_output=True, text=True, timeout=30,
+                                   stdin=subprocess.DEVNULL, env=dict(self.env, FIX_CONFIG=config, FIX_NANO=nano))
+
+                # Then
+                self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
+
     def keycloak_check(self, rows):
         self.bash('remote_script() { cat > "$FAKE_LOG/keycloak.sh"; }; verify_keycloak_accounts')
         host = self.root / 'kc-host'
@@ -1276,10 +1358,11 @@ az() {
         assert block, 'RELEASE_TABLE not found in the runner'
         return dict(re.findall(r'(?m)^\s+(v\d+\.\d+\.\d+)=([0-9a-f]{40})(?:\s+#.*)?$', block[1]))
 
-    def test_givenRunnerSource_whenReleaseTableRead_thenItPinsTheFiveReleasesInOrderWithFullCommits(self):
+    def test_givenRunnerSource_whenReleaseTableRead_thenItPinsTheSevenReleasesInOrderWithFullCommits(self):
         r = self.bash('printf "%s\\n" "${RELEASE_TABLE[@]}"')
         entries = [line.split('=', 1) for line in r.stdout.splitlines()]
-        self.assertEqual(entries, [['v0.3.0', V030], ['v0.3.1', V031], ['v0.3.2', V032], ['v0.4.0', V040], ['v0.4.1', V041]])
+        self.assertEqual(entries, [['v0.3.0', V030], ['v0.3.1', V031], ['v0.3.2', V032], ['v0.4.0', V040], ['v0.4.1', V041],
+                                   ['v0.4.2', V042], ['v0.4.3', V043]])
         self.assertEqual(self.pinned_table(), dict(entries))
         self.assertNotIn('EXPECTED_RC_SHA', SOURCE)
 
@@ -1310,7 +1393,7 @@ az() {
         # Then
         table = list(self.pinned_table())
         self.assertEqual(r.stdout.split(), [table[-1], table[-2]])
-        self.assertEqual(r.stdout.strip(), 'v0.4.1 v0.4.0')
+        self.assertEqual(r.stdout.strip(), 'v0.4.3 v0.4.2')
 
     def test_givenPinnedRelease_whenItsCommitIsLookedUp_thenTheFullCommitIsReturnedAndOthersRefused(self):
         r = self.bash('pinned_commit v0.3.0; pinned_commit v0.3.1; pinned_commit v0.3.2')
@@ -1354,7 +1437,7 @@ az() {
         for rc, n1, commit in (('v0.3.2', 'v0.3.1', V032), ('v0.3.1', 'v0.3.0', V031)):
             with self.subTest(rc=rc):
                 self.bash(capture, env=dict(RC=rc, N1=n1))
-                self.assertEqual((self.root / 'args').read_text().split(), ['hr-staging', commit])
+                self.assertEqual((self.root / 'args').read_text().split(), ['hr-staging', commit, 'deploy'])
 
     def test_givenReleaseScrapeJobs_whenSection13Runs_thenPromTargetsFollowTheCheckout(self):
         cases = {
@@ -1465,6 +1548,21 @@ az() {
                     self.assertIn(reason, r.stderr)
                     self.assertEqual(before, (self.state / 'manifest.json').read_text())
 
+    def test_givenV041StateAndANewerCandidateThanTheNextRelease_whenUpgradeChecked_thenTheSkippedReleaseIsOnlyN1(self):
+        # Given: the state game day 3's upgrade left (v0.4.1, N-1 v0.4.0); staging never ran v0.4.2
+        env = dict(self.legacy_state(rc='v0.4.1', rc_commit=V041, n1='v0.4.0', n1_commit=V040, schema='3',
+                                     email_reply_to=REPLY_FIXTURE), RC='v0.4.3', N1='v0.4.2', HR_EMAIL_REPLY_TO=REPLY_FIXTURE)
+
+        # When
+        phase = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-check', env=env).stdout.strip()
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-begin', env=env)
+
+        # Then
+        self.assertEqual(phase, 'begin')
+        m = self.manifest()
+        self.assertEqual((m['rc'], m['rc_commit'], m['n1'], m['n1_commit']), ('v0.4.3', V043, 'v0.4.2', V042))
+        self.assertEqual(m['upgrade']['from']['rc'], 'v0.4.1')
+
     def test_givenRotatedStore_whenUpgradeBegins_thenTheCurrentStoreIsRecordedAndMustThenStayTheSame(self):
         env = self.legacy_state(store_sha256='0' * 64)
         self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-begin', env=env)
@@ -1505,16 +1603,18 @@ assert_upgrade_hosts() { echo "CALL assert_upgrade_hosts $*"; [ -z "${FAIL_HOSTS
 verify_fingerprint() { echo "CALL verify_fingerprint $1"; }
 download_and_verify_releases() { echo CALL download; }
 checkout_hosts() { echo CALL checkout; }
+require_keycloak_dump() { echo "CALL dump $1"; [ -z "${FAIL_DUMP:-}" ] || return 1; }
 build_upgrade_env_file() { echo CALL build-env; }
 upgrade_env_file() { echo "CALL env from=$UPGRADE_FROM"; [ -z "${FAIL_ENV:-}" ] || return 1; }
+deploy_receiver() { echo CALL receiver; }
 upgrade_unlock_and_deploy() { echo CALL deploy; }
 confirm() { echo "CALL confirm ${1%% *}"; }
 """
     @staticmethod
-    def upgrade_calls(phase):
+    def upgrade_calls(phase, dump=True):
         """The read-only checks every --upgrade run makes before it changes anything."""
         return ['assert_scope', 'validate_store', 'start_vms', 'verify_fingerprint hr-staging',
-                'verify_fingerprint hr-staging-receiver', 'guard_upgrade_boots', f'assert_upgrade_hosts {phase}']
+                'verify_fingerprint hr-staging-receiver', 'guard_upgrade_boots', f'assert_upgrade_hosts {phase}'] + ([f'dump {phase}'] if dump else [])
 
     def calls(self, r):
         return [line[5:] for line in r.stdout.splitlines() if line.startswith('CALL ')]
@@ -1528,9 +1628,9 @@ confirm() { echo "CALL confirm ${1%% *}"; }
         before = self.checkpoints()
         r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', env=env)
         self.assertEqual(self.calls(r), self.upgrade_calls('begin') + ['download', 'assert_release_hashes', 'build-env',
-                                                                       'checkout', 'env from=v0.3.0', 'deploy'])
+                                                                       'checkout', 'env from=v0.3.0', 'receiver', 'deploy'])
         after = self.checkpoints()
-        bound = {'06.done', '07.done', '11.done', '13.done'}
+        bound = {'06.done', '07.done', '11.done', '12.done', '13.done'}
         self.assertEqual({k: v for k, v in after.items() if k not in bound}, {k: v for k, v in before.items() if k not in bound})
         for name in bound:
             self.assertRegex(after[name], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ PASS\n$')
@@ -1554,9 +1654,9 @@ confirm() { echo "CALL confirm ${1%% *}"; }
         r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest recheck', success=False, env=env)
         self.assertIn('in progress', r.stderr)
         r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', env=env)
-        self.assertEqual(self.calls(r), self.upgrade_calls('resume') + ['assert_release_hashes', 'build-env', 'env from=v0.3.0', 'deploy'])
+        self.assertEqual(self.calls(r), self.upgrade_calls('resume') + ['assert_release_hashes', 'build-env', 'env from=v0.3.0', 'receiver', 'deploy'])
         self.assertNotIn('upgrade', self.manifest())
-        self.assertEqual(set(self.checkpoints(self.state / 'superseded' / 'v0.3.0')), {'06.done', '07.done', '11.done', '13.done'})
+        self.assertEqual(set(self.checkpoints(self.state / 'superseded' / 'v0.3.0')), {'06.done', '07.done', '11.done', '12.done', '13.done'})
 
     def test_givenIncompleteDeploymentOrDrillMarker_whenUpgrade_thenRefusedBeforeAnyChange(self):
         cases = {'§17 missing': ('17', None, '§17 has no checkpoint'),
@@ -1682,7 +1782,9 @@ remote_script() { printf '%s\n' "$@" > "$FAKE_LOG/remote.args"; cat > "$FAKE_LOG
 
     def test_givenRecordedEnvironmentOutsideThePolicy_whenUpgradeEnvironmentBuilt_thenRefusedAndNothingCopied(self):
         cases = {'missing image line': ('KEYCLOAK_IMAGE=', 'DROPPED='),
-                 'game-day key change': ('SIGNING_KEY_VERSION=v1', 'SIGNING_KEY_VERSION=v2')}
+                 'unfinished key rotation': ('SIGNING_REENCRYPT_ON_STARTUP=false', 'SIGNING_REENCRYPT_ON_STARTUP=true'),
+                 'malformed key version': ('SIGNING_KEY_VERSION=v1', 'SIGNING_KEY_VERSION=1'),
+                 "another project's volume": ('HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data', 'HOOKRELAY_PG_VOLUME=other_postgres_data')}
         for name, (old, new) in cases.items():
             with self.subTest(case=name):
                 env, recorded = self.upgrade_env()
@@ -1725,6 +1827,415 @@ remote_script() { printf '%s\n' "$@" > "$FAKE_LOG/remote.args"; cat > "$FAKE_LOG
                 self.assertFalse(list(target.parent.glob('*.upgrade')))
                 if ok:
                     self.assertEqual(oct(target.stat().st_mode & 0o777), '0o600')
+
+    def test_givenV041HostAfterGameDay3_whenUpgradedToV043_thenEveryStepRunsInOrderAndTheStateMoves(self):
+        # Given: the state of game day 3's deployment, and the host identity rotated since (P11)
+        env = dict(self.legacy_state(rc='v0.4.1', rc_commit=V041, n1='v0.4.0', n1_commit=V040, schema='3', email_reply_to=REPLY_FIXTURE),
+                   RC='v0.4.3', N1='v0.4.2', HR_EMAIL_REPLY_TO=REPLY_FIXTURE, HR_STAGING_HOST_RECIPIENT='age1' + 'f' * 58)
+
+        # When
+        r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', env=env)
+
+        # Then: no email prerequisite is asked again; the dump comes before the state and the hosts change
+        self.assertEqual(self.calls(r), self.upgrade_calls('begin', dump=False) + [
+            'confirm hr-staging', 'dump begin', 'download', 'assert_release_hashes', 'build-env', 'checkout', 'env from=v0.4.1', 'receiver', 'deploy'])
+        m = self.manifest()
+        self.assertEqual((m['rc'], m['n1'], [h['rc'] for h in m['history']]), ('v0.4.3', 'v0.4.2', ['v0.4.1']))
+        self.assertIn('manual steps of the release notes', r.stdout)
+
+    # ==================== GAME-DAY CHANGES BEFORE AN UPGRADE (GD-4, GD-6, P11) ====================
+
+    RESTORED = 'hookrelay-prod_postgres_data-20261227T090556Z'
+
+    def test_givenRotatedHostIdentity_whenUpgradeOrOperatorAddressChecked_thenAcceptedAndRecordedOnlyByTheUpgrade(self):
+        # Given: P11 rotated the host identity after the deployment recorded its recipient
+        rotated = 'age1' + 'f' * 58
+        env = dict(self.legacy_state(), HR_STAGING_HOST_RECIPIENT=rotated)
+
+        # When / Then: a normal run still refuses the state
+        r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest revoke', success=False, env=env)
+        self.assertIn('different inputs', r.stderr)
+        # the operator's address can be recorded, and the upgrade begins
+        moved = dict(env, HR_OPERATOR_IP='198.51.100.20')
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest operator-ip-write', env=moved)
+        self.assertEqual(self.manifest()['host_recipient'], 'age1' + 'a' * 58)
+        self.assertEqual(self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-check', env=moved).stdout.strip(), 'begin')
+        self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-begin', env=moved)
+        self.assertEqual(self.manifest()['host_recipient'], rotated)
+        self.assertEqual(self.manifest()['upgrade']['from']['host_recipient'], 'age1' + 'a' * 58)
+        # from then on that identity belongs to the upgrade
+        r = self.bash(self.MANIFEST_MOCKS + 'initialise_manifest upgrade-check', success=False, env=dict(moved, HR_STAGING_HOST_RECIPIENT='age1' + 'a' * 58))
+        self.assertIn('different inputs', r.stderr)
+
+    def host_setting_script(self, env_text, volumes):
+        """Runs the real remote script that reads the two settings a game day changes. volumes maps a
+        Docker volume to (restore label, mount point)."""
+        self.bash('remote_script() { [ "$1" = hr-staging ] && cat > "$FAKE_LOG/settings.sh"; return 1; }; reconcile_recorded_env x', success=False)
+        host = Path(tempfile.mkdtemp(dir=self.root))
+        (host / 'env').write_text(env_text)
+        body = (self.root / 'settings.sh').read_text().replace('/opt/hookrelay/deploy/.env.prod', str(host / 'env'))
+        fake = r"""
+docker() {
+    [ "$1 $2 $3" = 'volume inspect --format' ] || return 92
+    python3 -I -c 'import json,os,sys; v=json.loads(os.environ["FIX_VOLUMES"]).get(sys.argv[2]); v or sys.exit(1); print(v[1] if "Mountpoint" in sys.argv[1] else v[0])' "$4" "$5"
+}
+"""
+        return self.completed(subprocess.run(['bash', '-c', fake + body + self.COMPLETION, 'remote-script'], capture_output=True, text=True,
+                                             timeout=30, stdin=subprocess.DEVNULL, env=dict(self.env, FIX_VOLUMES=json.dumps(volumes))))
+
+    def test_givenHostSettings_whenRead_thenOnlyARestoredVolumeOnTheDataDiskAndAKeyVersionPass(self):
+        disk = '/srv/hookrelay-data/docker/volumes/x/_data'
+        restored = {self.RESTORED: ('restore-host.sh', disk)}
+        text = lambda version='v3', volume=self.RESTORED: f'SIGNING_KEY_VERSION={version}\nHOOKRELAY_PG_VOLUME={volume}\n'
+        cases = {'restored and rotated': (text(), restored, True), 'original volume': (text(volume='hookrelay-prod_postgres_data'), {'hookrelay-prod_postgres_data': ('<no value>', disk)}, True),
+                 'volume without the restore label': (text(), {self.RESTORED: ('<no value>', disk)}, False),
+                 'volume off the data disk': (text(), {self.RESTORED: ('restore-host.sh', '/var/lib/docker/volumes/x/_data')}, False),
+                 'missing volume': (text(), {}, False), 'other volume name': (text(volume='other'), {'other': ('restore-host.sh', disk)}, False),
+                 'malformed version': (text(version='v3;id'), restored, False), 'duplicate setting': (text() + 'SIGNING_KEY_VERSION=v3\n', restored, False)}
+        for name, (env_text, volumes, ok) in cases.items():
+            with self.subTest(case=name):
+                r = self.host_setting_script(env_text, volumes)
+                self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
+                if ok:
+                    self.assertEqual(r.stdout.split(), env_text.replace('SIGNING_KEY_VERSION=', '').replace('HOOKRELAY_PG_VOLUME=', '').split())
+
+    def test_givenHostFileOfAGameDay_whenReconciled_thenOnlyThoseTwoLinesMayDifferAndNothingIsRecordedYet(self):
+        import hashlib
+        # Given: the file the deployment recorded, and the host's after GD-4's restore and GD-6's rotations
+        _, recorded = self.upgrade_env()
+        host = recorded.replace('SIGNING_KEY_VERSION=v1', 'SIGNING_KEY_VERSION=v3').replace(
+            'HOOKRELAY_PG_VOLUME=hookrelay-prod_postgres_data\n', f'HOOKRELAY_PG_VOLUME={self.RESTORED}\n')
+        sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
+        mocks = f'remote_script() {{ cat >/dev/null; echo "v3 {self.RESTORED}"; }}\n'
+
+        # When / Then
+        self.bash(mocks + f'reconcile_recorded_env {sha(host)}')
+        self.assertEqual((self.state / 'staging.env.reconciled').read_text(), host)
+        self.assertEqual((self.state / 'staging.env').read_text(), recorded)
+        r = self.bash(mocks + f'reconcile_recorded_env {sha(host + "EXTRA=1")}', success=False)
+        self.assertIn('is not the one the deployment recorded', r.stderr)
+        self.assertFalse((self.state / 'staging.env.reconciled').exists())
+
+    def test_givenReconciledFile_whenAdopted_thenItBecomesTheRecordAndTheDeployedOneIsKept(self):
+        (self.state / 'staging.env').write_text('DEPLOYED=1\n')
+        self.bash('UPGRADE_FROM=v0.4.1; adopt_reconciled_env')
+        self.assertFalse((self.state / 'superseded').exists())
+        for _ in range(2):  # again after an interruption before the manifest names the candidate
+            (self.state / 'staging.env.reconciled').write_text('RECONCILED=1\n')
+            self.bash('UPGRADE_FROM=v0.4.1; adopt_reconciled_env')
+        self.assertEqual((self.state / 'staging.env').read_text(), 'RECONCILED=1\n')
+        self.assertEqual((self.state / 'superseded' / 'v0.4.1' / 'staging.env.deployed').read_text(), 'DEPLOYED=1\n')
+
+    def test_givenGameDayChanges_whenUpgradeWouldBegin_thenTheOperatorConfirmsThemBeforeTheDumpAndAnyChange(self):
+        # Given: a rotated identity and a reconciled environment file
+        env = dict(self.legacy_state(), HR_STAGING_HOST_RECIPIENT='age1' + 'f' * 58)
+        (self.state / 'staging.env').write_text('DEPLOYED=1\n')
+        before, manifest = self.checkpoints(), (self.state / 'manifest.json').read_text()
+        mocks = self.UPGRADE_MOCKS + r"""
+assert_upgrade_hosts() { echo "CALL assert_upgrade_hosts $*"; printf 'RECONCILED=1\n' > "$STATE_DIR/staging.env.reconciled"; }
+"""
+
+        # When: refused
+        r = self.bash(mocks + 'confirm() { echo "CALL confirm"; return 1; }\nupgrade_deployment', success=False, env=env)
+
+        # Then
+        self.assertEqual(self.calls(r), self.upgrade_calls('begin', dump=False) + ['confirm'])
+        self.assertEqual((before, manifest), (self.checkpoints(), (self.state / 'manifest.json').read_text()))
+        self.assertEqual((self.state / 'staging.env').read_text(), 'DEPLOYED=1\n')
+        # and confirmed, both are recorded
+        r = self.bash(mocks + 'confirm() { echo "CALL confirm"; }\nupgrade_deployment', env=env)
+        self.assertEqual(self.calls(r)[len(self.upgrade_calls('begin', dump=False)):][:3], ['confirm', 'dump begin', 'download'])
+        self.assertEqual((self.state / 'staging.env').read_text(), 'RECONCILED=1\n')
+        self.assertEqual(self.manifest()['host_recipient'], 'age1' + 'f' * 58)
+
+    def test_givenUnchangedHost_whenUpgradeWouldBegin_thenAStaleReconciledFileIsNotAdopted(self):
+        # Given: a file an earlier, refused upgrade left; the host's file is the recorded one again
+        import hashlib
+        env = self.legacy_state()
+        (self.state / 'staging.env').write_text('RECORDED=1\n')
+        (self.state / 'staging.env.reconciled').write_text('STALE=1\n')
+        sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+        # When
+        self.bash(self.HOST_STATE_MOCKS + f'UPGRADE_FROM_COMMIT={V030}; assert_upgrade_hosts begin',
+                  env=dict(env, FIX_HEAD=V030, FIX_STORE_SHA=sha(env['HR_STAGING_STORE_FILE']), FIX_ENV_SHA=sha(self.state / 'staging.env')))
+
+        # Then
+        self.assertFalse((self.state / 'staging.env.reconciled').exists())
+
+    def test_givenRestoredVolumeInTheRecord_whenLivePrerequisitesAsserted_thenThatVolumeIsInspected(self):
+        # Given: a recorded file with GD-4's volume and GD-6's key version, §11 checkpointed
+        env = self.staging_env(mutate=lambda text: text.replace('=hookrelay-prod_postgres_data\n', f'={self.RESTORED}\n').replace(
+            'SIGNING_KEY_VERSION=v1', 'SIGNING_KEY_VERSION=v3'))
+        self.checkpoint('11').write_text('2026-12-28T08:11:00Z PASS\n')
+        mocks = r'''
+ssh() { case "$*" in *sha256sum*) sha_file "$STATE_DIR/staging.env" ;; *'volume inspect'*) echo "$3" >> "$FAKE_LOG/volumes" ;; *) return 1 ;; esac; }
+'''
+
+        # When
+        self.bash(mocks + 'assert_live_prereqs', env=env)
+
+        # Then
+        self.assertEqual((self.root / 'volumes').read_text(), f"sudo -n docker volume inspect '{self.RESTORED}' >/dev/null\n")
+
+    # ==================== KEYCLOAK DUMP BEFORE AN UPGRADE (v0.4.2's mandatory step) ====================
+
+    ORIGIN_KEYCLOAK = 'ghcr.io/lord-lava/hookrelay-keycloak@sha256:' + 'a' * 64
+    NEW_KEYCLOAK = 'ghcr.io/lord-lava/hookrelay-keycloak@sha256:' + 'b' * 64
+
+    def test_givenRefusedKeycloakDump_whenUpgradeWouldBegin_thenTheStateIsByteIdentical(self):
+        # Given
+        env = self.legacy_state()
+        before, manifest = self.checkpoints(), (self.state / 'manifest.json').read_text()
+
+        # When
+        r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', success=False, env=dict(env, FAIL_DUMP='1'))
+
+        # Then
+        self.assertEqual(self.calls(r), self.upgrade_calls('begin'))
+        self.assertEqual(before, self.checkpoints())
+        self.assertEqual(manifest, (self.state / 'manifest.json').read_text())
+        self.assertFalse((self.state / 'superseded').exists())
+
+    def dump_on_host(self, *, stamp='none', sha='none', image=None, unlocked=True, job='ok', dumps=(), running='true', ids='kc-id'):
+        """Runs the real remote script of require_keycloak_dump. host-state.py run logical-dump writes a dump
+        of the current second; dumps are earlier (stamp, content) files. Returns the result and the
+        backup directory."""
+        (self.state / 'staging.env').write_text(f'KEYCLOAK_IMAGE={self.ORIGIN_KEYCLOAK}\n')
+        self.bash('remote_script() { [ "$1" = hr-staging ] && cat > "$FAKE_LOG/dump.sh"; return 1; }; UPGRADE_FROM=v0.4.1; require_keycloak_dump begin',
+                  success=False)
+        host = Path(tempfile.mkdtemp(dir=self.root))
+        backups = host / 'backups'
+        backups.mkdir()
+        import hashlib
+        for old_stamp, content in dumps:
+            (backups / f'keycloak-{old_stamp}.dump.age').write_text(content)
+            (backups / f'hookrelay-{old_stamp}.sha256').write_text(
+                f'{hashlib.sha256(content.encode()).hexdigest()}  keycloak-{old_stamp}.dump.age\n')
+        body = (self.root / 'dump.sh').read_text()
+        self.assertEqual(1, body.count('/var/backups/hookrelay'))
+        body = body.replace('/var/backups/hookrelay', str(backups))
+        fake = r"""
+cd() { if [ "$1" = /opt/hookrelay ]; then builtin cd "$FAKE_HOST"; else builtin cd "$@"; fi; }
+docker() {
+    case "$*" in
+        "ps --all --quiet"*project=hookrelay-prod*service=keycloak*) printf '%s' "${FIX_IDS-kc-id}" ;;
+        "inspect --format {{.Config.Image}} kc-id") echo "$FIX_IMAGE" ;;
+        "inspect --format {{.State.Running}} kc-id") echo "$FIX_RUNNING" ;;
+        *) echo "unexpected docker: $*" >&2; return 92 ;;
+    esac
+}
+"""
+        (host / 'deploy' / 'bin').mkdir(parents=True)
+        tool = host / 'deploy' / 'bin' / 'host-state.py'
+        tool.write_text(r"""#!/usr/bin/env bash
+set -eu
+case "$*" in
+    status) echo "host: $FIX_HOST" ;;
+    'run logical-dump')
+        echo ran >> "$FAKE_HOST/jobs"
+        echo 'pg-dump: wrote a dump'
+        [ "$FIX_JOB" != fails ] || exit 1
+        [ "$FIX_JOB" != no-keycloak ] || exit 0
+        stamp=$(date -u +%Y%m%dT%H%M%SZ)
+        printf 'fresh' > "$FAKE_BACKUPS/keycloak-$stamp.dump.age"
+        cd "$FAKE_BACKUPS"
+        sha256sum "keycloak-$stamp.dump.age" > "hookrelay-$stamp.sha256"
+        [ "$FIX_JOB" != altered ] || printf 'other' > "keycloak-$stamp.dump.age" ;;
+    *) exit 92 ;;
+esac
+""")
+        tool.chmod(0o755)
+        r = subprocess.run(['bash', '-c', fake + body + self.COMPLETION, 'remote-script', self.ORIGIN_KEYCLOAK, stamp, sha], capture_output=True,
+                           text=True, timeout=30, stdin=subprocess.DEVNULL,
+                           env=dict(self.env, FAKE_HOST=str(host), FAKE_BACKUPS=str(backups), FIX_IMAGE=image or self.ORIGIN_KEYCLOAK,
+                                    FIX_RUNNING=running, FIX_JOB=job, FIX_IDS=ids,
+                                    FIX_HOST='unlocked at 2026-12-28T08:00:00Z' if unlocked else 'LOCKED; booted 2026-12-28T07:00:00Z'))
+        return self.completed(r), host
+
+    @staticmethod
+    def hours_ago(hours):
+        return time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(time.time() - hours * 3600))
+
+    def test_givenUnlockedHostWithTheEarlierKeycloak_whenDumpRequired_thenANewDumpIsTakenAndNamed(self):
+        # Given: a dump of an hour ago does not count when a new one can be taken
+        old = self.hours_ago(1)
+
+        # When
+        r, host = self.dump_on_host(dumps=[(old, 'old')])
+
+        # Then: only the result line is on standard output
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r'^\d{8}T\d{6}Z [0-9a-f]{64}\n$')
+        self.assertNotIn(old, r.stdout)
+        self.assertEqual((host / 'jobs').read_text(), 'ran\n')
+
+    def test_givenDumpThatFailedOrIsNotKeycloaks_whenDumpRequired_thenTheUpgradeIsRefused(self):
+        for job in ('fails', 'no-keycloak', 'altered'):
+            with self.subTest(job=job):
+                r, _ = self.dump_on_host(job=job, dumps=[(self.hours_ago(1), 'old')])
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertEqual(r.stdout, '')
+
+    def test_givenLockedHost_whenDumpRequired_thenOnlyTheRecordedDumpPasses(self):
+        import hashlib
+        recent, old = self.hours_ago(2), self.hours_ago(30)
+        sha = hashlib.sha256(b'kept').hexdigest()
+        cases = {'nothing recorded': (dict(), 75), 'recorded two hours ago': (dict(stamp=recent, sha=sha), 0),
+                 'recorded 30 hours ago (the operator confirms it)': (dict(stamp=old, sha=sha), 0),
+                 'recorded, then altered': (dict(stamp=recent, sha='0' * 64), 1)}
+        for name, (recorded, status) in cases.items():
+            with self.subTest(case=name):
+                r, host = self.dump_on_host(unlocked=False, dumps=[(recent, 'kept'), (old, 'kept')], **recorded)
+                self.assertEqual(r.returncode, status, r.stdout + r.stderr)
+                self.assertFalse((host / 'jobs').exists())
+
+    def test_givenKeycloakAlreadyOnAnotherImage_whenDumpRequired_thenOnlyTheRecordedDumpCountsAndNoneIsTaken(self):
+        import hashlib
+        old = self.hours_ago(30)
+        sha = hashlib.sha256(b'kept').hexdigest()
+        other, gone, two = dict(image=self.NEW_KEYCLOAK), dict(ids=''), dict(ids='kc-id\nother')
+        for name, recorded, status in (('recorded', dict(other, stamp=old, sha=sha), 0), ('not recorded', other, 1),
+                                       ('no container, recorded', dict(gone, stamp=old, sha=sha), 0),
+                                       ('no container, not recorded', gone, 1),
+                                       ('two containers of an interrupted recreation, recorded', dict(two, stamp=old, sha=sha), 0),
+                                       ('two containers, not recorded', two, 1)):
+            with self.subTest(case=name):
+                r, host = self.dump_on_host(dumps=[(old, 'kept')], **recorded)
+                self.assertEqual(r.returncode, status, r.stdout + r.stderr)
+                self.assertFalse((host / 'jobs').exists())
+
+    def test_givenUnlockedHostWithoutARunningKeycloak_whenDumpRequired_thenRefused(self):
+        r, host = self.dump_on_host(running='false')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((host / 'jobs').exists())
+
+    DUMP_MOCKS = r"""
+UPGRADE_FROM=v0.4.1
+remote_script() { cat >/dev/null; printf '%s\n' "$*" >> "$FAKE_LOG/remote.calls"; [ "${FIX_STATUS:-0}" = 0 ] || return "$FIX_STATUS"; printf '%s\n' "$FIX_RESULT"; }
+verify_logical_backups() { echo "CALL readable $*"; [ -z "${FAIL_READABLE:-}" ] || return 1; }
+"""
+
+    def recorded_images(self):
+        postgres = 'ghcr.io/lord-lava/hookrelay-postgres@sha256:' + 'a' * 64
+        (self.state / 'staging.env').write_text(f'HOOKRELAY_POSTGRES_IMAGE={postgres}\nKEYCLOAK_IMAGE={self.ORIGIN_KEYCLOAK}\n')
+        return postgres
+
+    def test_givenNewDump_whenDumpRequired_thenItIsReadOffTheHostAndThenRecorded(self):
+        # Given
+        postgres, result = self.recorded_images(), f'20261228T100000Z {"c" * 64}'
+
+        # When: the off-host check fails, then passes
+        self.bash(self.DUMP_MOCKS + 'require_keycloak_dump begin', success=False, env=dict(FIX_RESULT=result, FAIL_READABLE='1'))
+        self.assertFalse((self.state / 'keycloak-dump').exists())
+        r = self.bash(self.DUMP_MOCKS + 'require_keycloak_dump begin', env=dict(FIX_RESULT=result))
+
+        # Then
+        self.assertEqual(self.calls(r), [f'readable {postgres} 20261228T100000Z'])
+        self.assertEqual((self.state / 'keycloak-dump').read_text(), f'v0.4.1 {result}\n')
+        self.assertEqual(oct((self.state / 'keycloak-dump').stat().st_mode & 0o777), '0o600')
+        self.assertEqual((self.root / 'remote.calls').read_text().splitlines()[-1], f'hr-staging {self.ORIGIN_KEYCLOAK} none none')
+
+    def test_givenRecordedDump_whenUpgradeResumes_thenItIsCheckedAgainstTheOriginsImageAndNotReadAgain(self):
+        # Given: §11 already replaced the recorded environment file; the earlier one is superseded
+        self.recorded_images()
+        (self.state / 'superseded' / 'v0.4.1').mkdir(parents=True)
+        (self.state / 'staging.env').rename(self.state / 'superseded' / 'v0.4.1' / 'staging.env')
+        (self.state / 'staging.env').write_text(f'KEYCLOAK_IMAGE={self.NEW_KEYCLOAK}\n')
+        result = f'{self.hours_ago(2)} {"c" * 64}'
+        (self.state / 'keycloak-dump').write_text(f'v0.4.1 {result}\n')
+
+        # When
+        r = self.bash(self.DUMP_MOCKS + 'require_keycloak_dump resume', env=dict(FIX_RESULT=result))
+
+        # Then
+        self.assertEqual(self.calls(r), [])
+        self.assertEqual((self.root / 'remote.calls').read_text(), f'hr-staging {self.ORIGIN_KEYCLOAK} {result}\n')
+
+    def test_givenRecordedDumpOlderThanADay_whenUpgradeResumes_thenTheOperatorMustConfirmIt(self):
+        self.recorded_images()
+        result = f'{self.hours_ago(30)} {"c" * 64}'
+        (self.state / 'keycloak-dump').write_text(f'v0.4.1 {result}\n')
+        for answer, ok in (('YES', True), ('no', False)):
+            with self.subTest(answer=answer):
+                r = self.bash(self.DUMP_MOCKS + f'require_keycloak_dump resume <<< {answer}', success=ok, env=dict(FIX_RESULT=result))
+                self.assertIn('more than 24 hours ago', r.stderr)
+
+    def test_givenLockedHostOrDumpOfAnotherUpgrade_whenDumpRequired_thenRefusedWithTheNextStep(self):
+        self.recorded_images()
+        r = self.bash(self.DUMP_MOCKS + 'require_keycloak_dump begin', success=False, env=dict(FIX_STATUS='75'))
+        self.assertIn('unlock hr-staging with v0.4.1', r.stderr)
+        # An earlier upgrade's record never counts, and a new upgrade starts without one
+        (self.state / 'keycloak-dump').write_text(f'v0.3.2 20261216T094700Z {"c" * 64}\n')
+        self.bash(self.DUMP_MOCKS + 'require_keycloak_dump resume', success=False, env=dict(FIX_STATUS='75'))
+        self.assertEqual((self.root / 'remote.calls').read_text().splitlines()[-1], f'hr-staging {self.ORIGIN_KEYCLOAK} none none')
+
+    # ==================== DOCKER DROP-IN OF AN UPGRADE (v0.4.3's mandatory step 1) ====================
+
+    DROP_IN = '/etc/systemd/system/docker.service.d/hookrelay-egress.conf'
+
+    def docker_drop_in(self, checkout, installed=None, **fixtures):
+        """Runs the real remote script of install_docker_drop_in with its two paths in the test directory
+        and a fake systemctl that knows a changed drop-in only after daemon-reload. Returns the result,
+        the installed file and the systemctl calls."""
+        self.bash('remote_script() { [ "$1" = hr-staging ] && cat > "$FAKE_LOG/drop-in.sh"; }; install_docker_drop_in')
+        host = Path(tempfile.mkdtemp(dir=self.root))
+        source, target = host / 'docker-requires-egress.conf', host / 'docker.service.d' / 'hookrelay-egress.conf'
+        source.write_text(checkout)
+        if installed is not None:
+            target.parent.mkdir()
+            target.write_text(installed)
+        body = (self.root / 'drop-in.sh').read_text()
+        self.assertEqual(1, body.count(self.DROP_IN))
+        body = body.replace(self.DROP_IN, str(target)).replace('/opt/hookrelay/deploy/egress/docker-requires-egress.conf', str(source))
+        fake = r"""
+systemctl() {
+    printf '%s\n' "$*" >> "$FAKE_HOST/systemctl"
+    case "$*" in
+        daemon-reload) [ -z "${FIX_RELOAD_FAILS:-}" ] || return 1; touch "$FAKE_HOST/reloaded" ;;
+        'show docker.service --property=DropInPaths --value') echo "${FIX_DROP_INS-$FAKE_TARGET}" ;;
+        'show docker.service --property=NeedDaemonReload --value') if [ -e "$FAKE_HOST/reloaded" ]; then echo no; else echo yes; fi ;;
+        'show docker.service --property=TimeoutStopUSec --value') echo "${FIX_STOP:-2min 30s}" ;;
+        *) echo "unexpected systemctl: $*" >&2; return 92 ;;
+    esac
+}
+"""
+        r = self.completed(subprocess.run(['bash', '-c', fake + body + self.COMPLETION, 'remote-script'], capture_output=True, text=True, timeout=30,
+                                          stdin=subprocess.DEVNULL, env=dict(self.env, FAKE_HOST=str(host), FAKE_TARGET=str(target), **fixtures)))
+        calls = (host / 'systemctl').read_text().splitlines() if (host / 'systemctl').exists() else []
+        return r, target, calls
+
+    DROP_IN_V041 = '[Service]\nExecStartPre=/usr/sbin/nft list table inet hookrelay_egress\n'
+    DROP_IN_V043 = DROP_IN_V041 + 'TimeoutStopSec=150\n'
+
+    def test_givenOlderOrMissingDropIn_whenInstalledForAnUpgrade_thenTheCheckoutsIsLoadedWithoutARestart(self):
+        for name, installed in (('v0.4.1 drop-in', self.DROP_IN_V041), ('no drop-in', None), ('already current', self.DROP_IN_V043)):
+            with self.subTest(case=name):
+                # Given / When
+                r, target, calls = self.docker_drop_in(self.DROP_IN_V043, installed)
+
+                # Then
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(target.read_text(), self.DROP_IN_V043)
+                self.assertEqual(oct(target.stat().st_mode & 0o777), '0o644')
+                self.assertEqual(calls[0], 'daemon-reload')
+                self.assertFalse([call for call in calls if 'restart' in call or 'stop ' in call or 'start ' in call])
+
+    def test_givenDropInWithoutAStopTimeout_whenInstalledForAnUpgrade_thenOnlyItsLoadingIsChecked(self):
+        r, _, calls = self.docker_drop_in(self.DROP_IN_V041, None, FIX_STOP='1min 30s')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn('show docker.service --property=TimeoutStopUSec --value', calls)
+
+    def test_givenDropInThatSystemdDoesNotApply_whenInstalledForAnUpgrade_thenTheUpgradeFails(self):
+        cases = {'stop timeout not applied': (self.DROP_IN_V043, dict(FIX_STOP='1min 30s'), 'stop timeout'),
+                 'drop-in not loaded': (self.DROP_IN_V043, dict(FIX_DROP_INS=''), 'not loaded'),
+                 'daemon-reload fails': (self.DROP_IN_V043, dict(FIX_RELOAD_FAILS='1'), ''),
+                 'another stop timeout than this runner knows': (self.DROP_IN_V041 + 'TimeoutStopSec=300\n', {}, 'reviewed runner change')}
+        for name, (checkout, fixtures, reason) in cases.items():
+            with self.subTest(case=name):
+                r, _, _ = self.docker_drop_in(checkout, self.DROP_IN_V041, **fixtures)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertIn(reason, r.stderr)
 
     # ==================== CADDY CONFIGURATION AFTER AN UPGRADE (R9.2-D2 follow-up) ====================
 
@@ -1782,11 +2293,11 @@ print(json.dumps({"services":{"caddy":{"volumes":binds+[{"type":"volume","source
         body = (self.root / 'caddy.sh').read_text()
         self.assertEqual(1, body.count('/run/lock/hookrelay-deploy.lock'))
         body = body.replace('/run/lock/hookrelay-deploy.lock', str(host / 'deploy.lock'))
-        result = subprocess.run(['bash', '-c', self.CADDY_FAKES + body, 'remote-script'],
+        result = subprocess.run(['bash', '-c', self.CADDY_FAKES + body + self.COMPLETION, 'remote-script'],
                                 env=dict(self.env, FAKE_ROOT=str(host), **fixtures), capture_output=True, text=True,
                                 timeout=60, stdin=subprocess.DEVNULL)
         calls = (self.root / 'docker').read_text().splitlines() if (self.root / 'docker').exists() else []
-        return result, [call for call in calls if '--force-recreate caddy' in call]
+        return self.completed(result), [call for call in calls if '--force-recreate caddy' in call]
 
     RELEASE_CADDY = {'Caddyfile': '# Caddyfile of the release\n', 'hookrelay-site.caddy': '# hookrelay-site.caddy of the release\n'}
     EARLIER_CADDY = dict(RELEASE_CADDY, **{'hookrelay-site.caddy': '# earlier\n'})
@@ -1881,6 +2392,7 @@ confirm() { echo "CALL confirm $1"; }
 remote_script() { cat > "$FAKE_LOG/reload.sh"; echo CALL reload; }
 ssh() { echo "CALL ssh $*"; cat > "$FAKE_LOG/unlock.stdin"; }
 apply_caddy_configuration_on_host() { echo CALL caddy; }
+install_docker_drop_in() { echo CALL drop-in; }
 install_upgrade_store() { echo CALL store; }
 verify_egress() { echo "CALL egress $*"; }
 verify_section13() { echo CALL section13; }
@@ -1890,11 +2402,11 @@ verify_first_start() { echo CALL first-start; }
         calls = self.calls(r)
         # Follow-up of R9.2-D2: Caddy's configuration is applied after the deployment, before §13's edge checks.
         # A candidate without email: the store is already the host's (checked), and no email egress check runs.
-        self.assertEqual([c.split()[0] for c in calls], ['confirm', 'reload', 'ssh', 'store', 'ssh', 'caddy', 'section13'])
+        self.assertEqual([c.split()[0] for c in calls], ['confirm', 'reload', 'ssh', 'drop-in', 'store', 'ssh', 'caddy', 'section13'])
         self.assertIn('from v0.3.0 to v0.3.2', calls[0])
         self.assertIn('SECOND SSH session', calls[0])
         self.assertEqual(calls[2], 'ssh -n hr-staging true')
-        self.assertEqual(calls[4], 'ssh hr-staging sudo -n /opt/hookrelay/deploy/bin/unlock.sh')
+        self.assertEqual(calls[5], 'ssh hr-staging sudo -n /opt/hookrelay/deploy/bin/unlock.sh')
         reload = (self.root / 'reload.sh').read_text()
         self.assertIn('systemctl reload hookrelay-egress', reload)
         self.assertIn('load-egress-policy.sh --verify-loaded', reload)
@@ -1924,7 +2436,7 @@ verify_first_start() { echo CALL first-start; }
         env = self.legacy_state()
         before, manifest = self.checkpoints(), (self.state / 'manifest.json').read_text()
         r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', success=False, env=dict(env, FAIL_HOSTS='1'))
-        self.assertEqual(self.calls(r), self.upgrade_calls('begin'))
+        self.assertEqual(self.calls(r), self.upgrade_calls('begin', dump=False))
         self.assertEqual(before, self.checkpoints())
         self.assertEqual(manifest, (self.state / 'manifest.json').read_text())
         self.assertFalse((self.state / 'superseded').exists())
@@ -1990,7 +2502,8 @@ release_hashes() { :; }
 
     @staticmethod
     def release_runs(*tags):
-        commits = {'v0.3.0': V030, 'v0.3.1': V031, 'v0.3.2': V032, 'v0.4.0': V040, 'v0.4.1': V041}
+        commits = {'v0.3.0': V030, 'v0.3.1': V031, 'v0.3.2': V032, 'v0.4.0': V040, 'v0.4.1': V041, 'v0.4.2': V042,
+                   'v0.4.3': V043}
         return json.dumps([dict(status='completed', conclusion='success', headSha=commits[t], event='push', headBranch=t)
                            for t in tags])
 
@@ -2292,11 +2805,11 @@ confirm() { echo "CALL confirm"; }
         r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', success=False, env=dict(env, FAIL_ENV='1'))
 
         # Then: the confirmation comes after the read-only checks and before the state changes
-        self.assertEqual(self.calls(r), self.upgrade_calls('begin') + ['confirm v0.4.0', 'download', 'assert_release_hashes',
+        self.assertEqual(self.calls(r), self.upgrade_calls('begin', dump=False) + ['confirm v0.4.0', 'dump begin', 'download', 'assert_release_hashes',
                                                                        'build-env', 'checkout', 'env from=v0.3.2'])
         r = self.bash(self.UPGRADE_MOCKS + 'upgrade_deployment', env=env)
         self.assertEqual(self.calls(r), self.upgrade_calls('resume') + ['assert_release_hashes', 'build-env',
-                                                                        'env from=v0.3.2', 'deploy'])
+                                                                        'env from=v0.3.2', 'receiver', 'deploy'])
         self.assertEqual(self.manifest()['rc'], 'v0.4.0')
 
     def test_givenRefusedEmailConfirmation_whenUpgradeWouldBegin_thenTheStateIsByteIdentical(self):
@@ -2304,7 +2817,7 @@ confirm() { echo "CALL confirm"; }
         before, manifest = self.checkpoints(), (self.state / 'manifest.json').read_text()
         r = self.bash(self.UPGRADE_MOCKS + 'confirm() { echo "CALL confirm ${1%% *}"; return 1; }\nupgrade_deployment',
                       success=False, env=env)
-        self.assertEqual(self.calls(r), self.upgrade_calls('begin') + ['confirm v0.4.0'])
+        self.assertEqual(self.calls(r), self.upgrade_calls('begin', dump=False) + ['confirm v0.4.0'])
         self.assertEqual(before, self.checkpoints())
         self.assertEqual(manifest, (self.state / 'manifest.json').read_text())
         self.assertFalse((self.state / 'superseded').exists())
@@ -2375,13 +2888,14 @@ UPGRADE_FROM=v0.3.2
 confirm() { echo "CALL confirm"; }
 remote_script() { cat >/dev/null; echo CALL reload; }
 ssh() { echo "CALL ssh $*"; cat >/dev/null; }
+install_docker_drop_in() { echo CALL drop-in; }
 install_upgrade_store() { echo CALL store; }
 apply_caddy_configuration_on_host() { echo CALL caddy; }
 verify_egress() { echo "CALL egress $*"; }
 verify_section13() { echo CALL section13; }
 """
         r = self.bash(mocks + 'upgrade_unlock_and_deploy', env=env)
-        self.assertEqual(self.calls(r), ['confirm', 'reload', 'ssh -n hr-staging true', 'store',
+        self.assertEqual(self.calls(r), ['confirm', 'reload', 'ssh -n hr-staging true', 'drop-in', 'store',
                                          'ssh hr-staging sudo -n /opt/hookrelay/deploy/bin/unlock.sh', 'caddy',
                                          'egress upgrade-v0.4.0', 'section13'])
 
