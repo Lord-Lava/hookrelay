@@ -10,7 +10,7 @@ import { TEST_TIME_HEADER } from '../src/end.ts';
 import { queueBetaUpdate, suppressAddress, updateCapacity } from '../src/ops.ts';
 import { applyAfterRestore, exportForRestore } from '../src/restore.ts';
 import { DAILY_CRON } from '../src/scheduled.ts';
-import { bodyOf, Harness, type CapturedMail, type HarnessOptions } from './harness.ts';
+import { bodyOf, forgedLink, Harness, type CapturedMail, type HarnessOptions } from './harness.ts';
 import { signedEvent } from './provider.ts';
 import { rewind, snapshot } from './timetravel.ts';
 
@@ -178,7 +178,7 @@ describe('withdrawing after the end', () => {
     const h = at(end.signUpsEnd - 1);
     const mail = await joined(h);
     h.clock.now = end.deletedBy;
-    const forged = `${mail.manageToken!.slice(0, -2)}AA`;
+    const forged = forgedLink(mail.manageToken!);
     for (const [path, token] of [['unsubscribe', forged], ['erasure', mail.oneClickToken!], ['design-partner-withdrawal', 'm1.1.x']] as const) assert.equal((await manage(h, path, token)).status, 400, path);
     assert.equal((await oneClick(h, mail.manageToken!)).status, 400);
     assert.equal((await h.fetch(h.request(`/api/v1/waitlist/unsubscribe/${mail.oneClickToken}`, { body: 'x=1', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }))).status, 400);
