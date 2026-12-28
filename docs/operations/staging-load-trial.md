@@ -9,9 +9,9 @@ It uses the environment of [staging-deployment.md](staging-deployment.md), the h
 
 ## 1. Purpose
 
-Game day 3 ran on v0.4.1 with 20 events per second (10 for tenant A, 10 for tenant B). While the
-backlog of the broker outage drained, the data disk was at 100 % of its 500 IOPS for four minutes,
-commits took up to 2.2 seconds, and clients got `503`
+Game day 3 ran on v0.4.1 with 20 events per second (10 for tenant A, 10 for tenant B). After the
+broker outage, while the deliveries of the backlog were sent, the data disk was at 100 % of its 500 IOPS
+for four minutes, commits took up to 2.2 seconds, and clients got `503`
 ([record](../verification/GAME_DAY_2026-12-26.md), defects `R9.2-GD3-GD1-POOL` and
 `R9.2-GD3-C5A-GAPS`). v0.4.3 changes how the backend and PostgreSQL use the disk, but the saving is an
 estimate. The VM and the disk stay as they are (maintainer, 2026-12-27: no paid upgrade).
@@ -69,7 +69,9 @@ maintainer's decision ([PD-5](staging-game-day.md#14-proposed-decisions-for-game
    between 01:30 and 03:30 UTC; `unlock.sh` runs overdue ones first).
 3. Host: section 2's helpers of staging-deployment.md, then from section 3 of the game day the backend
    sampler, the Docker and memory sampler, `export_window`, `wait_terminal` and `gd-attempts.py`. Receiver:
-   `gen`, `histogram`, `dispositions` and `mode_a` (GD-3). Workstation: the monitoring tunnel and
+   `gen`, `histogram`, `dispositions` and, from GD-3's block, only the line `cd /run/hr-gameday` and the
+   function `mode_a` (it reads its files from that directory). Do not paste that block's last line: it
+   starts game day generators. Workstation: the monitoring tunnel and
    `gd-prom.py`. The directories are those of section 3 of this document.
 4. Host, one more session: the data disk every 5 seconds. Azure's metrics are averages of one minute and
    hide short peaks:
@@ -112,20 +114,22 @@ date -u +%Y-%m-%dT%H:%M:%SZ; gen a $half 3300 lt$L & gen b $half 3300 lt$L &
 | 35 to 55 | drain, with the load still running |
 
 The generators run without `--fail-fast`: the trial must count every refused request, not stop at the
-first one. After the generators end: `wait_terminal "<start>" 900` on the host.
+first one. After the generators end: `wait_terminal "<start>" 900` on the host. It must return with
+`non-terminal=0`; a timeout fails the level, as it would fail GD-1.
 
 **Part 2: retries (15 minutes, then up to 50 minutes of waiting).** Only at the level that passed part 1,
 at least 10 minutes after its drain. It is GD-3's phases a and b:
 
 ```bash
-# receiver; half as in part 1
-T=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "T0=$T"; mode_a http503; gen a 4 600 ltretrya & gen b $half 900 ltretry & sleep 600
-date -u +%Y-%m-%dT%H:%M:%SZ; mode_a slowdrip; gen a $half 300 ltretryb & sleep 300       # the printed time is <phase b start>
+# receiver, in /run/hr-gameday; L and half as in part 1
+T=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo "T0=$T"; mode_a http503; gen a 4 600 ltretrya$L & gen b $half 900 ltretry$L & sleep 600
+date -u +%Y-%m-%dT%H:%M:%SZ; mode_a slowdrip; gen a $half 300 ltretryb$L & sleep 300       # the printed time is <phase b start>
 date -u +%Y-%m-%dT%H:%M:%SZ; mode_a ok
 ```
 
-One minute after phase b's start, on the host, keep the backend's log of phase a:
-`compose logs --no-log-prefix --since "<T0>" --until "<phase b start plus 60 s>" backend > "$GD_DIR/lt-backend.log"`.
+One minute after phase b's start, on the host, keep the backend's log of phase a (`<L>` is the level, so
+that a second part 2 overwrites nothing):
+`compose logs --no-log-prefix --since "<T0>" --until "<phase b start plus 60 s>" backend > "$GD_DIR/lt<L>-backend.log"`.
 At the end: `wait_terminal "<T0>" 3000`.
 
 ## 6. Measure and decide
@@ -137,7 +141,7 @@ At the end: `wait_terminal "<T0>" 3000`.
 | Drain time | `gd-prom.py steady <minute 5> <minute 20>` gives `S`; then `gd-prom.py drain <T0> <T1> 20 <L>` | the backlog falls to 20 rows or less within the printed bound and stays there for 2 minutes. Record the result with `S` instead of `20` too (decision C1 as in force) |
 | Data disk | workstation: the Azure query below; `disk.log` for the peaks | steady state: average of minutes 5 to 20 at most 70 % of the IOPS, and no minute at 95 % or more. Outage and drain: recorded |
 | Slow commits | host: the `grep` of [database-outage.md, Diagnosis](../runbooks/database-outage.md#diagnosis), with `--since` the start | recorded |
-| Retry lateness (part 2) | host: `export_window lt "<T0>" "<phase b start>"`, then `python3 "$GD_DIR/gd-attempts.py" "$GD_DIR/attempts-lt.csv" "<endpoint id of a1>" "<phase b start>" "<T0>" "$GD_DIR/lt-backend.log" 20` | judged apart, see below: `counted_outside`, `outside_attribution`, `lateness_seconds_p99`, `lateness_seconds_max` |
+| Retry lateness (part 2) | host: `export_window lt<L> "<T0>" "<phase b start>"`, then `python3 "$GD_DIR/gd-attempts.py" "$GD_DIR/attempts-lt<L>.csv" "<endpoint id of a1>" "<phase b start>" "<T0>" "$GD_DIR/lt<L>-backend.log" 20` | judged apart, see below: `verdict_from_export`, `counted_outside`, `outside_attribution`, `lateness_seconds_p99`, `lateness_seconds_max` |
 | CPU credits, memory | staging-deployment.md, section 4; `resources.log`, `oom` | no global stop condition was met |
 
 ```bash
@@ -168,8 +172,9 @@ capacity targets and not criteria.
 3. Level 10 fails: no game day. The capacity is then a defect to fix in the software first.
 4. Part 2 with `counted_outside` above 0: `R9.2-GD3-C5A-GAPS` is still there, and GD-3 would fail
    criterion 5. Run part 2 once more at the next lower level, only to learn whether the load matters. Do
-   not lower the load for this reason alone; the decision is PD-7. `verdict_from_export` can also say
-   `NOT MET`: record the reason it gives.
+   not lower the load for this reason alone; the decision is PD-7. `verdict_from_export` can also be
+   `FAIL` or `NOT MET` with `counted_outside` 0: GD-3 would then not pass criterion 5 either. Record the
+   value that caused it (C5a names them) and treat it in the same way.
 5. One pass is one observation, not a guarantee. If a level passes only just (one minute close to a limit),
    say so in the proposal.
 
