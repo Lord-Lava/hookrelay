@@ -138,7 +138,7 @@ Node.js base must equal the Node.js version CI installs (`verify.yml`). Checked 
 | Tool | Version | Control |
 |---|---:|---|
 | Python (smoke receiver) | 3.13.18 | `python:3.13.18-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5` in `scripts/verify-compose.py` (`RECEIVER_IMAGE`); runs `scripts/smoke-receiver.py` (standard library only) as a non-root user. |
-| Newman | 6.2.3 | Exact version in `postman/newman/package.json` and `package-lock.json` (sha512 integrity for all 147 packages, seven reviewed `overrides`), installed with `npm ci --ignore-scripts` into `node:26.15.1-alpine3.24@sha256:dd6f241b9c59c6b93629e3b597f4581a834bce342b9834a68cd6cb264abe113f` by `postman/newman/Dockerfile` (base moved from 26.13.0 on 2026-12-10). |
+| Newman | 6.2.3 | Exact version in `postman/newman/package.json` and `package-lock.json` (sha512 integrity for all 147 packages, seven reviewed `overrides`), installed with `npm ci --ignore-scripts` into `node:26.15.1-alpine3.24@sha256:dd6f241b9c59c6b93629e3b597f4581a834bce342b9834a68cd6cb264abe113f` by `postman/newman/Dockerfile` (base moved from 26.15.0 on 2026-12-28). |
 
 ## Beta deployment images (remediation step R8.3)
 
