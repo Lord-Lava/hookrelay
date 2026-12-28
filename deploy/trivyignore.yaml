@@ -170,7 +170,7 @@ vulnerabilities:
       (15672 included), and no untrusted user has a shell in it. Reviewed 2026-12-09, re-reviewed
       2026-12-12 (owner: maintainer); the renewal to 2027-01-13 is APPROVED by the
       maintainer on 2026-12-12. Removal condition: pin a
-      rebuilt upstream rabbitmq:4.4.1-management digest shipping 2.43-2ubuntu2.8 (or later), and
+      rebuilt upstream rabbitmq:4.4.x-management digest shipping 2.43-2ubuntu2.8 (or later), and
       delete this entry in that same PR. Renewed until 2027-01-25: reviewed and approved by the
       maintainer on 2026-12-27 (decision 527).
     expired_at: 2027-01-25
@@ -479,10 +479,9 @@ vulnerabilities:
       HIGH, Go 1.27.3 of pebble, Canonical's service manager, inherited from the ubuntu:26.04 base
       layer. Not reachable: pebble never runs. The entrypoint is docker-entrypoint.sh rabbitmq-server,
       and nothing in the image or in HookRelay starts pebble (process list of a running broker checked
-      on 2026-12-16; same pinned digest). RabbitMQ 4.4.2-management (Dependabot #187 and #189) and the
-      4.4.1-management rebuild sha256:73dca939 carry the same pebble. Reviewed 2026-12-26; approved by
-      the maintainer on 2026-12-26 (decision 432). Removal condition: pin a RabbitMQ 4.4.x digest whose
-      pebble is built with Go 1.27.5 or later, or that no longer ships it. Renewed until 2027-01-25:
+      on 2026-12-16 with 4.4.1 and on 2026-12-28 with the pinned 4.4.2). Both carry the same
+      pebble. Reviewed 2026-12-26; approved by the maintainer on 2026-12-26 (decision 432). Removal
+      condition: pin a RabbitMQ 4.4.x digest whose pebble is built with Go 1.27.5 or later, or that no longer ships it. Renewed until 2027-01-25:
       reviewed and approved by the maintainer on 2026-12-27 (decision 527).
     expired_at: 2027-01-25
   - {id: CVE-2026-97048, paths: *pebble, purls: *pebble-stdlib, statement: *pebble-unused, expired_at: 2027-01-25}
