@@ -1287,13 +1287,13 @@ psql_app -c "SELECT status, count(*) FROM outbox_messages GROUP BY 1 ORDER BY 1"
 psql_app -c "SELECT status, last_error_code, count(*) FROM deliveries GROUP BY 1, 2 ORDER BY 1, 2"
 psql_app -c "SELECT error_code, outcome, count(*) FROM delivery_attempts GROUP BY 1, 2 ORDER BY 1, 2"
 psql_app -c "SELECT count(*) FROM delivery_attempts WHERE error_code = 'LEASE_EXPIRED' AND started_at >= '<baseline start UTC>'"
-psql_app -c "SELECT count(*) FROM deliveries WHERE status = 'DEAD_LETTERED' AND created_at >= '<baseline start UTC>'"
+psql_app -c "SELECT count(*) FROM deliveries WHERE status = 'DEAD_LETTERED' AND terminal_at >= '<baseline start UTC>'"
 compose exec -T rabbitmq rabbitmqctl list_queues name messages
 export_window baseline <baseline start UTC>
 ```
 
-The first three queries count the whole database, game day 3's rows included; the two with the start
-time are the baseline's `LEASE_EXPIRED` and dead letters.
+The first three queries count the whole database, the rows of game day 3 and of the load trial included;
+the two with the start time are the baseline's `LEASE_EXPIRED` and dead letters.
 
 Workstation: `python3 "$GD_LOCAL/gd-prom.py" steady <baseline start> <baseline end>` gives the
 steady-state level `S` of C1 (record it with the query it printed).
@@ -2716,7 +2716,7 @@ game day; that is possible only for the rules with a live trigger above: record 
   | R9.2-D3 | `restore-from-backup.md` gives no restore command and no repository script restores into a persisted volume or to a named restore point (P9, C7) | R8.5 / R8.6 | yes for GD-4 | fixed: pull request #97, merged 2026-12-12 (`restore-host.sh`, `restore-point.sh`, the runbook); first run on a host in game day 3's GD-4: PASS, with the restore point taken while the writers were stopped |
   | R9.2-GD2-SAMPLER | Found on game day 2 (2026-12-14, deviation R9.2-V-GD2-SAMPLER): the backend sampler of section 3 printed the next `== path` marker on the line of a health body without a line feed, so its parser reported the last response's status as `readiness=`, `liveness=none` and no metrics | R9.2 | no (game day 2 kept its independent observation) | fixed by the pull request that adds `scripts/test_game_day_sampler.py` (an `echo` after each body); re-run at the start of game day 3: the codes matched |
   | R9.2-GD3-GD1-POOL | Game day 3, GD-1 after T1 and GD-3 phase b: requests queued on the project's rate-limit row behind slow commits and used up the connection pool; 8 and 115 answers `503` | R5 | yes for GD-1 | changed in v0.4.3 (pull request #234: the rate-limit write no longer waits for the disk, and readiness no longer needs a pooled connection; pull request #236: PostgreSQL writes less often); not tried on staging, and v0.4.3's notes say that some `503`s remain possible when the disk is at its limit. Re-run: the load trial, then GD-1 and GD-3 |
-  | R9.2-GD3-C5A-GAPS | Game day 3, GD-3 phase a: 27 retry gaps outside D-04 of class `other`; lateness p99 3.4 s | R3 | open question, PD-7 | **open, not fixed in v0.4.3** |
+  | R9.2-GD3-C5A-GAPS | Game day 3, GD-3 phase a: 27 retry gaps outside D-04 of class `other`; lateness p99 3.4 s | R3 | no in game day 3's record; PD-7 proposes yes | **open, not fixed in v0.4.3** |
   | R9.2-GD3-GD4-RP-TIMEOUT | Game day 3, GD-4 step 4: `restore-point.sh` got no restore point in five attempts at 20 events per second, and writers were answered `503` | R8.5 | yes for GD-4 | fixed in v0.4.3 (pull request #236); not tried on staging. Re-run: GD-4 step 4 |
   | R9.2-GD3-GA2-ADMIN-URL | Game day 3, G-A2: the admin console sent its sign-in to the public host, where realm `master` is `404` | A.1 / R8.3a | yes for G-A2 | fixed in v0.4.3 (pull request #236), after the manual step of precondition 7; checked locally only. Re-run: G-A2 |
   | R9.2-GD3-SA4-SCRIPT | Game day 3, S-A4: `gd-browser.py sa4-remove` read the audit page before its rows were shown | R9.2 | no | fixed in v0.4.3 (pull request #236): it waits for the rows and for the not-found page. Re-run: S-A4 |
@@ -2832,8 +2832,9 @@ diagnostic only. Caveats recorded with the decision:
   GD-1a's `d_staging` shows on which side of that line the host is before GD-1 runs. In game day 3
   (v0.4.1) the backlog fell from 17,774 rows to 2 in about 85 s, inside the bound; C1's two-minute hold
   was then reset by small blips until 285 s (PD-1, section 14).
-- The data disk, not the CPU, was the limit in that drain: 100 % of its 500 IOPS for four minutes, with
-  the CPU at 35 to 39 % ([architecture.md, ADR-011](../architecture.md), amendment of 2026-12-27).
+- The data disk, not the CPU, was at its limit right after that, while the backlog's deliveries were sent:
+  100 % of its 500 IOPS for four minutes (22:31 to 22:34 UTC), with the CPU at 35 to 39 %
+  ([architecture.md, ADR-011](../architecture.md), amendment of 2026-12-27).
 - The 60-second publish backoff dominates the prediction (60 of its 67.5 s), so the result mostly
   tests that backed-off rows are released on time, not the host's throughput.
 - A credit pause (section 5) is long: at 48 credits banked per idle hour, regaining 30 to 90
@@ -2870,6 +2871,11 @@ accepts an item in writing, sections 1 to 13 apply as they are written. An accep
 section, with its date, by a reviewed change before slot 1 and before any measurement of the game day. No
 item changes a verdict of an earlier game day.
 
+Three texts of sections 1 to 13 did change on 2026-12-28, because of what game day 3 left or showed; no
+bound changed. The baseline's `LEASE_EXPIRED` and dead letters are counted from the baseline's start, not
+over the whole database (section 6). GD-4 step 0 expects each organization name twice (section 1). S-A1
+says what to record when the backend fetches no keys (section 8).
+
 | ID | Question | Recommendation |
 |---|---|---|
 | PD-1 | C1: how "drained" is recognised | accept the new hold level; keep the time bound |
@@ -2895,7 +2901,9 @@ item changes a verdict of an earlier game day.
   `quantile_over_time(0.95, max_over_time(sum(hookrelay_outbox_backlog)[2m:15s])[28m:15s])`, evaluated at
   the baseline's end and recorded before GD-1. If `H` is above 20 rows (one second of ingest at 20 events per
   second), the baseline is not steady and the present rule applies. The time bound `1.5 * P`, the 2 minutes,
-  the ledger check and "0 non-202" stay. The evidence gives both results, with `S` and with `H`.
+  the ledger check and "0 non-202" stay. The evidence gives both results, with `S` and with `H`. One blip in
+  the baseline is enough to raise `H` to its size, because it lies in about 7 % of the windows: `H` is close
+  to the baseline's highest value, and the limit of 20 rows is what keeps it small.
 - *What it does not do.* Game day 3 would still have failed criterion 1, because of its eight `503`s. The
   maintainer can compute `H` for game day 3 from the preserved baseline series on the host before deciding.
 - *Recommendation: accept.*
@@ -2925,7 +2933,8 @@ item changes a verdict of an earlier game day.
   holds writers up for about 250 ms per attempt; it has not run on staging.
 - *Proposal.* At most three commands in all: the first as written, the second and third with
   `--lock-wait 900`. The generators of step 4 run for 15 minutes instead of 10 (`gen a 10 900 gd4`, the same
-  for `b`), so that more than 5 minutes of writes still follow the point. After the third failure GD-4 stops
+  for `b`), so that more than 5 minutes of writes still follow the point. With 900 ms an attempt can hold
+  writers up for almost a second, so more requests can be answered `503`; they are recorded, as today. After the third failure GD-4 stops
   before step 5. Taking the point with the writers stopped stays possible only on a written instruction, and
   the evidence then says that "restore under load" and the loss window were not measured.
 - *Recommendation: accept,* and do not approve the fallback in advance: it would make the exercise easier
@@ -2943,13 +2952,15 @@ item changes a verdict of an earlier game day.
   and one removal more than before the invitation (none before, in a new `gd-tenant-a`). If only the script's
   reading fails, one second reading of the same page is allowed and logged as a deviation. Database rows
   support the result but do not replace the page.
-- *Recommendation: accept.* It is stricter than today.
+- *Recommendation: accept.* It is stricter than today, except for the one second reading: today a delegated
+  conductor stops when the script fails.
 
 **PD-5. The registered load.**
 
 - *Today.* 20 events per second, 10 per tenant (section 3); GD-3 phase a with tenant A at 4 (C5a).
-- *Game day 3.* The baseline at 20 had no refused request. The drain after the outage had the data disk at
-  100 % of its 500 IOPS for four minutes and eight `503`s; GD-3 phase b had 115.
+- *Game day 3.* The baseline at 20 had no refused request. After the outage, while the backlog's deliveries
+  were sent, the data disk was at 100 % of its 500 IOPS for four minutes and eight requests got `503`; GD-3
+  phase b had 115.
 - *Proposal.* Run the [load trial](staging-load-trial.md) on v0.4.3 and register the highest of 20, 15 and 10
   events per second that passes it. With another value `L`, "10" becomes `L / 2` in the generator commands of
   the baseline, GD-1a, GD-1, GD-2, GD-3 (tenant B, and tenant A in phases b and c), GD-4 and GD-7, and GD-1's
@@ -2989,16 +3000,17 @@ item changes a verdict of an earlier game day.
 **PD-7. `R9.2-GD3-C5A-GAPS`, not fixed in v0.4.3 (criteria 5 and 13).**
 
 - *Today.* Criterion 5 fails on one counted gap. Game day 3 had 27 of 5,352 (class `other`), with starts up to
-  4.2 s late. The cause is not proven; slow commits on the full disk are likely, so v0.4.3's smaller disk use
-  may help, but no measurement says so.
+  4.2 s late. The cause is not proven. Slow commits are likely, but Azure's per-minute values do not show
+  the disk at its limit in those minutes (ADR-011), so v0.4.3's smaller disk use may help or not.
 - *Options.* (a) Run the game day and accept that it can fail for a known defect. (b) Use the trial's part 2 as
   a gate. (c) Allow some late starts. (c) is **not** proposed: the bound of 50 % already includes tolerance,
   and moving it now would only make a known defect pass.
-- *Proposal.* (b): if part 2 of the trial shows `counted_outside` 0 at the chosen load, the game day may start.
+- *Proposal.* (b): if part 2 of the trial shows `counted_outside` 0 and `verdict_from_export` is neither
+  `FAIL` nor `NOT MET` at the chosen load, the game day may start.
   If not, the defect is fixed first, in a new release with a new trial. Criterion 5, C5a and its classes stay
   unchanged. The defect counts as blocking for criterion 13 until a game day's GD-3 has no counted gap; game
   day 3's record had it as not blocking.
-- *Recommendation: accept.* A clean part 2 is no promise: game day 3's rate was one gap in 200.
+- *Recommendation: accept.* A clean part 2 is one observation, not a promise.
 
 **PD-8. `HookRelayDeadLetterAge` from game day 3's dead letters (section 6, preconditions).**
 
@@ -3007,8 +3019,10 @@ item changes a verdict of an earlier game day.
   product deletes them while retention is off, and their organizations are deactivated.
 - *Game day 3* had the same alert from game day 2 and logged it as a deviation (`R9.2-V10`).
 - *Proposal.* Section 6 names one exception: `HookRelayDeadLetterAge` may be `firing` when every dead letter
-  older than one day was created before this run
-  (`psql_app -c "SELECT count(*) FROM deliveries WHERE status = 'DEAD_LETTERED' AND created_at < '<start of the run>'"`
-  gives their number, recorded once). Every other alert still stops the start of an exercise.
+  older than one day was created before this run. This query prints their number and the number of this
+  run's own, which must be `0`; it runs before each exercise, because the old rows hide a new one from the alert:
+  `psql_app -c "SELECT count(*) FILTER (WHERE created_at < '<start of the run>'), count(*) FILTER (WHERE created_at >= '<start of the run>') FROM deliveries WHERE status = 'DEAD_LETTERED' AND terminal_at < now() - interval '1 day'"`.
+  Every other alert still stops the start of an exercise. If accepted, section 3's "no other alert" and this
+  rule's row in section 9 change with it.
 - *Not proposed.* Deleting the rows by SQL: a change of the database by hand, for the sake of a quiet alert.
 - *Recommendation: accept.*
