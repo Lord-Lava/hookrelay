@@ -825,7 +825,7 @@ policy, and it separates the v0.3.0 evidence from the state.
 
 | Section | What the upgrade does |
 |---|---|
-| before 6 | runs the `logical-dump` job (`pg-dump.sh`, encrypted and uploaded, the database `keycloak` included), checks the new Keycloak dump against its checksum file, reads both dumps off the host with section 18's checks and records the stamp and the SHA-256 in the state (v0.4.2's mandatory step; done for every upgrade). A resumed upgrade takes a new dump only while the earlier Keycloak still runs; once its container has another image, only the recorded dump counts |
+| before 6 | runs the `logical-dump` job (`pg-dump.sh`, encrypted and uploaded, the database `keycloak` included), checks the new Keycloak dump against its checksum file, reads both dumps off the host with section 18's checks and records the stamp and the SHA-256 in the state (v0.4.2's mandatory step; done for every upgrade). A resumed upgrade takes a new dump only while the earlier Keycloak still runs; once its container has another image or is not the only one (an interrupted recreation), only the recorded dump counts |
 | 6 | downloads and verifies `$RC`'s and `$N1`'s assets, digests, signatures and attestations; both tags, both published releases and both tag-push release runs are checked against the table first |
 | 7 | checks out `$RC`'s pinned commit on both hosts (the receiver too: the game day's load generator, R9.2-D7, runs from its checkout) and installs the four digest files and `$N1`'s backend digest |
 | 11 | sets the four image lines of `deploy/.env.prod` (`HOOKRELAY_IMAGE`, `HOOKRELAY_POSTGRES_IMAGE`, `HOOKRELAY_FRONTEND_IMAGE`, `KEYCLOAK_IMAGE`) to `$RC`'s verified digests; when `$RC` sends email and the recorded file has no email settings yet (v0.3.x to v0.4.x), it appends the seven lines of section 11, "Transactional email", once; it changes no other line. The result is checked like a new file (the keys of `$RC`'s example, 38 or 45, and the staging policy) before section 7's checkout as well, so the email lines follow the checkout at once (v0.4.0's notes: the new checkout's scheduled jobs need `HOOKRELAY_EMAIL_ENABLED`), and the host's file is replaced only if it is still the one the deployment recorded |
@@ -872,8 +872,8 @@ have started the VMs) when:
 - the deployment is incomplete (a section from 3 to 20 has no checkpoint) or a drill marker remains
   (`--revoke-drill` first, which accepts the earlier candidate's state);
 - the state's candidate is not a table entry at its pinned commit, or is not older than `$RC`;
-- an input other than the candidate and the store differs (a changed operator address: record it
-  first with `--update-operator-ip`);
+- an input other than the candidate, the store and the host identity differs (a changed operator
+  address: record it first with `--update-operator-ip`);
 - a host's checkout is neither the earlier candidate's commit nor `$RC`'s, or is not clean;
 - the host's encrypted store is not `HR_STAGING_STORE_FILE` (the store may have been rotated since
   the deployment; the upgrade then records the current one); for an upgrade that turns email on, the
