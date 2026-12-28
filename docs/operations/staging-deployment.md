@@ -1062,6 +1062,9 @@ before, and not to N-1 v0.4.2: the runner installs only v0.4.2's digest. GD-6 de
 first, so its own `--rollback` is not affected. Record the outputs and each step's UTC time in the evidence
 file.
 
+Then come the test users and the tenants (sections 15 and 20), the
+[load trial](staging-load-trial.md) and the [game day](staging-game-day.md), in this order.
+
 ## 14. Publicly trusted certificates
 
 Caddy obtains Let's Encrypt certificates for the three names over HTTP-01 on port 80; the receiver's

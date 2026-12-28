@@ -70,7 +70,7 @@ HookRelay is a webhook delivery infrastructure SaaS. It allows companies to send
 
 HookRelay is a multi-tenant, event-driven webhook delivery platform. A customer integrates through our REST API and publishes business events. We durably persist those events using PostgreSQL and a transactional outbox, then asynchronously distribute delivery tasks through RabbitMQ.
 
-Background workers perform endpoint fan-out, HMAC request signing, and HTTP dispatch. Failed deliveries are retried using exponential backoff with jitter. Exhausted deliveries are persisted in a customer-facing dead-letter system, where customers can inspect their delivery history and replay events.
+Background workers perform endpoint fan-out, HMAC request signing, and HTTP dispatch. Failed deliveries are retried on a fixed schedule of growing delays, with jitter. Exhausted deliveries are persisted in a customer-facing dead-letter system, where customers can inspect their delivery history and replay events.
 
 The platform also provides endpoint management, tenant isolation, API-key authentication, and delivery observability.
 
@@ -754,25 +754,27 @@ A typical starting policy:
 
 The exact policy must be explicitly defined and tested.
 
-## 12.1 Exponential backoff
+## 12.1 Retry schedule with jitter
 
-Retrying immediately can overwhelm an already unhealthy endpoint.
+Retrying immediately can overwhelm an already unhealthy endpoint, so the delay between attempts grows.
 
-Exponential backoff increases the delay between attempts.
-
-A conceptual formula:
+HookRelay does not calculate the delay with an exponential formula. It uses an explicit schedule with one step per retry (`RetryPolicyProperties`, setting `hookrelay.delivery.retry.schedule`). The default is:
 
 ```text
-delay = min(max_delay, base_delay * 2^attempt_number)
+10s, 1m, 5m, 30m, 2h, 5h, 10h
 ```
 
-Random jitter is added to prevent many deliveries from retrying at exactly the same instant.
+These seven steps give 8 attempts per delivery cycle: the first at once, then one per step. The last attempt comes about 17.6 hours after the first failure, inside the 24-hour limit of a cycle.
+
+Random jitter is added to prevent many deliveries from retrying at exactly the same instant. `RetryScheduler` draws each delay at random, in whole seconds, between half the step and one and a half times the step, minus one second:
 
 ```text
-scheduled_delay = backoff_with_jitter(...)
+delay = random(step / 2, step * 3 / 2 - 1 second)
 ```
 
-The actual formula, bounds, and attempt numbering should be defined in code and tests.
+A longer `Retry-After` from the receiver raises the delay, up to 1 hour by default. No retry is scheduled later than 60 seconds before the end of the cycle. The delay counts from the failure, and an attempt can start later than its scheduled time, for example when a project reaches its limit of attempt starts per second.
+
+ADR-018 in `docs/architecture.md` records the decision.
 
 ## 12.2 Do not sleep workers while waiting for a retry
 
