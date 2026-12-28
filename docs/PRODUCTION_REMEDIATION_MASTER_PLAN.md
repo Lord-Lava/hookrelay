@@ -5872,7 +5872,8 @@ before game day 4, for game day 4 and every later run where it is not about game
 executable form is `docs/operations/staging-game-day.md` (section 14 lists where each decision is in force).
 The records of the earlier game days keep their verdicts.
 
-- **Candidate.** v0.4.3, N-1 v0.4.2.
+- **Candidate.** v0.4.3, N-1 v0.4.2. *(2026-12-29: v0.4.4, N-1 v0.4.3, because the load trial on v0.4.3 closed
+  the start gate.)*
 - **Criterion 1, "drained" (PD-1).** The backlog must fall to the hold level `H`, the p95 of the baseline's
   2-minute maxima, and stay there for 2 minutes; when `H` is above 20 rows, the level is the earlier one,
   the p95 of the baseline's samples. Accepted on the condition that the level game day 3 would have had is
