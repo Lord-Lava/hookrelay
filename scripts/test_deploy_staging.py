@@ -1406,14 +1406,18 @@ az() {
         source = self.root / 'runner.sh'
         source.write_text(re.sub(r'(?m)^  v0\.4\.3=[0-9a-f]{40}$', '  v0.4.3=TAG_COMMIT_MISSING', SOURCE))
 
-        # When
-        r = subprocess.run(['bash', '-c', 'source "$1"; pinned_commit v0.4.3; echo LEAKED', 'test', str(source)],
-                           env=self.env, capture_output=True, text=True, timeout=15)
+        # require_env comes before every mode except --plan and --status, for the candidate and for N-1
+        for command, pair in (('pinned_commit v0.4.3', {}), ('require_env', dict(RC='v0.4.3', N1='v0.4.2')),
+                              ('require_env', dict(RC='v0.4.4', N1='v0.4.3'))):
+            with self.subTest(command=command, **pair):
+                # When
+                r = subprocess.run(['bash', '-c', f'source "$1"; {command}; echo LEAKED', 'test', str(source)],
+                                   env=dict(self.env, **self.valid_inputs(**pair)), capture_output=True, text=True, timeout=15)
 
-        # Then
-        self.assertNotEqual(r.returncode, 0)
-        self.assertNotIn('LEAKED', r.stdout)
-        self.assertIn('no commit for v0.4.3 yet', r.stderr)
+                # Then
+                self.assertNotEqual(r.returncode, 0)
+                self.assertNotIn('LEAKED', r.stdout)
+                self.assertRegex(r.stderr, r'no commit for v0\.4\.[34] yet')
 
     def test_givenDocumentedReleaseTable_whenCompared_thenItHasTheRunnersReleasesAndCommits(self):
         guide = (SCRIPT.parents[1] / 'docs' / 'operations' / 'staging-deployment.md').read_text()
