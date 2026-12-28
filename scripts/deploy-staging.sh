@@ -2708,9 +2708,10 @@ REMOTE
 # "Rollback"). The dump is the scheduled job's own (encrypted to HOOKRELAY_DUMP_RECIPIENT, uploaded), run
 # now, while the earlier Keycloak runs; then §18's checks read it off the host with the earlier
 # PostgreSQL image, and the state records it. $1 is begin or resume. On a resume a new dump is taken only
-# while the earlier Keycloak still runs. Once its container has another image, only the recorded dump
-# counts: a dump of the changed schema is no way back. A locked host cannot dump: exit 75, unless this
-# upgrade recorded one. The operator confirms the use of a recorded dump older than 24 hours.
+# while the earlier Keycloak still runs. Once its container has another image, or is not the only one (an
+# interrupted recreation), only the recorded dump counts: a dump of the changed schema is no way back. A
+# locked host cannot dump: exit 75, unless this upgrade recorded one. The operator confirms the use of a
+# recorded dump older than 24 hours.
 require_keycloak_dump() {
   local phase=$1 env_file="$STATE_DIR/staging.env" marker="$STATE_DIR/keycloak-dump"
   local keycloak postgres recorded stamp=none sha=none result status=0
@@ -2739,13 +2740,12 @@ recorded_dump() {
 }
 id=$(docker ps --all --quiet --filter label=com.docker.compose.project=hookrelay-prod \
   --filter label=com.docker.compose.service=keycloak --filter label=com.docker.compose.oneoff=False)
-[ "$(wc -l <<< "$id")" = 1 ] || fail "more than one Keycloak container"
-image=none # a recreation that failed half way can leave no container
-if [ -n "$id" ]; then image=$(docker inspect --format '{{.Config.Image}}' "$id"); fi
+image=none # an interrupted recreation can leave no container, or the earlier one and its replacement
+if [ -n "$id" ] && [ "$(wc -l <<< "$id")" -eq 1 ]; then image=$(docker inspect --format '{{.Config.Image}}' "$id"); fi
 state=$(deploy/bin/host-state.py status)
 # Every success ends at the script's last line: an `exit 0` would skip remote_script's completion token.
 if [ "$image" != "$origin" ]; then
-  [ "$stamp" != none ] || fail "Keycloak's container is not the earlier release's, and no dump from before is recorded: a dump taken now is no way back; escalate (keycloak-operations.md)"
+  [ "$stamp" != none ] || fail "the earlier release's Keycloak is not the only Keycloak container, and no dump from before is recorded: a dump taken now is no way back; escalate (keycloak-operations.md)"
 elif ! grep -q '^host: unlocked' <<< "$state"; then
   [ "$stamp" != none ] || fail "the host is locked: PostgreSQL does not run, so no dump can be taken" 75
 else

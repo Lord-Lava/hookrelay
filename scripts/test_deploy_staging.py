@@ -2094,10 +2094,12 @@ esac
         import hashlib
         old = self.hours_ago(30)
         sha = hashlib.sha256(b'kept').hexdigest()
-        other, gone = dict(image=self.NEW_KEYCLOAK), dict(ids='')
+        other, gone, two = dict(image=self.NEW_KEYCLOAK), dict(ids=''), dict(ids='kc-id\nother')
         for name, recorded, status in (('recorded', dict(other, stamp=old, sha=sha), 0), ('not recorded', other, 1),
                                        ('no container, recorded', dict(gone, stamp=old, sha=sha), 0),
-                                       ('no container, not recorded', gone, 1), ('two containers', dict(ids='kc-id\nother'), 1)):
+                                       ('no container, not recorded', gone, 1),
+                                       ('two containers of an interrupted recreation, recorded', dict(two, stamp=old, sha=sha), 0),
+                                       ('two containers, not recorded', two, 1)):
             with self.subTest(case=name):
                 r, host = self.dump_on_host(dumps=[(old, 'kept')], **recorded)
                 self.assertEqual(r.returncode, status, r.stdout + r.stderr)
