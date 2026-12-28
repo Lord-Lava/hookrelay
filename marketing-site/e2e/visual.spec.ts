@@ -24,6 +24,13 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 
 /** The pages other than the homepage, captured as their first screen. */
 const PAGES = ['/how-it-works/', '/playground/', '/security/', '/early-access/', '/design-partners/', '/faq/', '/privacy/', '/terms/', '/404.html'];
+/**
+ * Pixels a first screen at 1440 px may differ by, for captures where the CI runners' rasterisers were measured to
+ * differ (README, "Visual regression", difference policy); every other capture allows none. The rounded top corners
+ * of the waitlist form's card: 27 faint edge pixels moved on 2026-12-28, and pixelmatch counted 1 of them, once in
+ * each theme. 2 leaves room for the other corner and stays below the 4 pixels that square controls change.
+ */
+const MEASURED_DIFFERENCE: Readonly<Record<string, number>> = { '/early-access/': 2 };
 const THEMES = ['dark', 'light'] as const;
 type Theme = (typeof THEMES)[number];
 const DESKTOP = { width: 1440, height: 900 };
@@ -143,7 +150,7 @@ for (const theme of THEMES) {
       for (const path of PAGES) {
         test(`givenPage_${slug(path)}_InTheme_${theme}_whenRenderedAt1440_thenItsFirstScreenMatchesItsBaseline`, async ({ page }) => {
           await open(page, path, theme);
-          await expect(page).toHaveScreenshot(`${slug(path)}-viewport-${theme}-1440.png`);
+          await expect(page).toHaveScreenshot(`${slug(path)}-viewport-${theme}-1440.png`, { maxDiffPixels: MEASURED_DIFFERENCE[path] ?? 0 });
         });
       }
     });

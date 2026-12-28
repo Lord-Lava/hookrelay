@@ -189,9 +189,11 @@ waitlist utility pages `/waitlist/check-email/`, `/confirm/` and `/manage/`, `/4
   - **Difference policy:** a pixel counts as changed when its colour moves by more than 0.02 in
     YIQ space, and an image fails at one such pixel (`maxDiffPixels: 0`); pixelmatch leaves out
     anti-aliased pixels. Repeated runs were pixel-identical (the first set also natively on arm64),
-    so there is no allowance to absorb noise. If a CI runner's rasteriser ever differs, give the
+    so there is no general allowance to absorb noise. If a CI runner's rasteriser differs, give the
     affected capture its own allowance, with the measured value and the reason written beside it;
-    never raise the global one. The token snapshots allow no difference at all.
+    never raise the global one. One has it: the first screen of `/early-access/` at 1440 px allows 2
+    pixels, because the corners of the form's card differed by 1 on some runners (2026-12-28). The
+    token snapshots allow no difference at all.
   - **Self-tests** (on the committed set, decision rows 315 and 316): square controls
     (`--hr-radius-control` from 4 px to 0 px) failed 71 of the 82 screenshots, with differences from
     4 pixels (the header captures); the 11 that passed show no control (the footers, Figure 3,
