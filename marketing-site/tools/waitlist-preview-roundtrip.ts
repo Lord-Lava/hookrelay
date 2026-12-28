@@ -1,6 +1,6 @@
 // The capture-transport round trip (MW.4 criterion 4; MW.5 acceptance 1 on the preview): through the
 // public API of a local or preview Worker, submit a test-domain address, read its mail from the
-// capture sink, confirm, answer the follow-up, unsubscribe with the one-click path, erase with the
+// capture sink, confirm, answer the follow-up, take back the design-partner choice, unsubscribe with the one-click path, erase with the
 // manage link, and check that the database holds no entry and only the hash-only ledger row. It
 // prints PASS or FAIL per step, never a token or an address, and exits non-zero on any failure.
 // Usage: node tools/waitlist-preview-roundtrip.ts --keys FILE --origin URL [--challenge-token T] [--config …] [--remote] [--persist-to DIR]
@@ -32,7 +32,7 @@ await main(async () => {
   const health = await http.get('/api/v1/health');
   if (!step('health', health.status === 200)) throw new ToolError('the Worker is not serving');
   const submitted = await http.post('/api/v1/waitlist', {
-    email: address, challengeToken: values['challenge-token'] ?? `stub-pass-${toHex(randomBytes(8))}`, noticeVersion: CURRENT_NOTICE, formVersion: CURRENT_FORM,
+    email: address, challengeToken: values['challenge-token'] ?? `stub-pass-${toHex(randomBytes(8))}`, noticeVersion: CURRENT_NOTICE, formVersion: CURRENT_FORM, ageAndCountryConfirmed: true,
   }, { 'Idempotency-Key': crypto.randomUUID() });
   if (!step('submit', submitted.status === 202)) throw new ToolError('the submission was not accepted');
 
@@ -46,8 +46,17 @@ await main(async () => {
   const confirmed = await http.post('/api/v1/waitlist/confirmations', { token: links.confirm });
   const confirmation = confirmed.status === 200 ? (await confirmed.json()) as { followUpToken?: string } : {};
   step('confirm', confirmed.status === 200 && typeof confirmation.followUpToken === 'string');
-  const followUp = await http.post('/api/v1/waitlist/follow-up', { followUpToken: confirmation.followUpToken, formVersion: CURRENT_FORM, useCase: 'exploring', monthlyVolume: 'not_live', receiverRegion: 'unknown' });
+  const followUp = await http.post('/api/v1/waitlist/follow-up', { followUpToken: confirmation.followUpToken, formVersion: CURRENT_FORM, useCase: 'exploring', monthlyVolume: 'not_live', receiverRegion: 'unknown', designPartnerContact: true });
   step('follow-up', followUp.status === 204);
+  const choice = async () => {
+    const { hash: h } = await emailHash(tool.config, address);
+    const row = await q(tool.db, `SELECT status, design_partner_contact AS partner, (SELECT count(*) FROM follow_up_answer a WHERE a.entry_id = waitlist_entry.id) AS answers
+      FROM waitlist_entry WHERE email_hash = :h`, { h }).first<{ status: string; partner: number; answers: number }>();
+    return `${row?.status} ${row?.partner} ${row?.answers}`;
+  };
+  const before = await choice();
+  const partner = await http.post('/api/v1/waitlist/design-partner-withdrawal', { manageToken: links.manage });
+  step('design-partner choice withdrawn, entry kept', partner.status === 200 && before === 'confirmed 1 1' && await choice() === 'confirmed 0 0');
   const unsubscribed = await http.oneClick(links.oneClickPath!);
   step('one-click unsubscribe', unsubscribed.status === 200);
   const erased = await http.post('/api/v1/waitlist/erasure', { manageToken: links.manage });

@@ -2,10 +2,12 @@
 // rings with the local `dev-` prefix, fake rate-limit bindings on a controllable clock, the local
 // challenge stub, the capture transport and a log sink. Keys are generated per harness and never
 // printed; assertions name only booleans, counts and the test's own synthetic values.
+import { listedCountryRules, parseCountryRules } from '../../src/config/waitlist-countries.ts';
 import { createWorker, type Deps } from '../src/app.ts';
 import type { Env } from '../src/config.ts';
 import { aesKey, decrypt, fromBase64Url, randomBytes, toBase64Url } from '../src/crypto.ts';
 import type { ChallengeVerifier } from '../src/challenge.ts';
+import { CURRENT_FORM, CURRENT_NOTICE } from '../src/legal.generated.ts';
 import type { MailTransport } from '../src/mail.ts';
 import type { ExecutionContext, RateLimit } from '../src/platform.ts';
 import { SqliteD1 } from './d1-sqlite.ts';
@@ -13,6 +15,9 @@ import { SqliteD1 } from './d1-sqlite.ts';
 export const ORIGIN = 'http://127.0.0.1:8787';
 /** 2026-12-16T10:00:00Z, a Wednesday. */
 export const T0 = Date.UTC(2026, 11, 16, 10, 0, 0);
+
+/** The first country of the list, so no test depends on which ones it holds. */
+const LISTED_COUNTRY = parseCountryRules(listedCountryRules).countries[0]!;
 
 export class Clock {
   now: number;
@@ -148,32 +153,36 @@ export class Harness {
     return response;
   }
 
-  request(path: string, init: { method?: string; body?: BodyInit | null; headers?: Record<string, string> } = {}): Request {
-    return new Request(`${ORIGIN}${path}`, {
+  /** `country` is what Cloudflare reports in request.cf.country: a listed one by default, null for none at all. */
+  request(path: string, init: { method?: string; body?: BodyInit | null; headers?: Record<string, string>; country?: string | null } = {}): Request {
+    const request = new Request(`${ORIGIN}${path}`, {
       method: init.method ?? 'POST',
       body: init.body ?? null,
       headers: init.headers ?? {},
       ...(init.body instanceof ReadableStream ? { duplex: 'half' } : {}),
     } as RequestInit);
+    if (init.country !== null) Object.defineProperty(request, 'cf', { value: { country: init.country ?? LISTED_COUNTRY } });
+    return request;
   }
 
   /** A same-origin JSON POST, as the site's pages send it. */
-  async post(path: string, body: unknown, headers: Record<string, string> = {}): Promise<Response> {
+  async post(path: string, body: unknown, headers: Record<string, string> = {}, country?: string | null): Promise<Response> {
     return this.fetch(this.request(path, {
+      ...(country === undefined ? {} : { country }),
       body: typeof body === 'string' ? body : JSON.stringify(body),
       headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'Sec-Fetch-Site': 'same-origin', 'CF-Connecting-IP': '198.51.100.7', ...headers },
     }));
   }
 
   submission(email: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
-    return { email, challengeToken: `stub-pass-${toBase64Url(randomBytes(9))}`, noticeVersion: 'n0-placeholder', formVersion: 'f1', ...extra };
+    return { email, challengeToken: `stub-pass-${toBase64Url(randomBytes(9))}`, noticeVersion: CURRENT_NOTICE, formVersion: CURRENT_FORM, ageAndCountryConfirmed: true, ...extra };
   }
 
-  async submit(email: string, options: { key?: string; extra?: Record<string, unknown>; ip?: string } = {}): Promise<Response> {
+  async submit(email: string, options: { key?: string; extra?: Record<string, unknown>; ip?: string; country?: string | null } = {}): Promise<Response> {
     return this.post('/api/v1/waitlist', this.submission(email, options.extra), {
       'Idempotency-Key': options.key ?? crypto.randomUUID(),
       ...(options.ip === undefined ? {} : { 'CF-Connecting-IP': options.ip }),
-    });
+    }, options.country);
   }
 
   async cron(cron = '* * * * *'): Promise<void> {

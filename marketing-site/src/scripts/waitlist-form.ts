@@ -2,7 +2,8 @@
 // is enabled only when this script runs. Turnstile's script is requested only after the visitor
 // focuses the form (SEC-3). A submission is a same-origin JSON POST with an Idempotency-Key that is
 // replaced after every answer and every edit (MW-D29); errors go to an error summary that takes
-// focus, and an invalid address is also marked on its field (aria-invalid, aria-describedby).
+// focus, and an invalid address or a required box left empty is also marked on its field (aria-invalid,
+// aria-describedby).
 import { failureState, postJson } from './waitlist-api.ts';
 
 interface TurnstileApi {
@@ -11,6 +12,9 @@ interface TurnstileApi {
 }
 
 const ADDRESS = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** The fields that can be wrong, each with the text that always describes it. */
+const FIELDS = { email: 'email-hint', statement: '' } as const;
 
 class WaitlistForm extends HTMLElement {
   private key = crypto.randomUUID();
@@ -94,38 +98,40 @@ class WaitlistForm extends HTMLElement {
   }
 
   private clearErrors(): void {
-    const email = this.querySelector<HTMLInputElement>('#email')!;
-    email.removeAttribute('aria-invalid');
-    email.setAttribute('aria-describedby', 'email-hint');
-    this.querySelector<HTMLElement>('#email-error')!.hidden = true;
+    for (const [field, described] of Object.entries(FIELDS)) {
+      const input = this.querySelector<HTMLInputElement>(`#${field}`)!;
+      input.removeAttribute('aria-invalid');
+      if (described === '') input.removeAttribute('aria-describedby');
+      else input.setAttribute('aria-describedby', described);
+      this.querySelector<HTMLElement>(`#${field}-error`)!.hidden = true;
+    }
     this.querySelector<HTMLElement>('[data-summary]')!.hidden = true;
   }
 
-  /** Shows the error summary with one message and moves focus to it; a field error links to the field. */
-  private showError(key: string, onField: boolean): void {
+  /** Shows the error summary with one message and moves focus to it; the error of a field is also marked there, and links to it. */
+  private showError(key: string, field?: keyof typeof FIELDS): void {
     const text = this.message(key);
     const summary = this.querySelector<HTMLElement>('[data-summary]')!;
-    const list = summary.querySelector('[data-summary-list]')!;
     const item = document.createElement('li');
-    if (onField) {
-      const email = this.querySelector<HTMLInputElement>('#email')!;
-      const error = this.querySelector<HTMLElement>('#email-error')!;
+    if (field === undefined) {
+      item.textContent = text;
+    } else {
+      const input = this.querySelector<HTMLInputElement>(`#${field}`)!;
+      const error = this.querySelector<HTMLElement>(`#${field}-error`)!;
       error.textContent = text;
       error.hidden = false;
-      email.setAttribute('aria-invalid', 'true');
-      email.setAttribute('aria-describedby', 'email-hint email-error');
+      input.setAttribute('aria-invalid', 'true');
+      input.setAttribute('aria-describedby', `${FIELDS[field]} ${field}-error`.trim());
       const link = document.createElement('a');
-      link.href = '#email';
+      link.href = `#${field}`;
       link.textContent = text;
       link.addEventListener('click', (event) => {
         event.preventDefault();
-        email.focus();
+        input.focus();
       });
       item.append(link);
-    } else {
-      item.textContent = text;
     }
-    list.replaceChildren(item);
+    summary.querySelector('[data-summary-list]')!.replaceChildren(item);
     summary.hidden = false;
     summary.focus();
   }
@@ -143,20 +149,23 @@ class WaitlistForm extends HTMLElement {
     this.clearErrors();
     const email = this.querySelector<HTMLInputElement>('#email')!;
     const address = email.value.trim();
-    if (address === '') return this.showError('emailMissing', true);
-    if (!ADDRESS.test(address)) return this.showError('emailInvalid', true);
+    if (address === '') return this.showError('emailMissing', 'email');
+    if (!ADDRESS.test(address)) return this.showError('emailInvalid', 'email');
+    const statement = this.querySelector<HTMLInputElement>('#statement')!.checked;
+    if (!statement) return this.showError('statementMissing', 'statement');
     this.loadChallenge();
     if (this.challenge === 'failed') {
       this.retryChallenge();
-      return this.showError('challengeLoad', false);
+      return this.showError('challengeLoad');
     }
-    if (this.token === null) return this.showError('challengePending', false);
+    if (this.token === null) return this.showError('challengePending');
     this.busy(true);
     const answer = await postJson(this.dataset.api ?? '', {
       email: address,
       challengeToken: this.token,
       noticeVersion: this.dataset.notice,
       formVersion: this.dataset.form,
+      ageAndCountryConfirmed: statement,
       designPartnerContact: this.querySelector<HTMLInputElement>('input[name="design-partner"]')!.checked,
       company: this.querySelector<HTMLInputElement>('input[name="company"]')!.value,
     }, { 'Idempotency-Key': this.key });
@@ -168,9 +177,11 @@ class WaitlistForm extends HTMLElement {
     this.key = crypto.randomUUID();
     this.resetChallenge();
     this.busy(false);
-    if (answer.code === 'invalid-email') return this.showError('emailInvalid', true);
-    if (answer.code === 'challenge-failed') return this.showError('challengeFailed', false);
-    this.showError(failureState(answer), false);
+    if (answer.code === 'invalid-email') return this.showError('emailInvalid', 'email');
+    if (answer.code === 'country-not-open') return this.showError('countryNotOpen');
+    if (answer.code === 'country-unknown') return this.showError('countryUnknown');
+    if (answer.code === 'challenge-failed') return this.showError('challengeFailed');
+    this.showError(failureState(answer));
   }
 }
 

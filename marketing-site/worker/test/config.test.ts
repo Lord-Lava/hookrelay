@@ -7,6 +7,7 @@ import { describe, test } from 'node:test';
 import {
   buildConfig, checkVars, ConfigError, DAY, HOUR, loadConfig, placeholderLegalInUse, productionMailProblems, SEND_CEILING, type Env, type ReleaseFacts,
 } from '../src/config.ts';
+import { listedCountryRules, parseCountryRules } from '../../src/config/waitlist-countries.ts';
 import { RESEND_API } from '../src/resend-credentials.ts';
 import { randomBytes, toBase64Url } from '../src/crypto.ts';
 import { Harness } from './harness.ts';
@@ -35,7 +36,7 @@ describe('retention vars (MW-Q15, decided 2026-12-16)', () => {
   test('givenRetentionVars_whenChecked_thenEqualDecidedValues', () => {
     const vars = checkVars(local.vars as unknown as Env);
     assert.deepEqual(vars.retention, {
-      pendingMs: 7 * DAY, confirmedMonths: 12, unsubscribedMs: 30 * DAY, outboxMetadataMs: 30 * DAY,
+      pendingMs: 7 * DAY, confirmedMonths: 12, unsubscribedMs: DAY, outboxMetadataMs: 30 * DAY,
       idempotencyMs: 24 * HOUR, subjectCounterMs: 24 * HOUR, sendCounterMs: 32 * DAY,
       ledgerWithdrawalMs: 8 * DAY, suppressedMonths: 12, funnelMonths: 24, timeTravelMs: 7 * DAY, capturedMailMs: DAY,
     });
@@ -56,6 +57,7 @@ describe('retention vars (MW-Q15, decided 2026-12-16)', () => {
     const base = { ...local.vars };
     assert.equal(code(() => checkVars({ ...base, RETENTION_IDEMPOTENCY_HOURS: '49' } as unknown as Env)), 'idempotency_retention_over_48_hours');
     assert.equal(code(() => checkVars({ ...base, RETENTION_SUBJECT_COUNTER_HOURS: '25' } as unknown as Env)), 'subject_counter_retention_over_24_hours');
+    assert.equal(code(() => checkVars({ ...base, RETENTION_UNSUBSCRIBED_DAYS: '2' } as unknown as Env)), 'unsubscribed_retention_over_1_day');
     assert.equal(code(() => checkVars({ ...base, RETENTION_SEND_COUNTER_DAYS: '31' } as unknown as Env)), 'send_counter_retention_under_32_days');
     for (const value of ['0', '-1', '1.5', 'x']) assert.match(String(code(() => checkVars({ ...base, RETENTION_PENDING_DAYS: value } as unknown as Env))), /^invalid_/);
   });
@@ -226,6 +228,43 @@ describe('real mail on production', () => {
     const problems = productionMailProblems({ RESEND_API_KEY: 'sentinel-value', PROVIDER_EVENTS_KEY: 'sentinel-value', MAIL_SENDER_NAME: '<sentinel>', MAIL_POSTAL_ADDRESS: '<sentinel>', MAIL_REPLY_TO: 'sentinel' });
     assert.equal(problems.length, 5);
     assert.ok(problems.every((problem) => /^[a-z_]+$/.test(problem) && !problem.includes('sentinel')));
+  });
+});
+
+// ==================== THE COUNTRY LIST AND THE TEST COUNTRY (MW.8) ====================
+
+describe('the countries of new sign-ups', () => {
+  test('givenCommittedList_whenChecked_thenInTheConfigurationOfEveryEnvironment', async () => {
+    const listed = parseCountryRules(listedCountryRules);
+    assert.deepEqual(checkVars(local.vars as unknown as Env).countries, listed);
+    assert.deepEqual((await buildConfig(production(), FINAL)).countries, listed);
+  });
+
+  test('givenAnotherList_whenChecked_thenNothingElseHasToChange', () => {
+    const facts = { ...FINAL, countryRules: { countries: ['LK', 'NP'], unknownCountry: 'accept' } };
+    assert.deepEqual(checkVars(local.vars as unknown as Env, facts).countries, facts.countryRules);
+  });
+
+  test('givenBrokenOrEmptyList_whenLoaded_thenTheWorkerRefusesToServe', async () => {
+    for (const countryRules of [{ countries: [], unknownCountry: 'refuse' }, { countries: ['UK'], unknownCountry: 'refuse' }, { countries: ['IN'] }, null, []]) {
+      assert.equal(await productionCode({}, { ...FINAL, countryRules }), 'invalid_waitlist_countries', JSON.stringify(countryRules));
+    }
+  });
+
+  test('givenTestCountryHeaderOnProduction_whenLoaded_thenRefusedWhateverItsValue', async () => {
+    for (const value of ['on', 'off', '', 'false']) assert.equal(await productionCode({ COUNTRY_TEST_HEADER: value }), 'country_test_header_on_production', value);
+    assert.equal((await buildConfig(production(), FINAL)).testCountryHeader, false);
+  });
+
+  test('givenTestCountryHeaderElsewhere_whenChecked_thenOnOrAbsentOnly', () => {
+    const preview = { ...local.vars, ENVIRONMENT: 'preview', SITE_ORIGIN: 'https://marketing-preview.example.workers.dev', CHALLENGE_VERIFIER: 'turnstile' };
+    for (const vars of [local.vars, preview]) {
+      const without: Record<string, string> = { ...vars };
+      delete without.COUNTRY_TEST_HEADER;
+      assert.equal(checkVars(without as unknown as Env).testCountryHeader, false);
+      assert.equal(checkVars({ ...without, COUNTRY_TEST_HEADER: 'on' } as unknown as Env).testCountryHeader, true);
+      assert.equal(code(() => checkVars({ ...without, COUNTRY_TEST_HEADER: 'yes' } as unknown as Env)), 'invalid_country_test_header');
+    }
   });
 });
 

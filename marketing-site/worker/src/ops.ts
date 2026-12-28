@@ -1,7 +1,9 @@
-// Withdrawal operations shared by the API handlers and the maintainer's tools: unsubscribe, erasure
-// and link revocation (ADR-042 decisions 6, 7 and 10; plan 11.9). Each is one atomic batch whose
+// Withdrawal operations shared by the API handlers and the maintainer's tools: unsubscribe, the
+// design-partner choice alone, erasure and link revocation (ADR-042 decisions 6, 7 and 10 and its
+// amendment of step MW.8; plan 11.9). Each is one atomic batch whose
 // first statement stamps the entry with the request's id only when the presented epoch is accepted;
 // every later statement is guarded on that stamp, and the pre-state decides the branch in SQL.
+import { choiceStands, hasAnswers, withdrawalEventSql } from './choices.ts';
 import { DAY, MAIL_LIFE, type Config } from './config.ts';
 import type { D1Database, D1PreparedStatement, D1Result } from './platform.ts';
 import { q, type Params } from './sql.ts';
@@ -41,7 +43,8 @@ export const UNSUBSCRIBE_BATCH = [
      WHERE id = :id AND last_request = :req AND status = 'unsubscribed'
      ON CONFLICT (email_hash, email_hash_version, kind) DO UPDATE SET expires_at = max(withdrawal_ledger.expires_at, excluded.expires_at)`,
   /* 5 */ `INSERT INTO consent_event (entry_id, kind, notice_version, notice_sha256, form_version, purposes, channel, occurred_at)
-     SELECT s.entry_id, 'unsubscribed', s.notice_version, s.notice_sha256, s.form_version, s.purposes, :channel, :now
+     SELECT s.entry_id, 'unsubscribed', s.notice_version, s.notice_sha256, s.form_version,
+       CASE WHEN ${choiceStands('e')} THEN 'waitlist+design_partner' ELSE 'waitlist' END, :channel, :now
      ${LATEST_SUBMITTED_FOR(':id')} AND e.status <> 'unsubscribed' ORDER BY s.occurred_at DESC, s.id DESC LIMIT 1`,
   /* 6 */ `INSERT INTO funnel_daily (day, step, count) SELECT :day, 'unsubscribed', 1
      WHERE EXISTS (SELECT 1 FROM waitlist_entry WHERE id = :id AND last_request = :req AND status <> 'unsubscribed')
@@ -53,13 +56,44 @@ export const UNSUBSCRIBE_BATCH = [
   /* 8 read back */ 'SELECT status FROM waitlist_entry WHERE id = :id AND last_request = :req',
 ];
 
-export async function unsubscribeEntry(db: D1Database, config: Config, input: { id: string; epoch: number; req: Uint8Array; now: number; channel: UnsubscribeChannel }): Promise<boolean> {
+/**
+ * What became of a withdrawal: done, refused (the entry does not accept the link's epoch), or gone. An
+ * UNSUBSCRIBED entry is deleted after a day, but its links stay in the mails: a link that proves itself and
+ * whose entry no longer exists has nothing left to end. The entry's id is all it holds, so nobody can tell
+ * whether its person has joined again since, under another id.
+ */
+export type Withdrawal = 'done' | 'refused' | 'gone';
+
+async function refusedOrGone(db: D1Database, id: string): Promise<Withdrawal> {
+  return (await q(db, 'SELECT 1 AS found FROM waitlist_entry WHERE id = :id', { id }).first()) === null ? 'gone' : 'refused';
+}
+
+export async function unsubscribeEntry(db: D1Database, config: Config, input: { id: string; epoch: number; req: Uint8Array; now: number; channel: UnsubscribeChannel }): Promise<Withdrawal> {
   const params: Params = {
     id: input.id, ep: input.epoch, req: input.req, now: input.now, channel: input.channel, day: dayOf(input.now),
     lexp: input.now + config.retention.ledgerWithdrawalMs, upurge: input.now + config.retention.unsubscribedMs,
   };
   const results = await db.batch(UNSUBSCRIBE_BATCH.map((statement) => q(db, statement, params)));
-  return results[8]!.results.length === 1;
+  return results[8]!.results.length === 1 ? 'done' : refusedOrGone(db, input.id);
+}
+
+/**
+ * Takes back only the design-partner choice and the optional answers, in any state of the entry. Repeated,
+ * or without a choice and answers, it changes nothing and writes no event. The entry's status, epoch and
+ * retention stay: a withdrawal never keeps an entry longer.
+ */
+export const WITHDRAW_CHOICE_BATCH = [
+  /* 0 */ `UPDATE waitlist_entry SET last_request = :req WHERE ${ACCEPTS_EPOCH}`,
+  /* 1 */ withdrawalEventSql("'waitlist'", `e.id = :id AND e.last_request = :req AND (${choiceStands('e')} OR ${hasAnswers('e')})`),
+  /* 2 */ `DELETE FROM follow_up_answer WHERE entry_id = :id AND ${STAMPED}`,
+  /* 3 */ `UPDATE waitlist_entry SET design_partner_contact = 0, updated_at = max(:now, updated_at) WHERE id = :id AND last_request = :req AND design_partner_contact = 1`,
+  /* 4 read back */ 'SELECT 1 AS done FROM waitlist_entry WHERE id = :id AND last_request = :req',
+];
+
+export async function withdrawChoice(db: D1Database, input: { id: string; epoch: number; req: Uint8Array; now: number }): Promise<Withdrawal> {
+  const params: Params = { id: input.id, ep: input.epoch, req: input.req, now: input.now, channel: 'email_link' };
+  const results = await db.batch(WITHDRAW_CHOICE_BATCH.map((statement) => q(db, statement, params)));
+  return results[4]!.results.length === 1 ? 'done' : refusedOrGone(db, input.id);
 }
 
 /**
@@ -171,8 +205,9 @@ export async function updateRecipients(db: D1Database, templateVersion: string):
 }
 
 /**
- * Queues one `beta_update` mail of `templateVersion` for every person who has none yet, so a mailing that
+ * Queues one `beta_update` mail of `templateVersion` for every entry that has none yet, so a mailing that
  * stopped half way can be run again (the maintainer's tools/waitlist-send.ts; never automated, plan MW-D31).
+ * Somebody who left and joined again is a new recipient: the record went with the old entry or at the re-join.
  * The dispatcher's pre-send re-check still applies to each row. Returns the number of rows queued.
  */
 export async function queueBetaUpdate(db: D1Database, templateVersion: string, now: number): Promise<number> {

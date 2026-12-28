@@ -28,7 +28,10 @@ paths:
         The answer is byte-identical for a new, pending, confirmed or unsubscribed address. A filled
         honeypot (company) is answered 202 and nothing is stored. mailDelayed is true while the global
         send budget was already spent by the complete hours before the current one (the same for every
-        address, and unchanged by any submission of the current hour).
+        address, and unchanged by any submission of the current hour). Only this route looks at the country
+        that the hosting platform reports for the request. One that is not on the published list answers
+        403 country-not-open, and an unreported one 403 country-unknown, before the body is read: nothing is
+        stored, and the answer is the same for every address. Every other route works from everywhere.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -51,10 +54,10 @@ paths:
                 $ref: '#/components/schemas/Accepted'
         '400':
           $ref: '#/components/responses/Problem'
-          x-codes: [invalid-request, invalid-email, unknown-notice-version]
+          x-codes: [age-and-country-not-confirmed, invalid-request, invalid-email, unknown-notice-version]
         '403':
           $ref: '#/components/responses/Problem'
-          x-codes: [challenge-failed, origin-rejected]
+          x-codes: [challenge-failed, country-not-open, country-unknown, origin-rejected]
         '409':
           $ref: '#/components/responses/Problem'
           x-codes: [idempotency-key-reused]
@@ -154,7 +157,9 @@ paths:
               $ref: '#/components/schemas/ManageToken'
       responses:
         '200':
-          description: Unsubscribed (also when already unsubscribed).
+          description: >-
+            Unsubscribed (also when already unsubscribed), or already-deleted when the link's entry no longer
+            exists: an unsubscribed entry is deleted after a day. A later sign-up of the same person has links of its own.
           content:
             application/json:
               schema:
@@ -202,7 +207,9 @@ paths:
               $ref: '#/components/schemas/OneClick'
       responses:
         '200':
-          description: Unsubscribed (also when already unsubscribed).
+          description: >-
+            Unsubscribed (also when already unsubscribed), or already-deleted when the link's entry no longer
+            exists: an unsubscribed entry is deleted after a day. A later sign-up of the same person has links of its own.
           content:
             application/json:
               schema:
@@ -210,6 +217,44 @@ paths:
         '400':
           $ref: '#/components/responses/Problem'
           x-codes: [invalid-request, invalid-link]
+        '413':
+          $ref: '#/components/responses/Problem'
+          x-codes: [body-too-large]
+        '415':
+          $ref: '#/components/responses/Problem'
+          x-codes: [unsupported-media-type]
+        '429':
+          $ref: '#/components/responses/Problem'
+          x-codes: [rate-limited]
+        '503':
+          $ref: '#/components/responses/Problem'
+          x-codes: [temporarily-unavailable]
+  /api/v1/waitlist/design-partner-withdrawal:
+    post:
+      operationId: withdrawDesignPartnerChoice
+      summary: Take back only the design-partner choice and the optional answers (a manage token only)
+      description: >-
+        The entry stays, with its status, its retention and its other mail. The answer is the same whether
+        there was a choice or not, and a repeated request changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ManageToken'
+      responses:
+        '200':
+          description: No choice and no answers are left; already-deleted when the link's entry no longer exists.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DesignPartnerWithdrawn'
+        '400':
+          $ref: '#/components/responses/Problem'
+          x-codes: [invalid-request, invalid-link]
+        '403':
+          $ref: '#/components/responses/Problem'
+          x-codes: [origin-rejected]
         '413':
           $ref: '#/components/responses/Problem'
           x-codes: [body-too-large]
@@ -351,7 +396,7 @@ components:
     Submission:
       type: object
       additionalProperties: false
-      required: [email, challengeToken, noticeVersion, formVersion]
+      required: [email, challengeToken, noticeVersion, formVersion, ageAndCountryConfirmed]
       properties:
         email:
           type: string
@@ -364,6 +409,12 @@ components:
           type: string
         formVersion:
           type: string
+          description: The current form version; an earlier one is refused.
+        ageAndCountryConfirmed:
+          type: boolean
+          description: >-
+            The form's required box, "18 or older and in a listed country or region". false answers 400
+            age-and-country-not-confirmed. Not stored: the form version stands for it.
         designPartnerContact:
           type: boolean
           default: false
@@ -424,7 +475,7 @@ components:
           type: boolean
           description: >-
             true records the design-partner interest. false is the same as leaving the field out: an
-            earlier choice stays as it is.
+            earlier choice stays as it is, and only design-partner-withdrawal takes it back.
     ManageToken:
       type: object
       additionalProperties: false
@@ -448,7 +499,15 @@ components:
       properties:
         status:
           type: string
-          const: unsubscribed
+          enum: [unsubscribed, already-deleted]
+    DesignPartnerWithdrawn:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [design-partner-withdrawn, already-deleted]
     Erased:
       type: object
       additionalProperties: false

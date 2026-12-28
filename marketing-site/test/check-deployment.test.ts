@@ -10,6 +10,8 @@ import path from 'node:path';
 import { describe, test } from 'node:test';
 import { API_HEADERS, CHECK_USER_AGENT, checkDeployment, ROBOTS_META, type Environment, type Result } from '../scripts/check-deployment.ts';
 import { chrome } from '../src/content/chrome.ts';
+import { listedCountryRules, parseCountryRules } from '../src/config/waitlist-countries.ts';
+import { countryDecision, TEST_COUNTRY_HEADER } from '../worker/src/country.ts';
 import { CURRENT_FORM, CURRENT_NOTICE } from '../worker/src/legal.generated.ts';
 import { POST_DEPLOY_CHECK } from '../scripts/llms-txt.ts';
 
@@ -50,6 +52,9 @@ interface Fixture {
   /** Mutates a static response's headers. */
   tamper?: (pathname: string, headers: Headers) => void;
   submitStatus?: number;
+  /** What the deployed Worker takes for the runner's country (`null`: it gets none), and whether it obeys the test header. */
+  runnerCountry?: string | null;
+  obeysTestCountry?: boolean;
   eventStatus?: number;
   sitekey?: string;
 }
@@ -87,7 +92,12 @@ function fakeDeployment(fixture: Fixture, origin: string): typeof fetch {
         return new Response('{}', { status, headers: api });
       }
       if (url.pathname === '/api/v1/waitlist' && method === 'POST') {
-        const body = JSON.parse(String(init?.body)) as { email: string; challengeToken: string; noticeVersion: string; formVersion: string };
+        const claimed = origin === ORIGIN && fixture.obeysTestCountry !== false ? new Headers(init?.headers).get(TEST_COUNTRY_HEADER) : null;
+        const decision = countryDecision(parseCountryRules(listedCountryRules), claimed ?? (fixture.runnerCountry === undefined ? 'AQ' : fixture.runnerCountry));
+        if (decision !== 'open') return new Response(`{"code":"country-${decision === 'unknown' ? 'unknown' : 'not-open'}"}`, { status: 403, headers: api });
+        const body = JSON.parse(String(init?.body)) as { email?: string; challengeToken: string; noticeVersion: string; formVersion: string; ageAndCountryConfirmed: boolean };
+        if (body.email === undefined) return new Response('{"code":"invalid-request"}', { status: 400, headers: api });
+        assert.equal(body.ageAndCountryConfirmed, true);
         // The form's own current versions, as the served form sends them.
         assert.deepEqual([body.noticeVersion, body.formVersion], [CURRENT_NOTICE, CURRENT_FORM]);
         if (!body.email.endsWith('@example.com')) return new Response('{"code":"invalid-email"}', { status: 400, headers: api });
@@ -111,7 +121,7 @@ function fakeDeployment(fixture: Fixture, origin: string): typeof fetch {
   }) as typeof fetch;
 }
 
-const PREVIEW_VARS = { ENVIRONMENT: 'preview', SITE_ORIGIN: ORIGIN, EMAIL_HASH_KEY_ID: 'prev-1', EMAIL_ENC_KEY_ID: 'prev-1', MANAGE_LINK_KEY_ID: 'prev-1', CAPTURE_KEY_ID: 'prev-1' };
+const PREVIEW_VARS = { ENVIRONMENT: 'preview', COUNTRY_TEST_HEADER: 'on', SITE_ORIGIN: ORIGIN, EMAIL_HASH_KEY_ID: 'prev-1', EMAIL_ENC_KEY_ID: 'prev-1', MANAGE_LINK_KEY_ID: 'prev-1', CAPTURE_KEY_ID: 'prev-1' };
 const PRODUCTION_VARS = { ENVIRONMENT: 'production', SITE_ORIGIN: PRODUCTION_ORIGIN, EMAIL_HASH_KEY_ID: 'prod-1', EMAIL_ENC_KEY_ID: 'prod-1', MANAGE_LINK_KEY_ID: 'prod-1' };
 const HEALTHY = '{"status":"ok","schemaCurrent":true,"maintenance":false}';
 const HEADERS_FILE = readFileSync(path.join(SITE_DIR, 'public', '_headers'), 'utf8');
@@ -147,6 +157,8 @@ describe('the post-deploy check, preview', () => {
     ['a schema the Worker cannot run against', { health: '{"status":"unavailable","schemaCurrent":false,"maintenance":false}' }, /health/],
     ['maintenance mode or a restore in progress', { health: '{"status":"unavailable","schemaCurrent":true,"maintenance":true}' }, /health/],
     ['the submission refused', { submitStatus: 403 }, /example\.com submission/],
+    ['a Worker that gets no country from Cloudflare', { runnerCountry: null }, /reads the country that Cloudflare reports/],
+    ['a Worker that ignores the test country', { obeysTestCountry: false }, /example\.com submission/],
   ];
   for (const [name, fixture, fragment] of violations) {
     test(`givenPreviewWith_${name.replace(/\W+/g, '_')}_whenChecked_thenFails`, async () => {
@@ -210,6 +222,22 @@ describe('the post-deploy check, production (fixtures; the production Worker com
     // 404 on production: the Worker runs without its mail provider. 200 anywhere: it accepts anything.
     assertFails(await run('production', { site, eventStatus: 404 }), /unsigned provider event/);
     assertFails(await run('preview', { site: fixtureSite(), eventStatus: 200 }), /unsigned provider event/);
+  });
+
+  test('givenRunnerInAnyCountry_whenEitherDeploymentIsChecked_thenNoFailure', async () => {
+    const production = { site: fixtureSite({ sitekey: '0x4AAAAAAAexampleSitekey', banner: false }) };
+    for (const runnerCountry of ['AQ', parseCountryRules(listedCountryRules).countries[0]!]) {
+      assert.deepEqual(failed(await run('preview', { site: fixtureSite(), runnerCountry })), [], runnerCountry);
+      assert.deepEqual(failed(await run('production', { ...production, runnerCountry })), [], runnerCountry);
+    }
+    assertFails(await run('production', { ...production, runnerCountry: null }), /reads the country that Cloudflare reports/);
+  });
+
+  test('givenTestCountryOnProductionOrMissingOnThePreview_whenChecked_thenFails', async () => {
+    const production = { site: fixtureSite({ sitekey: '0x4AAAAAAAexampleSitekey', banner: false }) };
+    assertFails(await run('production', production, { ...PRODUCTION_VARS, COUNTRY_TEST_HEADER: 'on' }), /no test country on production/);
+    const { COUNTRY_TEST_HEADER: _header, ...without } = PREVIEW_VARS;
+    assertFails(await run('preview', { site: fixtureSite() }, without), /the preview takes a test country/);
   });
 
   test('givenProductionCheck_whenRun_thenNoSubmissionIsMade', async () => {

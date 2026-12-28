@@ -1,29 +1,43 @@
 // Copy of the waitlist form and its utility pages: /waitlist/check-email, /confirm and /manage (MW.4,
 // plan 6.4). Statements about the beta, access or joining are programme statements (ProgrammeText);
-// the consent sentence is the current notice of legal/notices.json, versioned and hashed (PRIV-1);
+// the consent text and the statement of the required box come from legal/notices.json, versioned and hashed (PRIV-1);
 // everything else is a statement about this site (`site`) or an interface label (`ui`). Every state a
 // script shows is rendered in the page (hidden until used), so the copy gates see it.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { countryNames, listedCountryRules, parseCountryRules } from '../config/waitlist-countries.ts';
 import { programme, site, ui } from './copy.ts';
 
-interface NoticeRegistry {
+interface TextRegistry {
   currentNotice: string;
   currentForm: string;
-  notices: { version: string; consentFile: string; placeholder: boolean }[];
+  notices: { version: string; consentFile: string }[];
+  forms: { version: string; statementFile?: string }[];
 }
 
 const LEGAL = path.resolve(process.cwd(), 'legal');
-const registry = JSON.parse(readFileSync(path.join(LEGAL, 'notices.json'), 'utf8')) as NoticeRegistry;
-const notice = registry.notices.find((entry) => entry.version === registry.currentNotice)!;
-const sentence = readFileSync(path.join(LEGAL, notice.consentFile), 'utf8').replace(/\n$/, '');
+const registry = JSON.parse(readFileSync(path.join(LEGAL, 'notices.json'), 'utf8')) as TextRegistry;
+const read = (file: string): string => readFileSync(path.join(LEGAL, file), 'utf8').replace(/\n$/, '');
 
-/** The current consent sentence and its versions; scripts/gen-waitlist-legal.ts checks the built page shows exactly it. */
+/**
+ * The current consent text and the statement of the form's required box, with their versions;
+ * scripts/gen-waitlist-legal.ts checks that the built page shows exactly them.
+ */
 export const consent = {
   noticeVersion: registry.currentNotice,
   formVersion: registry.currentForm,
-  placeholder: notice.placeholder,
-  sentence,
+  paragraphs: read(registry.notices.find((entry) => entry.version === registry.currentNotice)!.consentFile).split('\n\n'),
+  statement: read(registry.forms.find((entry) => entry.version === registry.currentForm)!.statementFile!),
+};
+
+/** The list the Worker checks (src/config/waitlist-countries.json); a broken one stops the build here. */
+const { countries } = parseCountryRules(listedCountryRules);
+
+/** Who the form is for. Placeholder wording, like the consent text, until the maintainer accepts the final texts (MW.8). */
+export const eligibility = {
+  codes: countries,
+  who: site(`This form is for people who are 18 or older and in one of these countries or regions: ${new Intl.ListFormat('en-GB').format(countryNames(countries))}.`),
+  check: site('When you send the form, we look once at the country your connection comes from, and we do not keep it. You may be refused if you use a VPN or travel.'),
 };
 
 /** Shared states of the form and the pages. */
@@ -31,21 +45,26 @@ export const states = {
   errorTitle: ui('There is a problem'),
   emailMissing: site('Enter your email address.'),
   emailInvalid: site('Enter a complete email address.'),
+  statementMissing: site('Tick the box about your age and your country.'),
   challengeLoad: site('Our spam check could not load. Check that your browser allows challenges.cloudflare.com, then try again.'),
   challengePending: site('The spam check is still running. Try again in a moment.'),
   challengeFailed: site('We could not verify the request. Please try again.'),
+  countryNotOpen: site('Your connection seems to come from a country that is not on our list, so we did not store your address. If you are in a listed country and use a VPN, turn it off and try again.'),
+  countryUnknown: site('We could not tell which country your connection comes from, so we did not store your address. If you use a VPN or Tor, turn it off and try again.'),
   rateLimited: site('Too many attempts from your network. Please wait a minute and try again.'),
   maintenance: site('We are doing maintenance. Please try again shortly.'),
   unavailable: site('Something went wrong on our side. Please try again in a minute.'),
   network: site('The request did not reach us. Check your connection and try again.'),
   noScript: site('This page needs JavaScript. To make a request by email instead, see the privacy page.'),
   privacyLink: ui('Privacy notice'),
+  termsLink: ui('Terms of use'),
   sending: ui('Sending…'),
 };
 
 export const form = {
   consentLabel: ui('How we use your address'),
   noScript: site('This form needs JavaScript. To make a request by email instead, see the privacy page.'),
+  challenge: site('This form loads a spam check from challenges.cloudflare.com. It looks at your IP address and your browser.'),
   honeypot: ui('Leave this field empty'),
 };
 
@@ -109,16 +128,24 @@ export const managePage = {
   meta: site('Unsubscribe or delete your data.'),
   title: ui('Manage your email'),
   heading: ui('Manage your email'),
-  intro: site('Unsubscribe from these emails, or delete every record of your address.'),
+  intro: site('Unsubscribe from these emails, take back one choice, or delete your data.'),
   noToken: site('This page opens from the link in our emails.'),
   unsubscribe: ui('Unsubscribe'),
-  unsubscribeAsk: site('Stop every email to this address?'),
+  unsubscribeAsk: site('Stop every email to this address? We then delete your entry within about two days.'),
   unsubscribeYes: ui('Yes, unsubscribe'),
+  partner: ui('Stop design-partner contact'),
+  partnerAsk: site('Take back this choice and delete your answers to the three optional questions? Nothing else changes.'),
+  partnerYes: ui('Yes, stop it'),
   erase: ui('Delete my data'),
-  eraseAsk: site('Delete every record of this address? This cannot be undone.'),
+  eraseAsk: site('Delete your entry and everything linked to it? This cannot be undone. A coded record without your address stays for up to about 16 days, so that a repair of our database cannot bring you back.'),
   eraseYes: ui('Yes, delete my data'),
   cancel: ui('Cancel'),
-  unsubscribed: site('You are unsubscribed.'),
-  erased: site('Your data is deleted.'),
+  // The periods are the configuration's (worker/test/unsubscribed-retention.test.ts).
+  unsubscribed: site('You are unsubscribed. We delete your entry within about two days.'),
+  gone: site('This entry is deleted already and gets no email. If you came back later, use the link in our newest email.'),
+  partnerDone: site('Your choice is taken back and your optional answers are deleted. Nothing else changed.'),
+  erased: site('Your entry is deleted.'),
+  /** Beside both answers: what stays, and for how long. */
+  traces: site('For 7 more days the history of our database holds it, with your address encrypted. A coded record without your address is gone in up to about 16 days. If our emails bounced or were reported as spam, a coded “do not email” record stays for up to about a year.'),
   invalid: site('This link is not valid. It may come from an older email.'),
 };

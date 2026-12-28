@@ -69,7 +69,7 @@ waitlist utility pages `/waitlist/check-email/`, `/confirm/` and `/manage/`, `/4
   every new page to another process, and now and then Playwright 1.65.2's WebKit
   cancels it and `page.goto` waits for its whole timeout on a blank page. The option is
   `--webkit-without-opener-policy` of `scripts/serve.ts`; when Playwright is upgraded, try the suite
-  without it. The hero autoplays only on a machine that draws smooth frames, so the tests of its
+  without it, and the axe scans that `e2e/waitlist.spec.ts` leaves out in Firefox. The hero autoplays only on a machine that draws smooth frames, so the tests of its
   playback give it a fixed core count and frame clock (`e2e/autoplay.ts`).
 - **Deployment.** Local builds and CI use the placeholder origin `https://marketing-site.invalid`.
   Any preview or production deployment (MW.5) must run `npm run check:deployment` before it uploads
@@ -182,7 +182,8 @@ waitlist utility pages `/waitlist/check-email/`, `/confirm/` and `/manage/`, `/4
     explicit theme it follows, and `tokens-motion.json` holds the durations and easings with motion
     allowed (under reduced motion they read 0 s).
   - **Determinism:** a fixed clock, device pixel ratio 1, the self-hosted fonts loaded, no running
-    animation before a capture, seeded runs and discrete steps; never an in-flight frame. The
+    animation before a capture, seeded runs and discrete steps; never an in-flight frame. The waitlist
+    form's country list is replaced by a sample, so a change of the list changes no baseline. The
     sticky header is made static (through the CSSOM) for element captures so it is not painted
     over them. Two consecutive comparison runs of the committed set passed with no differing pixel.
   - **Difference policy:** a pixel counts as changed when its colour moves by more than 0.02 in
@@ -367,16 +368,24 @@ account, login or API call. MW.5 adds the preview and production configuration a
 - **Data.** Addresses are stored only as AES-256-GCM ciphertext bound to their row (AAD) and as keyed
   HMAC hashes; key rings are JSON objects of versioned keys (`dev-`, `prev-`, `prod-` prefixes) with a
   current `*_KEY_ID`. Retention periods are vars (`wrangler.local.json`); the daily cron deletes what
-  has ended. Mail goes through an outbox to a `MailTransport`: the capture transport on the preview and
+  has ended, so an unsubscribed entry (1 day) is gone in less than two. Mail goes through an outbox to a `MailTransport`: the capture transport on the preview and
   locally, Resend's HTTPS API on production ("Real mail (MW.6)" below).
-- **Copy.** Consent and notice texts are versioned in `legal/` and generated into
-  `worker/src/legal.generated.ts` (`node scripts/gen-waitlist-legal.ts`, checked by `npm run gates`).
-  The current texts are placeholders that MW.8 replaces.
+- **Copy.** The consent text, the statement of the form's required box and the mail templates are versioned in
+  `legal/` and generated into `worker/src/legal.generated.ts` (`node scripts/gen-waitlist-legal.ts`, checked by
+  `npm run gates`). The current ones are placeholders; the maintainer accepts the final texts in MW.8.
 - **Design-partner choice.** The box on `/confirm/` always starts empty, because the page does not know an
   earlier choice. A ticked box records the interest; an empty one changes nothing: the page leaves the
   field out, and the Worker treats `false` like an absent field. The `follow_up_saved` consent event
   records the purposes that hold after saving. When the form is sent again before the confirmation, the
-  latest form that queued a confirmation mail decides. No route withdraws only this choice yet.
+  latest form that queued a confirmation mail decides. `/manage/` takes back this choice alone, with the optional
+  answers ("Stop design-partner contact"); the entry stays, and a restore cannot bring the choice back
+  (`worker/src/choices.ts`).
+- **Countries.** `src/config/waitlist-countries.json` lists whose sign-ups are taken, and what an unknown
+  country gets. It is the one place to change: the page, the build (`scripts/check-countries.ts`), the Worker and the tests
+  follow it. The Worker checks the first submission only and stores nothing of a refused one
+  (`worker/src/country.ts`). It is no proof: a VPN gets around it, and a traveller can be refused. On the preview
+  and locally (`COUNTRY_TEST_HEADER=on`) the header `X-Waitlist-Test-Country` names a country for a test;
+  production refuses the setting.
 - **Challenge.** Turnstile sits behind a `ChallengeVerifier`; locally a stub verifier accepts
   `stub-pass-*` tokens and is refused in production. The challenge script loads only after the reader
   focuses the form, and only `/early-access/` has it in its CSP (`public/_headers`).
@@ -450,7 +459,7 @@ Runbooks: `docs/runbooks/marketing-deploy-rollback.md`, `marketing-waitlist-secr
 - **Checks.** `scripts/check-deployment.ts` (in the pinned Playwright image,
   `scripts/check-deployment-in-container.sh`) checks every route's status and exact headers and CSP,
   `noindex`, no `Set-Cookie`, the health with `schemaCurrent`, the key-version prefix and the capture
-  ring, an `example.com` submission with Turnstile's dummy token on the preview, and zero CSP
+  ring, an `example.com` submission with Turnstile's dummy token on the preview, the country rule, and zero CSP
   violations with the real Turnstile in Chromium.
 - **Schema and rollback.** Migration 0002 adds `schema_version.min_code_level` (a contract migration
   raises it, so older code refuses the schema instead of running against it) and the restore lock

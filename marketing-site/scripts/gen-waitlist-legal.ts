@@ -1,10 +1,10 @@
 // Consent and mail-template versions of the waitlist (plan 11.9, PRIV-1 mechanism; ADR-042 MW-Q16).
-// Reads legal/notices.json and the archived texts it names, fails when a consent sentence or a mail
-// template no longer hashes to its registered value (so an edit forces a new version), checks the
+// Reads legal/notices.json and the archived texts it names, fails when a consent text, the statement of the
+// form's required box or a mail template no longer hashes to its registered value (so an edit forces a new version), checks the
 // templates' shape (only the known placeholders; no remote resource, image, script or tracking link,
 // plan PRIV-6; the sender's name and postal address in both parts), and writes worker/src/legal.generated.ts, the Worker's copy of the registry.
 // With --check it writes nothing and fails when the committed module differs; with --dist it also
-// checks that the built waitlist form shows exactly the current consent sentence.
+// checks that the built waitlist form shows exactly the current consent text and statement.
 // Usage (from marketing-site/): node scripts/gen-waitlist-legal.ts [--check] [--dist dist]
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -22,6 +22,14 @@ export interface Notice {
   purposes: string[];
 }
 
+export interface Form {
+  version: string;
+  placeholder: boolean;
+  /** The statement of the form's required box; the first form had none. */
+  statementFile?: string;
+  statementSha256?: string;
+}
+
 export interface Template {
   version: string;
   kind: 'confirm' | 'beta_update';
@@ -33,7 +41,7 @@ export interface Template {
 export interface Registry {
   currentNotice: string;
   currentForm: string;
-  forms: string[];
+  forms: Form[];
   notices: Notice[];
   templates: Template[];
   currentTemplates: Record<'confirm' | 'beta_update', string>;
@@ -53,10 +61,18 @@ export function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-/** The consent sentence of a notice file: its text without the one final newline. */
-export function consentSentence(file: string): string {
+/** The text of a notice or statement file, without the one final newline. */
+export function consentText(file: string): string {
   return file.endsWith('\n') ? file.slice(0, -1) : file;
 }
+
+/** The paragraphs of a consent text, as the form shows them. */
+export function consentParagraphs(text: string): string[] {
+  return text.split('\n\n');
+}
+
+/** A paragraph is one line without space around it, so the page can show the registered text exactly. */
+const isParagraph = (text: string): boolean => text !== '' && !/[\n\r\t]| {2}/.test(text) && text.trim() === text;
 
 /** A template file: "Subject: ..." on the first line, then a "--- text" and a "--- html" section. */
 export function parseTemplate(file: string): ParsedTemplate {
@@ -97,13 +113,23 @@ export function legalProblems(registry: Registry, read: (relative: string) => st
     if (versions.has(version)) problems.push(`${what} ${version}: duplicate version`);
     versions.add(version);
   };
-  for (const form of registry.forms) check(form, 'form');
-  if (!registry.forms.includes(registry.currentForm)) problems.push(`current form ${registry.currentForm} is not listed`);
+  for (const form of registry.forms) {
+    check(form.version, 'form');
+    if (form.statementFile === undefined) continue;
+    const text = read(form.statementFile);
+    if (text === null) problems.push(`form ${form.version}: ${form.statementFile} is missing`);
+    else if (sha256Hex(consentText(text)) !== form.statementSha256) problems.push(`form ${form.version}: ${form.statementFile} no longer hashes to its registered statementSha256; an edited statement needs a new form version`);
+    else if (!isParagraph(consentText(text))) problems.push(`form ${form.version}: ${form.statementFile} is not one plain paragraph`);
+  }
+  const currentForm = registry.forms.find((form) => form.version === registry.currentForm);
+  if (currentForm === undefined) problems.push(`current form ${registry.currentForm} is not listed`);
+  else if (currentForm.statementFile === undefined) problems.push(`current form ${registry.currentForm} has no statement for its required box`);
   for (const notice of registry.notices) {
     check(notice.version, 'notice');
     const text = read(notice.consentFile);
     if (text === null) problems.push(`notice ${notice.version}: ${notice.consentFile} is missing`);
-    else if (sha256Hex(consentSentence(text)) !== notice.consentSha256) problems.push(`notice ${notice.version}: ${notice.consentFile} no longer hashes to its registered consentSha256; an edited consent sentence needs a new notice version`);
+    else if (sha256Hex(consentText(text)) !== notice.consentSha256) problems.push(`notice ${notice.version}: ${notice.consentFile} no longer hashes to its registered consentSha256; an edited consent text needs a new notice version`);
+    else if (!consentParagraphs(consentText(text)).every(isParagraph)) problems.push(`notice ${notice.version}: ${notice.consentFile} is not plain paragraphs separated by one empty line`);
     for (const purpose of notice.purposes) if (!PURPOSES.has(purpose)) problems.push(`notice ${notice.version}: unknown purpose ${purpose}`);
   }
   const current = registry.notices.find((notice) => notice.version === registry.currentNotice);
@@ -137,15 +163,16 @@ export function renderModule(registry: Registry, read: (relative: string) => str
   const notices = Object.fromEntries(registry.notices.map((notice) => [notice.version, {
     sha256: notice.consentSha256, accepting: notice.accepting, placeholder: notice.placeholder, purposes: notice.purposes,
   }]));
+  const forms = Object.fromEntries(registry.forms.map((form) => [form.version, { placeholder: form.placeholder }]));
   const templates = Object.fromEntries(registry.templates.map((template) => [template.version, {
     kind: template.kind, placeholder: template.placeholder, ...parseTemplate(read(template.file) ?? ''),
   }]));
   return [
     '// Generated by scripts/gen-waitlist-legal.ts from legal/notices.json and the texts it names; do not edit.',
-    '// The Worker accepts only these notice and form versions and renders mail only from these templates.',
+    '// The Worker accepts only these notice versions and the current form, and renders mail only from these templates.',
     `export const CURRENT_NOTICE = ${JSON.stringify(registry.currentNotice)};`,
     `export const CURRENT_FORM = ${JSON.stringify(registry.currentForm)};`,
-    `export const FORMS: readonly string[] = ${JSON.stringify(registry.forms)};`,
+    `export const FORMS: Readonly<Record<string, { placeholder: boolean }>> = ${JSON.stringify(forms, null, 2)};`,
     `export const NOTICES: Readonly<Record<string, { sha256: string; accepting: boolean; placeholder: boolean; purposes: readonly string[] }>> = ${JSON.stringify(notices, null, 2)};`,
     `export const TEMPLATES: Readonly<Record<string, { kind: 'confirm' | 'beta_update'; placeholder: boolean; subject: string; text: string; html: string }>> = ${JSON.stringify(templates, null, 2)};`,
     `export const CURRENT_TEMPLATES = ${JSON.stringify(registry.currentTemplates)} as const;`,
@@ -153,21 +180,35 @@ export function renderModule(registry: Registry, read: (relative: string) => str
   ].join('\n');
 }
 
-/** The built pages that show the form must show the current consent sentence, exactly, with its version. */
-export function consentPageProblems(pages: Record<string, string>, version: string, sentence: string): string[] {
+/** The texts a built form must show, exactly and with their versions. */
+export interface FormTexts {
+  noticeVersion: string;
+  consent: string;
+  formVersion: string;
+  statement: string;
+}
+
+/** The built pages that show the form must show the current consent text and the statement of its required box. */
+export function consentPageProblems(pages: Record<string, string>, texts: FormTexts): string[] {
   const problems: string[] = [];
+  const parts = [
+    { what: 'consent text', attribute: 'data-consent-version', version: texts.noticeVersion, expected: consentParagraphs(texts.consent), kind: 'notice' },
+    { what: 'statement of the required box', attribute: 'data-statement-version', version: texts.formVersion, expected: [texts.statement], kind: 'form' },
+  ];
   for (const [page, html] of Object.entries(pages)) {
     if (!/<waitlist-form\b/.test(html)) continue;
-    const match = /<([a-z]+)\b[^>]*\sdata-consent-version="([^"]*)"[^>]*>[\s\S]*?<\/\1>/.exec(html);
-    if (match === null) {
-      problems.push(`${page}: the waitlist form shows no consent sentence`);
-      continue;
+    for (const { what, attribute, version, expected, kind } of parts) {
+      const match = new RegExp(`<([a-z]+)\\b[^>]*\\s${attribute}="([^"]*)"[^>]*>[\\s\\S]*?</\\1>`).exec(html);
+      if (match === null) {
+        problems.push(`${page}: the waitlist form shows no ${what}`);
+        continue;
+      }
+      // The element's text as the copy gates read it: tags parsed, not cut out, and entities decoded once.
+      // That text leaves out <code> and <pre>, which these texts never have.
+      const shown = visibleBlocks(match[0]).map((block) => block.text);
+      if (match[2] !== version) problems.push(`${page}: the ${what} carries version ${match[2]}, not the current ${version}`);
+      if (JSON.stringify(shown) !== JSON.stringify(expected) || codeBlocks(match[0]).length > 0) problems.push(`${page}: the ${what} differs from ${kind} ${version}; an edited text needs a new ${kind} version`);
     }
-    // The element's text as the copy gates read it: tags parsed, not cut out, and entities decoded once.
-    // That text leaves out <code> and <pre>, which the sentence never has.
-    const shown = visibleBlocks(match[0]).map((block) => block.text).join(' ');
-    if (match[2] !== version) problems.push(`${page}: the consent sentence carries version ${match[2]}, not the current ${version}`);
-    if (shown !== sentence.replace(/\s+/g, ' ').trim() || codeBlocks(match[0]).length > 0) problems.push(`${page}: the consent sentence differs from notice ${version}; an edited sentence needs a new notice version`);
   }
   return problems;
 }
@@ -193,7 +234,10 @@ if (import.meta.main) {
     if (values.dist !== undefined) {
       const { distPages } = await import('./lib/dist.ts');
       const current = registry.notices.find((notice) => notice.version === registry.currentNotice)!;
-      problems.push(...consentPageProblems(distPages(path.resolve(values.dist)), current.version, consentSentence(read(current.consentFile)!)));
+      const form = registry.forms.find((entry) => entry.version === registry.currentForm)!;
+      problems.push(...consentPageProblems(distPages(path.resolve(values.dist)), {
+        noticeVersion: current.version, consent: consentText(read(current.consentFile)!), formVersion: form.version, statement: consentText(read(form.statementFile!)!),
+      }));
     }
   }
   if (problems.length > 0) {

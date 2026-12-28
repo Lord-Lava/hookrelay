@@ -578,7 +578,7 @@ describe('a change while the person types', () => {
 
   test('givenWorkerReopenedMeanwhile_whenRestoreApproved_thenNothingApplied', async () => {
     const p = await new Production().add(ANN);
-    const exported = p.file('export.json', JSON.stringify({ format: 'waitlist-restore-export/1', exportedAt: Date.now(), ledger: [], epochs: [], sendCounters: [] }));
+    const exported = p.file('export.json', JSON.stringify({ format: 'waitlist-restore-export/2', exportedAt: Date.now(), ledger: [], epochs: [], choices: [], sendCounters: [] }));
     const result = p.run('waitlist-restore.ts', ['apply', '--origin', PRODUCTION_ORIGIN, '--export', exported, '--point', new Date(Date.now() - 30_000).toISOString(), '--execute'],
       { typed: 'apply 0 ledger rows on production', env: { WAITLIST_MAINTENANCE: 'on,off' } });
     assert.equal(result.status, 1);
@@ -636,7 +636,7 @@ describe('the restore on production', () => {
     const out = path.join(p.home, 'restore.json');
     refused(p.run('waitlist-restore.ts', ['export', '--origin', PRODUCTION_ORIGIN, '--out', out], { env: { WAITLIST_MAINTENANCE: 'off' } }), /not in maintenance mode/);
     refused(p.run('waitlist-restore.ts', ['export', '--origin', 'https://marketing-preview.example.workers.dev', '--out', out]), /not the site origin/);
-    const exported = p.file('export.json', JSON.stringify({ format: 'waitlist-restore-export/1', exportedAt: Date.now(), ledger: [], epochs: [], sendCounters: [] }));
+    const exported = p.file('export.json', JSON.stringify({ format: 'waitlist-restore-export/2', exportedAt: Date.now(), ledger: [], epochs: [], choices: [], sendCounters: [] }));
     refused(p.run('waitlist-restore.ts', ['apply', '--origin', PRODUCTION_ORIGIN, '--export', exported, '--point', at(8 * 86_400_000)]), /outside the Time Travel window/);
   });
 });

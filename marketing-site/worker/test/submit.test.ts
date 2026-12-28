@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { stubVerifier, type ChallengeVerifier } from '../src/challenge.ts';
 import { DAY, HOUR, loadConfig } from '../src/config.ts';
+import { CURRENT_FORM } from '../src/legal.generated.ts';
 import { mintLink } from '../src/tokens.ts';
 import { Harness, bodyOf } from './harness.ts';
 
@@ -54,11 +55,37 @@ describe('validation', () => {
     assert.equal((await bodyOf(response)).code, 'unknown-notice-version');
   });
 
-  test('givenUnknownFormVersion_whenSubmitting_thenBadRequest', async () => {
+  test('givenEarlierNotice_whenSubmitting_thenBadRequest', async () => {
     const h = new Harness();
-    const response = await h.submit('form@mail.example', { extra: { formVersion: 'f9' } });
-    assert.equal(response.status, 400);
-    assert.equal((await bodyOf(response)).code, 'invalid-request');
+    const response = await h.submit('notice@mail.example', { extra: { noticeVersion: 'n0-placeholder' } });
+    assert.equal((await bodyOf(response)).code, 'unknown-notice-version', 'its text says less than the current one');
+    assert.equal(h.db.count('waitlist_entry'), 0);
+  });
+
+  test('givenUnknownOrEarlierFormVersion_whenSubmitting_thenBadRequest', async () => {
+    const h = new Harness();
+    // f1 had no box for the age and the country.
+    for (const formVersion of ['f9', 'f1']) {
+      const response = await h.submit('form@mail.example', { extra: { formVersion } });
+      assert.equal(response.status, 400);
+      assert.equal((await bodyOf(response)).code, 'invalid-request');
+    }
+  });
+
+  test('givenAgeAndCountryNotConfirmed_whenSubmitting_thenBadRequestAndNothingStored', async () => {
+    const h = new Harness();
+    for (const [value, code] of [[false, 'age-and-country-not-confirmed'], [undefined, 'invalid-request'], [null, 'invalid-request'], ['true', 'invalid-request']] as const) {
+      const response = await h.submit('box@mail.example', { extra: { ageAndCountryConfirmed: value } });
+      assert.equal(response.status, 400);
+      assert.equal((await bodyOf(response)).code, code, String(value));
+    }
+    for (const table of ['waitlist_entry', 'idempotency_record', 'email_outbox', 'rate_counter', 'consent_event', 'funnel_daily']) assert.equal(h.db.count(table), 0, table);
+  });
+
+  test('givenAgeAndCountryConfirmed_whenStored_thenTheFormVersionOfTheConsentEventStandsForIt', async () => {
+    const h = new Harness();
+    await h.submit('box@mail.example');
+    assert.equal(h.db.rows('consent_event')[0]!.form_version, CURRENT_FORM);
   });
 
   test('givenMalformedAddresses_whenSubmitting_thenInvalidEmail', async () => {

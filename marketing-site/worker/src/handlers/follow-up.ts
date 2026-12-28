@@ -54,7 +54,7 @@ function enumerated(value: string | boolean | null | undefined, allowed: readonl
 
 export async function followUp(rc: RequestContext, body: Uint8Array): Promise<Response> {
   const input = fields(parseStrictJson(decodeUtf8(body)), SPEC);
-  if (!FORMS.includes(input.formVersion as string)) throw new HttpError(400, 'invalid-request');
+  if (!Object.hasOwn(FORMS, input.formVersion as string)) throw new HttpError(400, 'invalid-request');
   const params = {
     now: rc.now, req: rc.req, fv: input.formVersion as string,
     uc: enumerated(input.useCase, USE_CASES), mv: enumerated(input.monthlyVolume, MONTHLY_VOLUMES), rr: enumerated(input.receiverRegion, RECEIVER_REGIONS),

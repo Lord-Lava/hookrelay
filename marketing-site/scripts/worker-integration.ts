@@ -22,8 +22,10 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rea
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { ISO_3166_1, listedCountryRules, parseCountryRules } from '../src/config/waitlist-countries.ts';
 import { dumpRows, dumpSchema } from '../worker/test/schema.ts';
 import { randomBytes, toBase64Url, toHex } from '../worker/src/crypto.ts';
+import { CURRENT_FORM, CURRENT_NOTICE } from '../worker/src/legal.generated.ts';
 import { SENDER_ADDRESS, sender } from '../worker/src/mail.ts';
 import { signedEvent } from '../worker/test/provider.ts';
 import { entrySql, healthStub, PREVIEW_ID, PRODUCTION_ID, PRODUCTION_ORIGIN, productionSite, renderProduction, runTool, type Keys } from '../test/production-site.ts';
@@ -35,6 +37,16 @@ const WRANGLER = path.join(SITE, 'deploy', 'node_modules', '.bin', 'wrangler');
 const WORK = mkdtempSync(path.join(tmpdir(), 'worker-integration-'));
 const PORT = 8787;
 const ORIGIN = `http://127.0.0.1:${PORT}`;
+/**
+ * A connection of its own for every request. The calls of Wrangler and of the tools block this process for
+ * seconds, longer than the server keeps an idle connection: it closes one unseen, and a request that took it from the
+ * pool afterwards failed now and then ("fetch failed", UND_ERR_SOCKET).
+ */
+const fetch = (input: string | URL, init: RequestInit = {}): Promise<Response> => {
+  const headers = new Headers(init.headers);
+  headers.set('Connection', 'close');
+  return globalThis.fetch(input, { ...init, headers });
+};
 const STATE = path.join(WORK, 'state');
 const CONFIG = path.join(WORK, 'wrangler.json');
 const KEYS = path.join(WORK, 'keys.json');
@@ -112,8 +124,21 @@ const json = (body: unknown, headers: Record<string, string> = {}) => ({
   method: 'POST', redirect: 'manual' as const, body: JSON.stringify(body),
   headers: { 'Content-Type': 'application/json', Origin: ORIGIN, 'Sec-Fetch-Site': 'same-origin', ...headers },
 });
-const submission = (email: string) => ({ email, challengeToken: `stub-pass-${toHex(randomBytes(8))}`, noticeVersion: 'n0-placeholder', formVersion: 'f1' });
+const submission = (email: string) => ({ email, challengeToken: `stub-pass-${toHex(randomBytes(8))}`, noticeVersion: CURRENT_NOTICE, formVersion: CURRENT_FORM, ageAndCountryConfirmed: true });
 const submit = (email: string) => fetch(`${ORIGIN}/api/v1/waitlist`, json(submission(email), { 'Idempotency-Key': crypto.randomUUID() }));
+
+/** As submit, but waits as asked when this client's ten submissions a minute are used up. */
+async function submitPatiently(body: Record<string, unknown>, headers: Record<string, string> = {}): Promise<Response> {
+  for (let attempt = 0; ; attempt += 1) {
+    const response = await fetch(`${ORIGIN}/api/v1/waitlist`, json(body, { 'Idempotency-Key': crypto.randomUUID(), ...headers }));
+    if (response.status !== 429 || attempt === 2) return response;
+    await response.arrayBuffer();
+    await new Promise((resolve) => setTimeout(resolve, (Number(response.headers.get('retry-after')) || 60) * 1000));
+  }
+}
+
+/** What workerd puts into request.cf for one request: Miniflare's own header, which Cloudflare does not know. */
+const reported = (country: string | null) => ({ 'MF-CF-Blob': JSON.stringify({ country }) });
 
 const TURNSTILE = 'https://challenges.cloudflare.com';
 
@@ -407,6 +432,8 @@ async function main(): Promise<void> {
     main: path.join(SITE, 'worker', 'src', 'index.ts'),
     assets: { ...local.assets, directory: path.join(SITE, 'dist'), run_worker_first: ['/api/*', '/__scheduled'] },
     d1_databases: [{ ...local.d1_databases[0], migrations_dir: path.join(SITE, 'worker', 'migrations') }],
+    // This suite is one client with more sign-ups than a person makes in an hour; the burst at its end meets the binding's limit.
+    vars: { ...local.vars as Record<string, string>, BUDGET_IP_SUBMIT_HOUR: '200' },
   };
   writeFileSync(CONFIG, JSON.stringify(config, null, 2));
 
@@ -494,6 +521,24 @@ async function main(): Promise<void> {
   const large = await fetch(`${ORIGIN}/api/v1/waitlist`, json({ email: 'x'.repeat(5000) }, { 'Idempotency-Key': crypto.randomUUID() }));
   check('givenBodyOver4KiB_whenSubmitting_thenPayloadTooLarge', large.status === 413);
 
+  // 3b. The country of a new sign-up, from request.cf on workerd (MW.8). A refusal leaves the database as it was.
+  const { countries } = parseCountryRules(listedCountryRules);
+  const offList = [...ISO_3166_1].find((code) => !countries.includes(code))!;
+  const tables = d1("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'd1_%' ORDER BY name").map((entry) => String(entry.name));
+  const contents = () => JSON.stringify(tables.map((table) => d1(`SELECT * FROM ${table}`)));
+  const untouched = contents();
+  for (const [country, code] of [[offList, 'country-not-open'], ['XX', 'country-unknown'], ['T1', 'country-unknown'], [null, 'country-unknown']] as const) {
+    const refusedSignUp = await submitPatiently(submission('refused@integration.test'), reported(country));
+    const problem = await refusedSignUp.json() as { code?: string };
+    check(`givenCountryNotOpen_whenSubmittingOnWorkerd_thenForbidden (${String(country)})`, refusedSignUp.status === 403 && problem.code === code, `status=${refusedSignUp.status} code=${problem.code}`);
+  }
+  check('givenRefusedSignUps_whenTheDatabaseIsCompared_thenNothingWasWritten', tables.length >= 11 && contents() === untouched, `tables=${tables.length}`);
+  const abroad = `abroad-${toHex(randomBytes(4))}@integration.test`;
+  check('givenListedCountry_whenSubmittingOnWorkerd_thenAccepted', (await submitPatiently(submission(abroad), reported(countries[0]!))).status === 202);
+  const [abroadMail] = await waitForMail(abroad, captureKey);
+  check('givenAnotherCountry_whenConfirmingOnWorkerd_thenConfirmed', (await fetch(`${ORIGIN}/api/v1/waitlist/confirmations`, json({ token: abroadMail!.confirm }, reported(offList)))).status === 200);
+  check('givenAnotherCountry_whenErasingOnWorkerd_thenErased', (await fetch(`${ORIGIN}/api/v1/waitlist/erasure`, json({ manageToken: abroadMail!.manage }, reported('T1')))).status === 200);
+
   // SEC-9 on workerd: new, pending, confirmed and unsubscribed answer the same bytes.
   const address = `state-${toHex(randomBytes(4))}@integration.test`;
   const answers = [await snapshot(await submit(address)), await snapshot(await submit(address))];
@@ -538,6 +583,15 @@ async function main(): Promise<void> {
     const [mail] = await waitForMail(email, captureKey);
     await fetch(`${ORIGIN}/api/v1/waitlist/confirmations`, json({ token: mail!.confirm }));
   }
+  // Two people with the design-partner choice and answers: one will take them back after the point (MW.8).
+  const withdraws = `restore-c-${toHex(randomBytes(4))}@integration.test`;
+  const keeps = `restore-d-${toHex(randomBytes(4))}@integration.test`;
+  for (const email of [withdraws, keeps]) {
+    await submitPatiently({ ...submission(email), designPartnerContact: true });
+    const [mail] = await waitForMail(email, captureKey);
+    const { followUpToken } = await (await fetch(`${ORIGIN}/api/v1/waitlist/confirmations`, json({ token: mail!.confirm }))).json() as { followUpToken: string };
+    await fetch(`${ORIGIN}/api/v1/waitlist/follow-up`, json({ followUpToken, formVersion: CURRENT_FORM, useCase: 'exploring' }));
+  }
   // The maintainer's drill data (tools/waitlist-restore-drill.ts, MW.5 criterion 3) beside it.
   const drillState = path.join(WORK, 'out', 'drill-state.json');
   const seeded = tool('waitlist-restore-drill.ts', ['seed', '--origin', ORIGIN, '--state', drillState]);
@@ -551,6 +605,10 @@ async function main(): Promise<void> {
   const erasedMail = (await mailFor(erased, captureKey))[0]!;
   check('givenAfterRestorePoint_whenUnsubscribed_thenOk', (await oneClick(staysMail.oneClick)).status === 200);
   check('givenAfterRestorePoint_whenErased_thenOk', (await fetch(`${ORIGIN}/api/v1/waitlist/erasure`, json({ manageToken: erasedMail.manage }))).status === 200);
+  const withdrawsMail = (await mailFor(withdraws, captureKey))[0]!;
+  const withdrawal = () => fetch(`${ORIGIN}/api/v1/waitlist/design-partner-withdrawal`, json({ manageToken: withdrawsMail.manage }));
+  const taken = [await snapshot(await withdrawal()), await snapshot(await withdrawal())];
+  check('givenDesignPartnerChoice_whenWithdrawnTwiceOnWorkerd_thenSameAnswer', taken[0]!.startsWith('200\n') && taken[0] === taken[1]);
   const withdrawn = tool('waitlist-restore-drill.ts', ['withdraw', '--origin', ORIGIN, '--state', drillState]);
   check('givenRestoreDrill_whenWithdrawnAfterThePoint_thenUnsubscribedAndErased', withdrawn.status === 0 && /"withdrawn":2/.test(withdrawn.out.at(-1) ?? ''), withdrawn.out.at(-1) ?? '');
   await stopDev();
@@ -580,10 +638,13 @@ async function main(): Promise<void> {
   const row = (email: string) => hashOf(email).then((hash) => d1(`SELECT status FROM waitlist_entry WHERE hex(email_hash) = '${hash}'`));
   check('givenRestoreBeforeUnsubscribe_whenLedgerReappliedOnD1_thenEntryUnsubscribed', JSON.stringify(await row(stays)) === '[{"status":"unsubscribed"}]');
   check('givenRestoreBeforeErasure_whenLedgerReappliedOnD1_thenEntryGone', JSON.stringify(await row(erased)) === '[]');
+  const choice = (email: string) => hashOf(email).then((hash) => JSON.stringify(d1(`SELECT status, design_partner_contact AS partner, (SELECT count(*) FROM follow_up_answer a WHERE a.entry_id = e.id) AS answers FROM waitlist_entry e WHERE hex(email_hash) = '${hash}'`)));
+  check('givenRestoreBeforeAWithdrawnChoice_whenReconciledOnD1_thenChoiceAndAnswersStayGone', await choice(withdraws) === '[{"status":"confirmed","partner":0,"answers":0}]', await choice(withdraws));
+  check('givenRestoreWithAStandingChoice_whenReconciledOnD1_thenItStays', await choice(keeps) === '[{"status":"confirmed","partner":1,"answers":1}]', await choice(keeps));
   const reconciled = tool('waitlist-restore-drill.ts', ['verify', '--state', drillState, '--expect', 'reconciled']);
   check('givenRestoreApplied_whenDrillVerified_thenItsUnsubscribeAndErasureHold', reconciled.status === 0, reconciled.out.at(-1) ?? '');
   check('givenRestoredOutboxRows_whenRestoreCompletesOnD1_thenNoneSendable', JSON.stringify(d1("SELECT count(*) AS n FROM email_outbox WHERE status IN ('pending', 'sending')")) === '[{"n":0}]');
-  const state = () => JSON.stringify(d1('SELECT id, status, manage_epoch, purge_after FROM waitlist_entry ORDER BY id'));
+  const state = () => JSON.stringify(d1('SELECT id, status, manage_epoch, purge_after, design_partner_contact, (SELECT count(*) FROM consent_event c WHERE c.entry_id = e.id) AS events FROM waitlist_entry e ORDER BY id'));
   const afterFirst = state();
   const again = tool('waitlist-restore.ts', ['apply', '--origin', ORIGIN, '--export', exportFile, '--point', point]);
   check('givenRestoreAppliedTwice_whenSecondApplyCompletes_thenEntriesUnchanged', again.status === 0 && state() === afterFirst);

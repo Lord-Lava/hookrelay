@@ -2,13 +2,14 @@
 // table (anything else 404; a known path with another method 405 with Allow), then for every route
 // the guards in order: the configuration (503), maintenance mode (503 on every mutating route),
 // Content-Type (415), Origin and Sec-Fetch-Site on the JSON routes (403; exempt are only the one-click
-// route, exception B, and the provider's events, which their signature authenticates), the rate-limit
-// binding (429), the body cap (413; 4 KiB, or 64 KiB for a provider's event) and the
+// route, exception B, and the provider's events, which their signature authenticates), the country of a new
+// sign-up (403, src/country.ts), the rate-limit binding (429), the body cap (413; 4 KiB, or 64 KiB for a provider's event) and the
 // schema-version gate (503), before the handler runs. Every response carries the common headers of src/http.ts and no cookie;
 // every request ends in one log line without personal data.
 import { ConfigError, loadConfig, type Config, type Env } from './config.ts';
 import type { ChallengeVerifier } from './challenge.ts';
 import { stubVerifier, turnstileVerifier } from './challenge.ts';
+import { requireListedCountry } from './country.ts';
 import { HttpError, mediaType, problem, readCapped } from './http.ts';
 import { logLine, type Logger } from './log.ts';
 import type { MailTransport } from './mail.ts';
@@ -20,7 +21,7 @@ import { limiterKey } from './subjects.ts';
 import { submit } from './handlers/submit.ts';
 import { confirm } from './handlers/confirm.ts';
 import { followUp } from './handlers/follow-up.ts';
-import { erasure, oneClick, unsubscribe } from './handlers/manage.ts';
+import { designPartnerWithdrawal, erasure, oneClick, unsubscribe } from './handlers/manage.ts';
 import { health } from './handlers/health.ts';
 import { MAX_EVENT_BYTES, providerEvents } from './handlers/provider-events.ts';
 import { runScheduled } from './scheduled.ts';
@@ -65,16 +66,19 @@ interface Route {
   /** JSON body with the Origin check, the one-click form body without it, or the provider's signed JSON without it. */
   body: 'json' | 'one-click' | 'signed' | 'none';
   limiter: 'RL_SUBMIT' | 'RL_CONFIRM' | 'RL_FOLLOW_UP' | 'RL_MANAGE' | 'RL_ONE_CLICK' | 'RL_PROVIDER_EVENTS' | null;
+  /** Refused outside the countries of src/config/waitlist-countries.json: the first submission only, so nobody is kept from withdrawing. */
+  listedCountriesOnly?: true;
   handler: Handler;
 }
 
 /** The exact route table. */
 export const ROUTES: readonly Route[] = [
-  { name: 'waitlist.submit', pattern: /^\/api\/v1\/waitlist$/, method: 'POST', body: 'json', limiter: 'RL_SUBMIT', handler: submit },
+  { name: 'waitlist.submit', pattern: /^\/api\/v1\/waitlist$/, method: 'POST', body: 'json', limiter: 'RL_SUBMIT', listedCountriesOnly: true, handler: submit },
   { name: 'waitlist.confirm', pattern: /^\/api\/v1\/waitlist\/confirmations$/, method: 'POST', body: 'json', limiter: 'RL_CONFIRM', handler: confirm },
   { name: 'waitlist.follow-up', pattern: /^\/api\/v1\/waitlist\/follow-up$/, method: 'POST', body: 'json', limiter: 'RL_FOLLOW_UP', handler: followUp },
   { name: 'waitlist.unsubscribe', pattern: /^\/api\/v1\/waitlist\/unsubscribe$/, method: 'POST', body: 'json', limiter: 'RL_MANAGE', handler: unsubscribe },
   { name: 'waitlist.one-click', pattern: /^\/api\/v1\/waitlist\/unsubscribe\/([A-Za-z0-9._-]{1,200})$/, method: 'POST', body: 'one-click', limiter: 'RL_ONE_CLICK', handler: oneClick },
+  { name: 'waitlist.design-partner-withdrawal', pattern: /^\/api\/v1\/waitlist\/design-partner-withdrawal$/, method: 'POST', body: 'json', limiter: 'RL_MANAGE', handler: designPartnerWithdrawal },
   { name: 'waitlist.erasure', pattern: /^\/api\/v1\/waitlist\/erasure$/, method: 'POST', body: 'json', limiter: 'RL_MANAGE', handler: erasure },
   { name: 'provider.events', pattern: /^\/api\/v1\/provider-events$/, method: 'POST', body: 'signed', limiter: 'RL_PROVIDER_EVENTS', handler: providerEvents },
   { name: 'health', pattern: /^\/api\/v1\/health$/, method: 'GET', body: 'none', limiter: null, handler: health },
@@ -141,6 +145,9 @@ export function createWorker(deps: Deps) {
     } else if (route.body === 'signed' ? type !== 'application/json' : !ONE_CLICK_TYPES.has(type)) {
       throw new HttpError(415, 'unsupported-media-type');
     }
+    // Before the limiter and the body: a refusal reads no address, takes no hash of the client address and
+    // answers the same whatever the request holds.
+    if (route.listedCountriesOnly === true) requireListedCountry(config, request);
     if (route.limiter !== null) {
       const limiter = env[route.limiter] as RateLimit | undefined;
       const allowed = limiter === undefined ? false : (await limiter.limit({ key: `${route.name}|${await limiterKey(config, rc.ip)}` })).success;

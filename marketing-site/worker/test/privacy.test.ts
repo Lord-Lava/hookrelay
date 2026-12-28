@@ -113,7 +113,7 @@ describe('consent events', () => {
     assert.equal(sent.channel, 'system');
     assert.equal(sent.template_version, 'confirm-t1-placeholder');
     assert.match(String(sent.provider_message_id), /^capture-/);
-    assert.ok(events.every((event) => event.purposes === 'waitlist+design_partner' && event.notice_version === 'n0-placeholder'));
+    assert.ok(events.every((event) => event.purposes === 'waitlist+design_partner' && event.notice_version === 'n1-placeholder'));
     assert.equal(h.entry()!.design_partner_contact, 1, 'the design-partner choice takes effect at the confirmation');
   });
 

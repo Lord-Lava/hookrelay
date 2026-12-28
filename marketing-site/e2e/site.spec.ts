@@ -563,6 +563,7 @@ test.describe('copy and figures', () => {
     await page.goto('/early-access/');
     await expect(page.locator('#waitlist form')).toHaveAttribute('method', 'dialog');
     await page.locator('#email').fill(sentinel);
+    await page.locator('#statement').check();
     await page.locator('waitlist-form[data-ready]').waitFor();
     await page.locator('#waitlist button[type="submit"]').click();
     await page.waitForURL('**/waitlist/check-email/');
@@ -645,7 +646,8 @@ test.describe('copy and figures', () => {
     await page.goto('/early-access/');
     const fields = await page.locator('#waitlist form').locator('input, select, textarea').evaluateAll((elements) =>
       elements.map((element) => `${element.getAttribute('name')}:${element.getAttribute('type') ?? element.tagName.toLowerCase()}:${element.getAttribute('autocomplete') ?? ''}`));
-    // Work email, the separate design-partner box (plan 6.4) and a hidden honeypot; no payment fields.
-    expect(fields).toEqual(['email:email:email', 'design-partner:checkbox:', 'company:text:off']);
+    // Work email, the separate design-partner box (plan 6.4), a hidden honeypot and the required box about age
+    // and country; no payment fields.
+    expect(fields).toEqual(['email:email:email', 'design-partner:checkbox:', 'company:text:off', 'age-and-country:checkbox:']);
   });
 });

@@ -5,11 +5,19 @@
   border-radius: var(--hr-radius-instrument);
   background: var(--hr-color-surface-instrument);
   box-shadow: var(--hr-shadow-instrument);
+  /* The spam check's host name is one long word: at 320 px with text at 200 % it has to break. */
+  overflow-wrap: anywhere;
 }
 
 .wl-form__title {
   margin-block-end: var(--hr-space-5);
   font-size: var(--hr-text-display-3);
+}
+
+.wl-who {
+  display: grid;
+  gap: var(--hr-space-2);
+  margin-block-end: var(--hr-space-5);
 }
 
 .wl-fields {
@@ -26,13 +34,15 @@
   gap: var(--hr-space-1);
 }
 
-.wl-field label,
+.wl-field label:not(.wl-check),
 .wl-field legend {
   font-weight: var(--hr-weight-semibold);
 }
 
 .wl-hint,
-.wl-small {
+.wl-small,
+.wl-consent,
+.wl-links {
   font-size: var(--hr-text-sm);
   color: var(--hr-color-text-secondary);
 }
@@ -88,6 +98,7 @@
 }
 
 .wl-summary {
+  overflow-wrap: anywhere;
   margin-block-end: var(--hr-space-5);
   padding: var(--hr-space-4) var(--hr-space-5);
   border-radius: var(--hr-radius-panel);
@@ -130,6 +141,37 @@
 .wl-stack {
   display: grid;
   gap: var(--hr-space-5);
+}
+
+.wl-consent {
+  display: grid;
+  gap: var(--hr-space-3);
+}
+
+.wl-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hr-space-2) var(--hr-space-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wl-check input[aria-invalid='true'] {
+  outline: 2px solid var(--hr-color-status-danger-border);
+  outline-offset: 0;
+}
+
+/* The focus ring of base.css, which the mark above would otherwise replace. */
+.wl-check input[aria-invalid='true']:focus-visible {
+  outline: var(--hr-focus-ring-width) solid var(--hr-color-focus-ring);
+  outline-offset: var(--hr-focus-ring-offset);
+}
+
+@media (forced-colors: active) {
+  .wl-check input[aria-invalid='true']:focus-visible {
+    outline-color: Highlight;
+  }
 }
 
 .wl-challenge:empty {

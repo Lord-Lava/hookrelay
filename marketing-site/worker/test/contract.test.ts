@@ -72,6 +72,9 @@ const OPERATIONS: Operation[] = [
         () => h.submit('not-an-address'),
         () => h.submit('n@mail.example', { extra: { noticeVersion: 'n9' } }),
         () => h.submit('c@mail.example', { extra: { challengeToken: 'not-a-pass' } }),
+        () => h.submit('b@mail.example', { extra: { ageAndCountryConfirmed: false } }),
+        () => h.submit('d@mail.example', { country: 'AQ' }),
+        () => h.submit('e@mail.example', { country: null }),
       ];
     },
   },
@@ -122,6 +125,14 @@ const OPERATIONS: Operation[] = [
         raw(h, `/api/v1/waitlist/unsubscribe/${token}`, 'other=1', form),
         raw(h, '/api/v1/waitlist/unsubscribe/u1.1.x', 'List-Unsubscribe=One-Click', form),
       ];
+    },
+  },
+  {
+    path: '/api/v1/waitlist/design-partner-withdrawal', method: 'post',
+    valid: async () => ({ path: '/api/v1/waitlist/design-partner-withdrawal', body: JSON.stringify({ manageToken: 'm1.1.x' }) }),
+    fixtures: async (h) => {
+      await confirmed(h);
+      return [json(h, '/api/v1/waitlist/design-partner-withdrawal', { manageToken: await h.link('manage') }), json(h, '/api/v1/waitlist/design-partner-withdrawal', { manageToken: 'u1.1.x' })];
     },
   },
   {

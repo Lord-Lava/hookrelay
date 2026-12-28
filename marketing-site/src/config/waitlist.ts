@@ -8,6 +8,7 @@ export const waitlistApi = {
   confirm: '/api/v1/waitlist/confirmations',
   followUp: '/api/v1/waitlist/follow-up',
   unsubscribe: '/api/v1/waitlist/unsubscribe',
+  designPartnerWithdrawal: '/api/v1/waitlist/design-partner-withdrawal',
   erasure: '/api/v1/waitlist/erasure',
 } as const;
 

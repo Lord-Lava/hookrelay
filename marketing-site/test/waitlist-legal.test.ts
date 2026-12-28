@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import {
-  consentPageProblems, consentSentence, identityProblems, legalProblems, parseTemplate, renderModule, sha256Hex, templateProblems, type Registry,
+  consentPageProblems, consentText, identityProblems, legalProblems, parseTemplate, renderModule, sha256Hex, templateProblems, type Registry,
 } from '../scripts/gen-waitlist-legal.ts';
 
 const SITE = path.resolve(import.meta.dirname, '..');
@@ -27,10 +27,28 @@ describe('PRIV-1: versioned consent text', () => {
   test('givenConsentTextEdited_whenBuilt_thenNoticeVersionMustChange', () => {
     const registry = committed();
     const notice = registry.notices[0]!;
-    const edited = (relative: string) => (relative === notice.consentFile ? `${consentSentence(readCommitted(relative)!)} Edited.\n` : readCommitted(relative));
+    const edited = (relative: string) => (relative === notice.consentFile ? `${consentText(readCommitted(relative)!)} Edited.\n` : readCommitted(relative));
     const problems = legalProblems(registry, edited);
     assert.equal(problems.length, 1);
     assert.match(problems[0]!, /needs a new notice version/);
+  });
+
+  test('givenStatementOfTheRequiredBoxEdited_whenBuilt_thenFormVersionMustChange', () => {
+    const registry = committed();
+    const { statementFile } = registry.forms.find((form) => form.version === registry.currentForm)!;
+    const problems = legalProblems(registry, (relative) => (relative === statementFile ? 'I am 16 or older.\n' : readCommitted(relative)));
+    assert.equal(problems.length, 1);
+    assert.match(problems[0]!, /needs a new form version/);
+  });
+
+  test('givenTextThatThePageCouldNotShowExactly_whenChecked_thenRefused', () => {
+    for (const text of ['One.\n\n\nTwo.', 'One.\nTwo.', ' One.', 'One.\n\n', 'One  two.']) {
+      const registry = committed();
+      const notice = registry.notices.find((entry) => entry.version === registry.currentNotice)!;
+      notice.consentSha256 = sha256Hex(text);
+      const problems = legalProblems(registry, (relative) => (relative === notice.consentFile ? `${text}\n` : readCommitted(relative)));
+      assert.ok(problems.length === 1 && /not plain paragraphs/.test(problems[0]!), JSON.stringify([text, problems]));
+    }
   });
 
   test('givenTemplateEdited_whenBuilt_thenTemplateVersionMustChange', () => {
@@ -43,15 +61,17 @@ describe('PRIV-1: versioned consent text', () => {
   test('givenNewNoticeVersionWithItsHash_whenChecked_thenAccepted', () => {
     const registry = committed();
     const sentence = 'A different consent sentence.';
-    registry.notices.push({ ...registry.notices[0]!, version: 'n1', consentFile: 'notices/n1.txt', consentSha256: sha256Hex(sentence) });
+    registry.notices.push({ ...registry.notices.at(-1)!, version: 'n1', consentFile: 'notices/n1.txt', consentSha256: sha256Hex(sentence) });
     registry.currentNotice = 'n1';
     assert.deepEqual(legalProblems(registry, (relative) => (relative === 'notices/n1.txt' ? `${sentence}\n` : readCommitted(relative))), []);
   });
 
   const broken: [string, (registry: Registry) => void, RegExp][] = [
     ['duplicate version', (registry) => registry.forms.push(registry.forms[0]!), /duplicate version/],
-    ['malformed version', (registry) => { registry.forms = ['F 1']; registry.currentForm = 'F 1'; }, /a version is 1 to 32 characters/],
-    ['current notice not accepting', (registry) => { registry.notices[0]!.accepting = false; }, /does not accept submissions/],
+    ['malformed version', (registry) => { registry.forms.push({ version: 'F 1', placeholder: true }); }, /a version is 1 to 32 characters/],
+    ['current notice not accepting', (registry) => { registry.notices.find((notice) => notice.version === registry.currentNotice)!.accepting = false; }, /does not accept submissions/],
+    ['a current form without a statement', (registry) => { registry.currentForm = 'f1'; }, /has no statement/],
+    ['unknown current form', (registry) => { registry.currentForm = 'f9'; }, /is not listed/],
     ['unknown current notice', (registry) => { registry.currentNotice = 'n9'; }, /is not listed/],
     ['unknown purpose', (registry) => { registry.notices[0]!.purposes = ['marketing']; }, /unknown purpose/],
     ['current template of another kind', (registry) => { registry.currentTemplates.confirm = registry.currentTemplates.beta_update; }, /is not a confirm template/],
@@ -109,24 +129,43 @@ describe('PRIV-6: template shape', () => {
 });
 
 describe('the built form', () => {
-  const sentence = 'We will email you to confirm this address.';
-  const page = (version: string, shown: string) => `<waitlist-form><p class="wl-small" data-consent-version="${version}">${shown}</p></waitlist-form>`;
+  const texts = { noticeVersion: 'n1', consent: 'We will email you to confirm this address.\n\nYou can delete your data at any time.', formVersion: 'f2', statement: 'I am 18 or older.' };
+  const paragraphs = '<p>We will email you to confirm this address.</p><p>You can delete your data at any time.</p>';
+  const page = (change: { notice?: string; form?: string; consent?: string; statement?: string } = {}) => ({ 'a.html':
+    `<waitlist-form><label data-statement-version="${change.form ?? 'f2'}"><input type="checkbox"><span>${change.statement ?? texts.statement}</span></label>`
+    + `<div class="wl-consent" data-consent-version="${change.notice ?? 'n1'}">${change.consent ?? paragraphs}</div></waitlist-form>` });
 
-  test('givenBuiltFormWithCurrentSentence_whenChecked_thenNoProblem', () => {
-    assert.deepEqual(consentPageProblems({ 'early-access/index.html': page('n1', sentence), 'faq/index.html': '<p>no form</p>' }, 'n1', sentence), []);
+  test('givenBuiltFormWithTheCurrentTexts_whenChecked_thenNoProblem', () => {
+    assert.deepEqual(consentPageProblems({ ...page(), 'faq/index.html': '<p>no form</p>' }, texts), []);
   });
 
-  test('givenSentenceWithEntitiesAndInlineMarkup_whenChecked_thenComparedAsTheReaderSeesIt', () => {
-    const quoted = `You agree to "updates" & we'll email you.`;
-    assert.deepEqual(consentPageProblems({ 'a.html': page('n1', 'You agree to <em>&quot;updates&quot;</em> &amp; we&#39;ll\n  email you.') }, 'n1', quoted), []);
-    assert.match(consentPageProblems({ 'a.html': page('n1', `${sentence} <code>extra</code>`) }, 'n1', sentence)[0]!, /needs a new notice version/);
-    // An entity encoded twice shows its code to the reader, so it is not the registered sentence.
-    assert.match(consentPageProblems({ 'a.html': page('n1', 'You agree to &amp;quot;updates&amp;quot; &amp; we&#39;ll email you.') }, 'n1', quoted)[0]!, /needs a new notice version/);
+  test('givenTextWithEntitiesAndInlineMarkup_whenChecked_thenComparedAsTheReaderSeesIt', () => {
+    const quoted = { ...texts, consent: `You agree to "updates" & we'll email you.` };
+    assert.deepEqual(consentPageProblems(page({ consent: '<p>You agree to <em>&quot;updates&quot;</em> &amp; we&#39;ll\n  email you.</p>' }), quoted), []);
+    assert.match(consentPageProblems(page({ consent: `${paragraphs}<p><code>extra</code></p>` }), texts)[0]!, /needs a new notice version/);
+    // An entity encoded twice shows its code to the reader, so it is not the registered text.
+    assert.match(consentPageProblems(page({ consent: '<p>You agree to &amp;quot;updates&amp;quot; &amp; we&#39;ll email you.</p>' }), quoted)[0]!, /needs a new notice version/);
   });
 
-  test('givenBuiltFormWithEditedSentenceOrOldVersion_whenChecked_thenFails', () => {
-    assert.match(consentPageProblems({ 'a.html': page('n1', `${sentence} Also.`) }, 'n1', sentence)[0]!, /needs a new notice version/);
-    assert.match(consentPageProblems({ 'a.html': page('n0', sentence) }, 'n1', sentence)[0]!, /carries version n0/);
-    assert.match(consentPageProblems({ 'a.html': '<waitlist-form></waitlist-form>' }, 'n1', sentence)[0]!, /shows no consent sentence/);
+  const wrong: [string, Record<string, string>, RegExp][] = [
+    ['an edited paragraph', page({ consent: paragraphs.replace('at any time', 'soon') }), /consent text differs from notice n1/],
+    ['a missing paragraph', page({ consent: '<p>We will email you to confirm this address.</p>' }), /consent text differs from notice n1/],
+    ['joined paragraphs', page({ consent: `<p>${texts.consent}</p>` }), /consent text differs from notice n1/],
+    ['an earlier notice version', page({ notice: 'n0' }), /carries version n0/],
+    ['an edited statement', page({ statement: 'I am 16 or older.' }), /required box differs from form f2/],
+    ['an earlier form version', page({ form: 'f1' }), /carries version f1/],
+  ];
+  for (const [name, pages, expected] of wrong) {
+    test(`givenBuiltFormThatDiffers_whenChecked_thenFails (${name})`, () => {
+      const problems = consentPageProblems(pages, texts);
+      assert.equal(problems.length, 1, JSON.stringify(problems));
+      assert.match(problems[0]!, expected);
+    });
+  }
+
+  test('givenFormWithoutTheTexts_whenChecked_thenBothReported', () => {
+    assert.deepEqual(consentPageProblems({ 'a.html': '<waitlist-form></waitlist-form>' }, texts), [
+      'a.html: the waitlist form shows no consent text', 'a.html: the waitlist form shows no statement of the required box',
+    ]);
   });
 });

@@ -23,8 +23,8 @@ export function registryStrings(): string[] {
     ...registryCopy().map((entry) => entry.text),
     ...claims.filter((claim) => claim.status === 'published').map((claim) => applyBrandTokens(claim.text)),
     ...loadStatements().map((statement) => statement.sentence),
-    // The consent sentence of the current notice (legal/notices.json; PRIV-1): versioned and hashed.
-    waitlist.consent.sentence,
+    // The current consent text and the statement of the form's required box (legal/notices.json; PRIV-1): versioned and hashed.
+    ...waitlist.consent.paragraphs, waitlist.consent.statement,
     // The generated caption and the page titles of the dashboard captures (none while they are off).
     ...capturedWords(),
     brand.productName, brand.wordmark, ...navigation.map((item) => item.label),

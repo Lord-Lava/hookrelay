@@ -123,7 +123,8 @@ changed all the same, export again **before** step 3.
 1. **Maintenance mode** (the value is not secret): `printf on | "$wrangler" secret put MAINTENANCE_MODE
    --name marketing-preview`. Wait until the health answer shows `"maintenance":true`. The change took a
    few seconds to reach every Cloudflare location in the rehearsal, so ask several times.
-2. **Export the withdrawal ledger** (hash-only) and choose the restore point (within Time Travel's
+2. **Export the withdrawal ledger** (hash-only), with the ids of the entries whose design-partner choice or
+   answers stand, and choose the restore point (within Time Travel's
    window, 7 days on Workers Free; after the latest migration; after `EMAIL_HASH_KEY_SINCE`):
 
    ```shell
@@ -144,6 +145,9 @@ changed all the same, export again **before** step 3.
    node tools/waitlist-restore.ts apply --keys "$keys" --config "$private/wrangler.preview-tools.json" --remote \
      --origin "$PREVIEW_ORIGIN" --export "$private/restore-export.json" --point "<restore point>"
    ```
+
+   `choicesWithdrawn` and `answersDeleted` in its counts are choices and answers that the restore had brought
+   back. It refuses an export of an earlier version of the tool: export again with this checkout.
 
    It refuses a schema the restore rewound below this code's (a point before a migration): apply the
    migrations again first. Its last line says whether the Worker is still in maintenance; if it says

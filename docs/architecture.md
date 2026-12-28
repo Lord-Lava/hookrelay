@@ -6817,7 +6817,7 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
   |---|---|
   | PENDING entry and its token | 7 days after the last token was issued |
   | CONFIRMED entry, answers and consent events | 12 months after the last confirmation or follow-up answer |
-  | UNSUBSCRIBED entry | 30 days |
+  | UNSUBSCRIBED entry | 1 day (30 days until the maintainer's decision of 2026-12-27; the amendment of step MW.8 says what follows) |
   | Outbox parameters | wiped at the terminal state; metadata 30 days |
   | Idempotency records and rate counters | 24 hours, at most 48 |
   | Ledger rows `erased` and `unsubscribed` | the D1 Time Travel window plus one day after the latest withdrawal of the address |
@@ -6839,7 +6839,7 @@ delivery of mail is at least once, never exactly once (ADR-004). The product nam
   launch; that review does not block MW.4.
 - **Consent proof (MW-Q16).** The hash-only ledger only: no pseudonymised proof of consent or
   withdrawal outlives the entry (an erasure removes it at once; an UNSUBSCRIBED entry's goes with
-  the entry after its 30 days, or at a re-join, decision 7); only the hash-only ledger remains,
+  the entry after its period, or at a re-join, decision 7); only the hash-only ledger remains,
   until the maintainer decides otherwise. A consent record holds the notice version and the hash of the
   exact consent sentence, the form version, the purposes (the design-partner purpose only when its
   checkbox was ticked, at that step or an earlier one), and the times of `submitted`,
@@ -7208,7 +7208,8 @@ configuration is refused while the site's domain, texts or Turnstile widget are 
    revocation a flag skips the Worker's answer, not the lock, and the typed phrase then says that no restore
    is running. The lock exists only from `apply` on, so between the export and `apply` only that statement
    protects.
-7. *One mail per person and template.* A mailing queues only for people without a mail of that version, so one
+7. *One mail per entry and template.* Somebody who left and joined again is a new entry without a record, a
+   day after an unsubscribe already, and gets the same template again. A mailing queues only for entries without a mail of that version, so one
    that stopped half way can be run again. The record is the outbox, kept 30 days (MW-Q15): the tool refuses
    a template whose first mail is 15 days old, and can only warn once no record is left.
 8. *No logs of answers.* Wrangler writes every answer to a log file unless `WRANGLER_WRITE_LOGS=false`; the
@@ -7218,6 +7219,55 @@ The restore drill and the round trip stay on the preview. *Residual risks:* whoe
 Cloudflare login and key file can read every address without these tools; the guards stop mistakes, not an
 attacker. Raw `wrangler d1` commands (migrations, Time Travel) have no such guard, only the rendered
 configuration and the runbook's check. A key rotation has no tool yet.
+
+**Amendment (step MW.8, 2026-12-27): who may sign up, taking back one choice, and one day for an
+unsubscribed entry.** The maintainer decided the country list and the one day; the other choices are proposed
+and are confirmed with the pull request that adds them. No migration.
+
+1. *The country list.* `marketing-site/src/config/waitlist-countries.json` (ISO 3166-1 alpha-2) is the one
+   source: the form's page shows the names, the build and the Worker's configuration check refuse a broken or
+   empty list, and a test proves that a country comes or goes with a change of that file alone.
+2. *The check.* Only the first submission is checked. The Worker reads `request.cf.country` once, after the
+   maintenance and `Origin` checks and before the rate limiter, the body and the database. So a refusal reads no
+   address, writes nothing, gives no keyed hash of the client address to the limiter, and is the same for every
+   address. It answers 403 with `country-not-open`, or `country-unknown` when Cloudflare reports nothing, `XX` or
+   `T1` (Tor); `unknownCountry` in the file can accept those. Not 451: that status is for a demand of the law
+   (RFC 7725). The country is never stored, logged or counted; the log line holds the code only. Confirming,
+   answering, unsubscribing, taking back a choice and erasing work from every country.
+3. *What it does not do.* The country is a guess from the client's address. A VPN gets around the check, and
+   a person from a listed country who travels, or whose address Cloudflare places wrongly, is refused. A
+   territory with its own code (Puerto Rico, for example) is not part of its country's entry.
+4. *The form* (version f2) also has a required box for the age and the country. The Worker refuses a
+   submission without it and stores the form version, which stands for the box; the box's statement is versioned
+   and hashed like the consent text (`legal/notices.json`).
+5. *The preview.* The post-deploy check runs on machines in unknown countries. With `COUNTRY_TEST_HEADER=on` a
+   request may name its country in `X-Waitlist-Test-Country`, so the preview's check covers a listed, another
+   and an unknown country. The configuration check refuses the setting on production whatever its value, and without
+   it the header is ignored. One empty request without the header shows, on both deployments, that the Worker
+   gets a country from Cloudflare.
+6. *Taking back the design-partner choice.* `POST /api/v1/waitlist/design-partner-withdrawal` with the manage
+   token removes the choice and the optional answers, in any state of the entry, and nothing else: the status, the
+   epoch and `purge_after` stay. It is idempotent, and its answer does not say whether there was a choice. An
+   empty box in the follow-up still withdraws nothing. The withdrawal is a consent event with the purpose
+   `waitlist` and the channel `email_link`, of the kind of the step whose choice it changes: `submitted` before the
+   confirmation, `follow_up_saved` after it. So a confirmation reads it as it reads any form, also after a
+   rollback to earlier code, and the schema stays. A kind of its own would read better and needs a rebuild of
+   `consent_event`; it can come with the next migration that needs one.
+7. *The choice after a restore.* It needs no ledger row, because it ends with its entry. Step 1 of decision 10
+   also exports which entries have a standing choice or answers (ids and yes or no, never an answer); after step 4 every
+   restored choice or answer that is not in the export goes, with an event of its own on the channel `system`.
+   Naming what stands, not what was withdrawn, also covers a choice that a re-join dropped, and an incomplete
+   export errs towards withdrawal. The export's format is version 2; version 1 is refused.
+8. *One day for an unsubscribed entry.* The daily cleanup (03:17 UTC) deletes it at its first run after that day,
+   so after less than two days while the cleanup runs. The hash-only ledger row stays 8 days from the latest
+   unsubscribe and goes with the next cleanup, and Time Travel keeps a deleted row for 7 more days: at most about 16
+   days in total. The proof of consent goes with the entry (MW-Q16). The links in the mails outlive it: a genuine
+   link whose entry is gone gets 200 with `already-deleted`, never "unsubscribed", because its person may have
+   joined again under a new entry. That entry stays: a mail client's one-click unsubscribe on an old mail gets the
+   200 it needs and does not end the new sign-up. The page tells the reader to use the newest mail; a mail client
+   shows nothing. The Worker cannot do better, because the link holds only the old entry's id. Time Travel keeps
+   the deleted entry, its address encrypted, for 7 more days; the page says so. The ledger row
+   outlives every restore point that still holds the entry, so a restore ends it again and the cleanup in step 5 deletes it.
 
 ## ADR-043: Brand registry and brand-bearing wire identifiers
 
