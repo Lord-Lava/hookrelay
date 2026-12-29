@@ -15,7 +15,8 @@ section 3). It gives only the reason for the start decision and the load of game
   maintainer on 2026-12-29 (UTC), before slot 1 ([decision](https://github.com/Lord-Lava/hookrelay/issues/251#issuecomment-8184640877))
   and registered in [staging-game-day.md, section 3](../operations/staging-game-day.md#3-session-setup).
 - **Not done in this session:** the move of `gd-owner` and `gd-member` to the synthetic test mailbox, and email
-  step 5. Both belong to the maintainer and come before the game day.
+  step 5. The maintainer did both later that day, after the trial
+  ([email record, section 6](email-staging.md)).
 
 ## 1. Session
 

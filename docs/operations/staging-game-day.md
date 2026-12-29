@@ -1445,7 +1445,8 @@ organization), not measured:
 
 Each further active key of a tenant costs one more email, because `rekey` revokes them all. The load trial of
 2026-12-29 left two keys too many, one each on `gd-tenant-a` and `gd-tenant-b` (`R9.2-LT2-REKEY-RACE`): with them the
-re-keying would cost 15. The maintainer revokes both on the day before the game day: OLD_KEYS_REVOKED_MISSING_GD4.
+re-keying would cost 15. The maintainer revoked both on 2026-12-29
+by 12:38:25Z; each of the four active organizations then had exactly one active key, so 13 applies.
 
 Consequences: **a second re-keying on the same UTC day goes over 20**, whether it belongs to the load trial or to
 the game day. A re-keying with S-A4 and S-A5 on the same day uses exactly 20, and the cleanup would come on top.
