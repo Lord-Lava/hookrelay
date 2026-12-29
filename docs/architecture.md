@@ -1814,7 +1814,7 @@ ms for odd steps). `RetryPolicyPropertiesTest`: a 1 s step fails startup (before
 
 ### Amendment: a larger start margin (staging game day 3, defect R9.2-GD3-C5A-GAPS, 2026-12-29)
 
-**Status.** Proposed with the fix. Supersedes the size of the margin (one second) of the amendment of
+**Status.** Accepted (maintainer, 2026-12-29). Supersedes the size of the margin (one second) of the amendment of
 2026-12-15; everything else there stays.
 
 **Context.** Game day 3's phase a (v0.4.1) had 27 retry gaps outside D-04 of C5a's class `other`:
