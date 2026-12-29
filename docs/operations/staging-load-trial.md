@@ -3,12 +3,17 @@
 A short trial on staging that shows which event rate the small host can carry for a long time. The
 maintainer uses it to choose the load of the next game day before that game day starts.
 
-**State (2026-12-29).** The next trial runs on **v0.4.4** (N-1 v0.4.3) and has not run yet. The
-trial has run once, on 2026-12-28 with v0.4.3
-([LOAD_TRIAL_2026-12-28.md](../verification/LOAD_TRIAL_2026-12-28.md)). Level 20 passed part 1. Part 2 at level 20 had
-one counted retry gap, so the start gate (PD-7) is closed and the game day does not start on v0.4.3. Part 2 at
-level 15, run only to learn, had none and does not open the gate. v0.4.4 has a change for the
-defect `R9.2-GD3-C5A-GAPS`, so this trial is run again on it. The maintainer has not decided the load.
+**State (2026-12-29).** The trial has run twice.
+
+- **2026-12-29, v0.4.4** ([LOAD_TRIAL_2026-12-29.md](../verification/LOAD_TRIAL_2026-12-29.md)): level 20 passed part 1,
+  and part 2 at level 20 had no retry gap outside, so the start gate (PD-7) is open for v0.4.4. The
+  maintainer decided 20 events per second for game day 4 on that day
+  ([decision](https://github.com/Lord-Lava/hookrelay/issues/251#issuecomment-8184640877)).
+- **2026-12-28, v0.4.3** ([LOAD_TRIAL_2026-12-28.md](../verification/LOAD_TRIAL_2026-12-28.md)): level 20 passed part 1.
+  Part 2 at level 20 had one counted retry gap and closed the gate; level 15, run only to learn, had none.
+  v0.4.4 has a change for that defect, `R9.2-GD3-C5A-GAPS`.
+
+The text below names v0.4.4 as the candidate. A later candidate needs its own trial.
 
 It uses the environment of [staging-deployment.md](staging-deployment.md), the helpers of
 [staging-game-day.md, section 3](staging-game-day.md#3-session-setup), and no new script.
@@ -223,7 +228,7 @@ applies to the file.
 **Time:** about 3 hours when level 20 passes: 30 minutes of preparation, 55 for part 1, 15 of pause, 15 for
 part 2, up to 50 until the last retry is done, and 15 to collect the values. Each lower level adds about 70
 minutes. These are the durations of the steps. The session of 2026-12-28 took from 16:36 to 20:57 UTC, with a
-wait for CPU credits and part 2 at level 15.
+wait for CPU credits and part 2 at level 15. On 2026-12-29 the load ran from 09:29 to 11:32 UTC.
 
 **Close:** receiver `ok`, generators ended, then the checks of
 [staging-game-day.md, section 11](staging-game-day.md#11-cleanup) for the end of a session, and

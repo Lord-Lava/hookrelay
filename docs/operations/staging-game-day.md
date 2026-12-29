@@ -11,16 +11,15 @@ and how the evidence file `docs/verification/GAME_DAY_<date>.md` is written from
 [template](../verification/game-day-template.md).
 
 **Status (2026-12-29): game day 4 has not run. Its candidate is v0.4.4, its N-1 v0.4.3** ("Game day 4" below:
-preconditions). The load trial ran once,
-on 2026-12-28 with v0.4.3 ([LOAD_TRIAL_2026-12-28.md](../verification/LOAD_TRIAL_2026-12-28.md)): 20 events per
-second passed part 1, but one retry gap closed the start gate (PD-7), so the game day does not start on v0.4.3.
-v0.4.4 has a change for `R9.2-GD3-C5A-GAPS` that has not been tried on staging. It needs a new load trial that
-opens the gate (precondition 10).
+preconditions). The load trial ran on 2026-12-29 with v0.4.4
+([LOAD_TRIAL_2026-12-29.md](../verification/LOAD_TRIAL_2026-12-29.md)): 20 events per second passed part 1, and part 2
+opened the start gate (PD-7; precondition 10). The first trial, on 2026-12-28 with v0.4.3
+([LOAD_TRIAL_2026-12-28.md](../verification/LOAD_TRIAL_2026-12-28.md)), had one retry gap that closed it.
 The exercises are named GD-1 to GD-7 in every
 run; "GD-4" is always the restore exercise, never the fourth game day. The maintainer accepted eight
 decisions for it on 2026-12-28 (PD-1 to PD-8): sections 1 to 13 state them as rules, and
-[section 14](#14-decisions-for-game-day-4-accepted) gives the reasons. The load itself is registered only after the load
-trial (PD-5); the maintainer has not decided it yet. Game day 3
+[section 14](#14-decisions-for-game-day-4-accepted) gives the reasons. The load is registered in section 3
+(PD-5). Game day 3
 ran on 2026-12-26 and 27 with v0.4.1 under P11 and failed: criteria 1 (`R9.2-GD3-GD1-POOL`), 5
 (`R9.2-GD3-C5A-GAPS`), 9 (unfixed blocking deviation `R9.2-V12` / `R9.2-GD3-GA2-ADMIN-URL`; log
 attested and signed under P4) and 13 (open defects) failed; criteria 2, 3, 4, 6, 7 (Option A,
@@ -53,8 +52,8 @@ P7 and P11 are unchanged, and the earlier records keep their verdicts.
 **Game day 4.** The candidate is **v0.4.4** (`3b8dbb86382c324a909077b69c906515773b61af`, the commit its
 annotated tag points to). It contains v0.4.3's fixes for most of game day 3's defects
 ([v0.4.3's notes](../release-notes/v0.4.3.md)) and a change of the retry delays for `R9.2-GD3-C5A-GAPS`
-([its own notes](../release-notes/v0.4.4.md)), which has **not** been tried on staging. Its N-1, the rollback release
-of GD-6, is **v0.4.3** (`65194f8df59c4786439733ace07385b94a91750b`), the release staging runs since the load trial.
+([its own notes](../release-notes/v0.4.4.md)), tried on staging only in the load trial of 2026-12-29. Its N-1, the rollback release
+of GD-6, is **v0.4.3** (`65194f8df59c4786439733ace07385b94a91750b`). Staging runs v0.4.4 since 2026-12-29.
 The host stays as it is: `Standard_B2s_v2`
 (P3) and a Standard SSD data disk of 500 IOPS, without a paid upgrade (maintainer, 2026-12-27). The
 preconditions, each recorded in the evidence file before slot 1:
@@ -81,8 +80,9 @@ preconditions, each recorded in the evidence file before slot 1:
    Step 5 sends 4 emails: the invitation, one notice that the member joined and two about the removal. They
    count against staging's 20 per UTC day (section 6, "Emails per UTC day").
 
-   If one of them fails, the game day does not start.
-4. **The upgrade.** The staging host, deployed with v0.4.3 since the load trial, is upgraded as
+   If one of them fails, the game day does not start. The results on v0.4.4 are in
+   [email-staging.md, section 6](../verification/email-staging.md#6-re-check-on-v044-for-game-day-4).
+4. **The upgrade.** The staging host, deployed with v0.4.3 since the first load trial, is upgraded as
    [From v0.4.3 to v0.4.4](staging-deployment.md#from-v043-to-v044) says, steps 1 to 5. v0.4.4's
    [release notes](../release-notes/v0.4.4.md) have no mandatory step for a host on v0.4.3.
    `scripts/deploy-staging.sh --recheck 13` then prints `SECTION 13: ALL PASS` (20
@@ -141,10 +141,11 @@ preconditions, each recorded in the evidence file before slot 1:
 
     The trial's numbers are not evidence for any criterion.
 
-    *State (2026-12-29): not met.* The trial of 2026-12-28 on v0.4.3
-    ([LOAD_TRIAL_2026-12-28.md](../verification/LOAD_TRIAL_2026-12-28.md)) passed part 1 at 20 events per second. Part 2
-    at that level had `counted_outside` `1` and `verdict_from_export` `FAIL`, so the gate is closed. The load is
-    not registered. v0.4.4 needs its own trial, which has not run.
+    *State (2026-12-29): met.* The maintainer registered 20 events per second on 2026-12-29
+    ([decision](https://github.com/Lord-Lava/hookrelay/issues/251#issuecomment-8184640877); section 3). The trial of 2026-12-29 on v0.4.4
+    ([LOAD_TRIAL_2026-12-29.md](../verification/LOAD_TRIAL_2026-12-29.md)) passed part 1 at 20 events per second. Part 2
+    at that level had `counted_outside` `0`, `verdict_from_export` `PASS if V1 and V3 hold`, and V1 and V3 hold,
+    so the gate is open.
 11. **Game day 3's hold level (PD-1): done.** Read on 2026-12-28 at 16:07:36Z: `samples 120`, `S 1.05`, `H 41`.
     `H` is above 20 rows, so the cap would have applied to game day 3 and its level would have been `S`. The
     condition of PD-1 is met ([record](../verification/LOAD_TRIAL_2026-12-28.md); the trial's own steady state
@@ -720,7 +721,7 @@ a path) and indexes the value's SHA-256 digests for the hygiene check.
 |---|---|---|
 | `gd-browser.py sign-in-owner`, `sign-in-member` | the test accounts' sign-ins (staging-deployment.md section 15; G-A1's sign-in in GD-4 step 9 prints the `gd-tenant-*` organizations it sees); the console loop's cookie "with an editor" (section 8) | reads the user's address and password; writes `state-<user>` (browser storage) and, for `gd-owner`, `cookie-gd-owner` |
 | `gd-values.py push-cookie` | `editor /run/hr-gameday/console.curlrc` (section 8) | `cookie-gd-owner` to the receiver's `console.curlrc` (0600), through the SSH pipe |
-| `gd-browser.py rekey [--tenant T]...` | section 20's re-keying in the dashboard: each tenant's keys revoked, one created and "pasted" | writes `key-a` to `key-d` (the superseded files deleted) |
+| `gd-browser.py rekey [--tenant T]...` | section 20's re-keying in the dashboard: each tenant's keys revoked, one created and "pasted"; it may print `0 revoked`, see "Re-keying" below | writes `key-a` to `key-d` (the superseded files deleted) |
 | `gd-values.py push-keys [--tenant T]...` | section 20's `read -rs` loop on the receiver | `key-T` to `/run/hr-gameday/key-T` and `hdr-T`, through the SSH pipe; prints `key-T on hr-staging-receiver: 65 bytes` |
 | `gd-values.py rotate-endpoint-secrets [--endpoint NAME]...` | section 20's rotation of each endpoint's signing secret (`POST /v1/endpoints/{id}/rotate-secret`) and the re-created `endpoint-<name>` files | reads `key-T`; writes `secret-<name>` locally and on the receiver, with `endpoint-<name>`; HTTPS with verification, no redirect followed |
 | `gd-browser.py sa1-new-sign-in` | S-A1's "a new sign-in after the start" | reads `gd-owner`'s address and password; keeps nothing |
@@ -734,6 +735,12 @@ a path) and indexes the value's SHA-256 digests for the hygiene check.
 | `gd-browser.py deactivate --organization gd-tenant-a --organization gd-tenant-b --organization gd-tenant-c`, `delete-account-member`, `delete-account-owner`, `gd-keycloak.py kcadm -- get users -r hookrelay -q username=gd-` | section 11's cleanup | as above |
 | `gd-hygiene.py PATH...` | section 10's hygiene grep, for the file-captured values | scans the values log, the evidence drafts and the transcript export for every captured value (superseded ones included) by digest; exit 1 names the value, never shows it |
 | `gd-values.py delete --all` | section 11's deletion of the file-captured values | prints the number of files deleted and `remaining: none` |
+
+**Re-keying: `0 revoked, 1 created` is not a stop.** The script can count a tenant's old keys before the page shows
+them (`R9.2-LT2-REKEY-RACE`, section 10; it happened for two tenants in the load trial of 2026-12-29). The new key is
+then the one in use, and the old one stays active beside it. Record the line and go on. Do not run `rekey` again for
+it: each run sends emails (section 6). No exercise counts a tenant's keys, and the deactivation at the cleanup revokes
+every key of the organization. Another failure of `rekey` stays a stop, as below.
 
 Order at a session start after a deallocation: `sign-in-owner`, `push-cookie`, `rekey`, `push-keys`,
 `rotate-endpoint-secrets`, then section 3's workstation step that copies `key-a` from the receiver to
@@ -1067,8 +1074,9 @@ D) check it again.
 **Registered load (PD-5, 2026-12-28).** The ingest rate is `L` events per second, `L / 2` to tenant A and
 `L / 2` to tenant B. `L` is the highest of 20, 15 and 10 that passes the load trial.
 
-> **`L` = `<TO BE REGISTERED after the load trial: 20, 15 or 10>`**, decided by the maintainer on
-> `<date, link>`. Slot 1 does not start while this line has no value.
+> **`L` = `20`**, 10 per tenant, decided by the maintainer on 2026-12-29 (UTC), before slot 1
+> ([decision](https://github.com/Lord-Lava/hookrelay/issues/251#issuecomment-8184640877)). Reason: the load
+> trial of 2026-12-29 on v0.4.4 ([record](../verification/LOAD_TRIAL_2026-12-29.md)).
 
 The value is set before slot 1 because of the trial alone, and never changed after a result of the game day
 is known. Game days 1 to 3 had 20 (the plan's default; R5.4 published no different beta target). With 15 or
@@ -1077,7 +1085,7 @@ rate. On the receiver, in **every** root shell that starts a generator below (GD
 GD-6 have fixed rates of their own, none above 10 per second in all):
 
 ```bash
-L=<registered load>
+L=20   # the registered load
 half=$(python3 -c 'import sys; load = int(sys.argv[1]); assert load in (20, 15, 10); print(load / 2)' "$L"); echo "L=$L, $half per tenant"
 ```
 
@@ -1429,6 +1437,10 @@ organization), not measured:
 | S-A4: invitation, joined, role changed (two), removed (two) | 6 |
 | S-A5: organization deactivated | 1 |
 | the cleanup after the last session: three deactivations, two account deletions | up to 5 |
+
+Each further active key of a tenant costs one more email, because `rekey` revokes them all. The load trial of
+2026-12-29 left two keys too many, one each on `gd-tenant-a` and `gd-tenant-b` (`R9.2-LT2-REKEY-RACE`): with them the
+re-keying would cost 15. The maintainer revokes both on the day before the game day: OLD_KEYS_REVOKED_MISSING_GD4.
 
 Consequences: **a second re-keying on the same UTC day goes over 20**, whether it belongs to the load trial or to
 the game day. A re-keying with S-A4 and S-A5 on the same day uses exactly 20, and the cleanup would come on top.
@@ -2911,11 +2923,12 @@ game day; that is possible only for the rules with a live trigger above: record 
   | R9.2-D2 | Caddy answers a body-less `503` without `Retry-After` once the backend's readiness fails, instead of the API's problem response (P2); GD-2's edge samples are its evidence | R8.3 | no (criterion 3 is judged at the backend listener) | fixed since v0.4.1; confirmed in game day 3's GD-2 (9,267 of 9,267 edge samples) |
   | R9.2-D3 | `restore-from-backup.md` gives no restore command and no repository script restores into a persisted volume or to a named restore point (P9, C7) | R8.5 / R8.6 | yes for GD-4 | fixed: pull request #97, merged 2026-12-12 (`restore-host.sh`, `restore-point.sh`, the runbook); first run on a host in game day 3's GD-4: PASS, with the restore point taken while the writers were stopped |
   | R9.2-GD2-SAMPLER | Found on game day 2 (2026-12-14, deviation R9.2-V-GD2-SAMPLER): the backend sampler of section 3 printed the next `== path` marker on the line of a health body without a line feed, so its parser reported the last response's status as `readiness=`, `liveness=none` and no metrics | R9.2 | no (game day 2 kept its independent observation) | fixed by the pull request that adds `scripts/test_game_day_sampler.py` (an `echo` after each body); re-run at the start of game day 3: the codes matched |
-  | R9.2-GD3-GD1-POOL | Game day 3, GD-1 after T1 and GD-3 phase b: requests queued on the project's rate-limit row behind slow commits and used up the connection pool; 8 and 115 answers `503` | R5 | yes for GD-1 | changed in v0.4.3 (pull request #234: the rate-limit write no longer waits for the disk, and readiness no longer needs a pooled connection; pull request #236: PostgreSQL writes less often); v0.4.3's notes say that some `503`s remain possible when the disk is at its limit. The load trial of 2026-12-28 had no refused request and no pool timeout at 20 events per second; it is not evidence for a criterion. Re-run: the next load trial, then GD-1 and GD-3 |
-  | R9.2-GD3-C5A-GAPS | Game day 3, GD-3 phase a: 27 retry gaps outside D-04 of class `other`; lateness p99 3.4 s | R3 | yes, for criterion 13, until a game day's GD-3 has no counted gap (PD-7, 2026-12-28; game day 3's record had it as not blocking) | **open**: changed in v0.4.4 (a larger start margin, ADR-018 amendment of 2026-12-29), not tried on staging; the load trial's part 2 is the start gate (precondition 10). On 2026-12-28 it had one counted gap at 20 events per second (class `other`, 1.308 s late) and closed the gate. Re-run: the load trial on v0.4.4, then GD-3 |
+  | R9.2-GD3-GD1-POOL | Game day 3, GD-1 after T1 and GD-3 phase b: requests queued on the project's rate-limit row behind slow commits and used up the connection pool; 8 and 115 answers `503` | R5 | yes for GD-1 | changed in v0.4.3 (pull request #234: the rate-limit write no longer waits for the disk, and readiness no longer needs a pooled connection; pull request #236: PostgreSQL writes less often); v0.4.3's notes say that some `503`s remain possible when the disk is at its limit. The load trials of 2026-12-28 (v0.4.3) and 2026-12-29 (v0.4.4) had no refused request and no pool timeout at 20 events per second; they are not evidence for a criterion. Re-run: GD-1 and GD-3 |
+  | R9.2-GD3-C5A-GAPS | Game day 3, GD-3 phase a: 27 retry gaps outside D-04 of class `other`; lateness p99 3.4 s | R3 | yes, for criterion 13, until a game day's GD-3 has no counted gap (PD-7, 2026-12-28; game day 3's record had it as not blocking) | **open**: changed in v0.4.4 (a larger start margin, ADR-018 amendment of 2026-12-29); the load trial's part 2 is the start gate (precondition 10). On 2026-12-28 (v0.4.3) it had one counted gap at 20 events per second (class `other`, 1.308 s late) and closed the gate; on 2026-12-29 (v0.4.4) it had none and opened it. A first retry that starts more than about 3 s late can still be outside. Re-run: GD-3 |
   | R9.2-GD3-GD4-RP-TIMEOUT | Game day 3, GD-4 step 4: `restore-point.sh` got no restore point in five attempts at 20 events per second, and writers were answered `503` | R8.5 | yes for GD-4 | fixed in v0.4.3 (pull request #236); not tried on staging. Re-run: GD-4 step 4 |
   | R9.2-GD3-GA2-ADMIN-URL | Game day 3, G-A2: the admin console sent its sign-in to the public host, where realm `master` is `404` | A.1 / R8.3a | yes for G-A2 | fixed in v0.4.3 (pull request #236), after that release's manual step (precondition 7); checked locally only. Re-run: G-A2 |
   | R9.2-GD3-SA4-SCRIPT | Game day 3, S-A4: `gd-browser.py sa4-remove` read the audit page before its rows were shown | R9.2 | no | fixed in v0.4.3 (pull request #236): it waits for the rows and for the not-found page. Re-run: S-A4 |
+  | R9.2-LT2-REKEY-RACE | Load trial of 2026-12-29: `gd-browser.py rekey` printed `0 revoked, 1 created` for two of four tenants. Most likely it counted the keys before the page showed them. The old key stays active: fewer emails that day, one more at the next re-keying | R9.2 | no (section 1, "Re-keying") | open: to be fixed after game day 4, which uses v0.4.4's scripts |
 
 ## 11. Cleanup
 
@@ -3086,9 +3099,9 @@ says what to record when the backend fetches no keys (section 8).
 | PD-2 | After GD-1's stop, GD-2 may start by rule; the stop and the FAIL stay | Accepted (maintainer, 2026-12-28) | RS-16 (section 1); GD-1, stop conditions |
 | PD-3 | At most three `restore-point.sh` commands; no automatic fallback | Accepted (maintainer, 2026-12-28) | RS-9 (section 1); GD-4 step 4 and stop conditions |
 | PD-4 | S-A4 is proved by this run's own audit entries, seen in the dashboard | Accepted (maintainer, 2026-12-28) | S-A4 (section 8) |
-| PD-5 | The load is registered after the load trial | Accepted (maintainer, 2026-12-28); the value is **to be registered** | section 3, "Registered load"; precondition 10 |
+| PD-5 | The load is registered after the load trial | Accepted (maintainer, 2026-12-28); the value, 20 events per second, was [decided on 2026-12-29](https://github.com/Lord-Lava/hookrelay/issues/251#issuecomment-8184640877) | section 3, "Registered load"; precondition 10 |
 | PD-6 | The email record of v0.4.1 counts in part; steps 3, 4, 5 and 9 are repeated | Accepted (maintainer, 2026-12-28) | precondition 3; P7 (section 2) |
-| PD-7 | `R9.2-GD3-C5A-GAPS`: the trial's whole C5a verdict is the start gate; the defect is blocking | Accepted (maintainer, 2026-12-28); the gate is **closed** for v0.4.3 since the trial of that day | precondition 10; section 10, defects |
+| PD-7 | `R9.2-GD3-C5A-GAPS`: the trial's whole C5a verdict is the start gate; the defect is blocking | Accepted (maintainer, 2026-12-28); the gate was closed for v0.4.3 by the trial of that day and is **open** for v0.4.4 since the trial of 2026-12-29 | precondition 10; section 10, defects |
 | PD-8 | `HookRelayDeadLetterAge` from old dead letters is the one named exception | Accepted (maintainer, 2026-12-28) | section 6 |
 
 **PD-1, why.** In game day 3 the backlog fell from 17,774 rows to 2 in about 85 s (bound 101.2 s). Then blips

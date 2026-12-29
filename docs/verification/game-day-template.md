@@ -260,7 +260,7 @@ and know of no ambiguity, missing step or changed step of the runbooks executed 
 | `R9.2-D2` | Caddy's body-less 503 without `Retry-After` once readiness fails; fixed since v0.4.1, confirmed in game day 3 (GD-2 edge samples of this run: `<distribution>`) | resolved | R8.3 | no (P2) | merged before v0.4.1 | `<GD-2>` |
 | `R9.2-D3` | no scripted real restore and no named-target restore (found in preparation) | high for GD-4 | R8.5 / R8.6 | yes for GD-4 | #97 (merged 2026-12-12) | game day 3 (PASS, writers stopped for the restore point); `<GD-4 run>` |
 | `R9.2-GD3-GD1-POOL` | `503`s when slow commits used up the connection pool (game day 3, GD-1 and GD-3) | high | R5 | yes for GD-1 | #234, #236 (v0.4.3) | `<GD-1, GD-3>` |
-| `R9.2-GD3-C5A-GAPS` | retry gaps outside D-04 of class `other` (game day 3, GD-3 phase a) | high | R3 | yes, until a GD-3 has no counted gap (PD-7) | changed in v0.4.4 (not tried on staging before the trial) | `<GD-3>` |
+| `R9.2-GD3-C5A-GAPS` | retry gaps outside D-04 of class `other` (game day 3, GD-3 phase a) | high | R3 | yes, until a GD-3 has no counted gap (PD-7) | changed in v0.4.4; the load trial of 2026-12-29 had no gap outside (not evidence) | `<GD-3>` |
 | `R9.2-GD3-GD4-RP-TIMEOUT` | no restore point under load (game day 3, GD-4 step 4) | medium | R8.5 | yes for GD-4 | #236 (v0.4.3) | `<GD-4 step 4>` |
 | `R9.2-GD3-GA2-ADMIN-URL` | the admin console could not sign in through the SSH tunnel (game day 3, G-A2) | medium | A.1 / R8.3a | yes for G-A2 | #236 (v0.4.3), with v0.4.3's manual Keycloak step | `<G-A2>` |
 | `R9.2-GD3-SA4-SCRIPT` | the S-A4 script read the audit page too early (game day 3) | low | R9.2 | no | #236 (v0.4.3) | `<S-A4>` |
