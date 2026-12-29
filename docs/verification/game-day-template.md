@@ -264,6 +264,7 @@ and know of no ambiguity, missing step or changed step of the runbooks executed 
 | `R9.2-GD3-GD4-RP-TIMEOUT` | no restore point under load (game day 3, GD-4 step 4) | medium | R8.5 | yes for GD-4 | #236 (v0.4.3) | `<GD-4 step 4>` |
 | `R9.2-GD3-GA2-ADMIN-URL` | the admin console could not sign in through the SSH tunnel (game day 3, G-A2) | medium | A.1 / R8.3a | yes for G-A2 | #236 (v0.4.3), with v0.4.3's manual Keycloak step | `<G-A2>` |
 | `R9.2-GD3-SA4-SCRIPT` | the S-A4 script read the audit page too early (game day 3) | low | R9.2 | no | #236 (v0.4.3) | `<S-A4>` |
+| `R9.2-LT2-REKEY-RACE` | `gd-browser.py rekey` can print `0 revoked, 1 created` although an old key is active (load trial of 2026-12-29); in this run: `<the four lines>` | low | R9.2 | no (staging-game-day.md, section 1, "Re-keying") | open: after game day 4 | |
 | `R9.2-D<n>` | | | | | | |
 
 ## 9. Not executed or not measured

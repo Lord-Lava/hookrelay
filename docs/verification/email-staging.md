@@ -66,4 +66,4 @@ and 9 come from the operator's report of `2026-12-29` ([load trial](LOAD_TRIAL_2
 | **3** | The new key is rendered on unlock | **PASS** | `render-secrets: rendered resend-api-key` (name only), `2026-12-29T09:22:39Z` |
 | **4** | Egress check and probe from the upgrade | **PASS** | `verify-egress: every expectation met` and `api.resend.com:443: connected`, in the upgrade that ended at `2026-12-29T09:25:41Z` |
 | **5** | One invitation to `gd-tenant-c`: delivered; `spf`, `dkim`, `dmarc`; link; accepted once; member removed | EMAIL_STEP5_MISSING_GD4 | EMAIL_STEP5_MISSING_GD4 |
-| **9** | Backend log hygiene, counts only | **PASS** | `0` email addresses, `0` `#token=`, `0` Resend keys, by `2026-12-29T09:27:27Z` |
+| **9** | Backend log hygiene, counts only | **PASS** | `0` email addresses, `0` `#token=`, `0` Resend keys, by `2026-12-29T09:27:27Z`. Before step 5, so without the invitation's log lines |

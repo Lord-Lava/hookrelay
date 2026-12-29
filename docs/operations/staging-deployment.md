@@ -1089,6 +1089,8 @@ Then came the test users and the tenants (sections 15 and 20) and the load trial
 
 #### From v0.4.3 to v0.4.4
 
+**Done on staging on 2026-12-29** ([record](../verification/LOAD_TRIAL_2026-12-29.md#1-session)); not repeated for game day 4.
+
 After the load trial of 2026-12-28 (v0.4.3). What the [release notes](../release-notes/v0.4.4.md) ask of a host on v0.4.3, and
 what else changes:
 
@@ -1537,8 +1539,8 @@ create a new one (paste it as above), and rotate each endpoint's signing secret,
 `GET /v1/endpoints`). Record the re-keying in the evidence file.
 
 **The state since 2026-12-28.** The database holds two sets of these four organizations: game day 3's, which are
-deactivated, and the load trial's, which are active, with their projects, keys and five endpoints. The next load
-trial and the game day use the active set and only re-key it. **Do not create a third set:** GD-4 step 0 of the
+deactivated, and the first load trial's, which are active, with their projects, keys and five endpoints. The load
+trial of 2026-12-29 used the active set and game day 4 uses it too; each session only re-keys it. **Do not create a third set:** GD-4 step 0 of the
 game day expects each name exactly twice. The endpoints exist too: of the endpoint block below run only its first
 three lines (`cd`, `API`, `R`), never `create`, and then the acceptance check.
 

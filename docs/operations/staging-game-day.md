@@ -52,8 +52,8 @@ P7 and P11 are unchanged, and the earlier records keep their verdicts.
 **Game day 4.** The candidate is **v0.4.4** (`3b8dbb86382c324a909077b69c906515773b61af`, the commit its
 annotated tag points to). It contains v0.4.3's fixes for most of game day 3's defects
 ([v0.4.3's notes](../release-notes/v0.4.3.md)) and a change of the retry delays for `R9.2-GD3-C5A-GAPS`
-([its own notes](../release-notes/v0.4.4.md)), tried on staging only in the load trial of 2026-12-29. Its N-1, the rollback release
-of GD-6, is **v0.4.3** (`65194f8df59c4786439733ace07385b94a91750b`). Staging runs v0.4.4 since 2026-12-29.
+([its own notes](../release-notes/v0.4.4.md)), tried on staging only in the load trial of 2026-12-29. Its N-1,
+the rollback release of GD-6, is **v0.4.3** (`65194f8df59c4786439733ace07385b94a91750b`). Staging runs v0.4.4 since 2026-12-29.
 The host stays as it is: `Standard_B2s_v2`
 (P3) and a Standard SSD data disk of 500 IOPS, without a paid upgrade (maintainer, 2026-12-27). The
 preconditions, each recorded in the evidence file before slot 1:
@@ -87,6 +87,11 @@ preconditions, each recorded in the evidence file before slot 1:
    [release notes](../release-notes/v0.4.4.md) have no mandatory step for a host on v0.4.3.
    `scripts/deploy-staging.sh --recheck 13` then prints `SECTION 13: ALL PASS` (20
    checks). The evidence file records each step with its UTC time.
+
+   *State (2026-12-29): done; do not run `--upgrade` again.* The upgrade ended at 09:25:41Z and `--recheck 13` printed
+   `SECTION 13: ALL PASS` (20 checks) at 09:26:23Z, before the load trial
+   ([record, section 1](../verification/LOAD_TRIAL_2026-12-29.md#1-session)). The evidence file links that record. A game-day
+   session starts and unlocks the host on v0.4.4.
 5. The offline rehearsal of the stop path (GD-1, before slot 3) passes on the receiver with v0.4.4's
    checkout. It stays required for every run: GD-1 does not start without it.
 6. The maintainer's written authorisation of the delegated operator (P4 as amended, section 1),
@@ -119,12 +124,12 @@ preconditions, each recorded in the evidence file before slot 1:
    item 3). They are not deleted and recreated: HookRelay ties a member to the Keycloak user's ID, so a new
    `gd-owner` would not see the four organizations. The deactivated organizations are not reactivated: a
    reactivated one would bring game day 3's endpoints, dead letters and audit entries into this run.
-9. **What game day 3 and the load trial left on the host**, known and expected:
+9. **What game day 3 and the load trials left on the host**, known and expected:
 
    | Left over | Consequence for this run |
    |---|---|
    | the four deactivated organizations with nine endpoints (`c-hold-1` to `c-hold-4` disabled) and no active API key | `organizations` holds each `gd-tenant-*` name twice (GD-4 step 0); GD-6's re-encryption also counts the nine old endpoints; `gd-owner` sees only the new organizations |
-   | the load trial's four active organizations with five endpoints, its events and deliveries, all in a final state, and its raw files on both hosts | the tenants of this run (precondition 8). Queries over the whole database count its rows too |
+   | the four active organizations with five endpoints, created for the first load trial, the events and deliveries of both trials, all in a final state, and their raw files on both hosts | the tenants of this run (precondition 8). Queries over the whole database count their rows too |
    | about 1,200 dead letters in the old organizations, and about 1,200 of game day 2 (the load trial counted 2,419 older than one day) | `HookRelayDeadLetterAge` (`info`, older than one day) is expected to be `firing` from the first session on: section 6 names it as the one exception (PD-8). SQL counts without a start time include them |
    | the restored volume `hookrelay-prod_postgres_data-20261227T090556Z`, which `HOOKRELAY_PG_VOLUME` names | it is GD-4's **starting** volume; the volume `hookrelay-prod_postgres_data` no longer exists |
    | the database cluster on timeline 2, and the used restore point name `gd4-tb` | GD-4 lands on timeline 3 and uses the new name `gd4-tb-r2` |
@@ -738,7 +743,7 @@ a path) and indexes the value's SHA-256 digests for the hygiene check.
 
 **Re-keying: `0 revoked, 1 created` is not a stop.** The script can count a tenant's old keys before the page shows
 them (`R9.2-LT2-REKEY-RACE`, section 10; it happened for two tenants in the load trial of 2026-12-29). The new key is
-then the one in use, and the old one stays active beside it. Record the line and go on. Do not run `rekey` again for
+then the one in use, and the old one stays active beside it. Record the line as a non-blocking deviation and go on. Do not run `rekey` again for
 it: each run sends emails (section 6). No exercise counts a tenant's keys, and the deactivation at the cleanup revokes
 every key of the organization. Another failure of `rekey` stays a stop, as below.
 
@@ -1466,7 +1471,7 @@ compose exec -T rabbitmq rabbitmqctl list_queues name messages </dev/null
 export_window baseline <baseline start UTC>
 ```
 
-The first three queries count the whole database, the rows of game day 3 and of the load trial included;
+The first three queries count the whole database, the rows of game day 3 and of the load trials included;
 the two with the start time are the baseline's `LEASE_EXPIRED` and dead letters.
 
 Workstation: `python3 "$GD_LOCAL/gd-prom.py" steady <baseline start> <baseline end>` gives C1's
@@ -3092,6 +3097,10 @@ Three texts of sections 1 to 13 also changed on 2026-12-28, because of what game
 bound changed. The baseline's `LEASE_EXPIRED` and dead letters are counted from the baseline's start, not
 over the whole database (section 6). GD-4 step 0 expects each organization name twice (section 1). S-A1
 says what to record when the backend fetches no keys (section 8).
+
+One rule was added on 2026-12-29, before slot 1, because of what the load trial of that day showed: `0 revoked, 1
+created` from `gd-browser.py rekey` is recorded and is not a stop (section 1, "Re-keying"). Before, no text said what to do
+with that line. No criterion, bound, order or exercise changed.
 
 | ID | Decision | Status | In force in |
 |---|---|---|---|
