@@ -1411,7 +1411,9 @@ deleted by SQL.
 | 9 | GD-7, then the GD-5 synthetic triggers | 60 min |
 | 10 | G-A4 summary, evidence, cleanup | 30 min |
 
-A day is about 10 hours plus credit pauses; split it after slot 5 or slot 7. A session that starts
+A day is about 10 hours plus credit pauses; split it after slot 5 or slot 7. For game day 4 the
+maintainer decided on 2026-12-29 to run it as one session without a split, if it starts early enough on its
+UTC day; if it runs late, this split applies again. No exercise, order, length or criterion changes. A session that starts
 from a deallocated VM begins with the unlock; `HookRelayHostLocked` cannot fire live there, because
 no node exporter runs to scrape the host state (ADR-040; section 9). G-A4 runs throughout
 (`resources.log`).
