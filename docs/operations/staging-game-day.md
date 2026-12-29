@@ -50,7 +50,7 @@ Production defaults do not change. Phases b and c keep their injections and tena
 second, from a second generator; phase c's drain starts smaller. Every other criterion, bound, C3,
 P7 and P11 are unchanged, and the earlier records keep their verdicts.
 
-**Game day 4.** The candidate is **v0.4.4** (`TAG_COMMIT_MISSING_V044`, the commit its
+**Game day 4.** The candidate is **v0.4.4** (`3b8dbb86382c324a909077b69c906515773b61af`, the commit its
 annotated tag points to). It contains v0.4.3's fixes for most of game day 3's defects
 ([v0.4.3's notes](../release-notes/v0.4.3.md)) and a change of the retry delays for `R9.2-GD3-C5A-GAPS`
 ([its own notes](../release-notes/v0.4.4.md)), which has **not** been tried on staging. Its N-1, the rollback release

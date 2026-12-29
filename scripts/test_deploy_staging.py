@@ -23,7 +23,7 @@ V040 = 'f890e6faef2fa1ca288ef735437facb7d923c0c1'
 V041 = '3a9a89e4cfa2caef36c472343b0e2232d67812ef'
 V042 = 'bc62781cbc9cf780bc4aefd88d66924824995280'
 V043 = '65194f8df59c4786439733ace07385b94a91750b'
-V044 = 'TAG_COMMIT_MISSING_V044'
+V044 = '3b8dbb86382c324a909077b69c906515773b61af'
 
 # The setting names of deploy/.env.prod.example at every candidate of the runner's table (v0.3.0,
 # v0.3.1 and v0.3.2: the same 38, in the same order). The runner reads the example at the candidate's

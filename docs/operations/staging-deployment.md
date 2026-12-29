@@ -244,7 +244,7 @@ full commit its annotated tag points to:
 | v0.4.1 | `3a9a89e4cfa2caef36c472343b0e2232d67812ef` | game day 3's candidate: the commit its annotated tag points to |
 | v0.4.2 | `bc62781cbc9cf780bc4aefd88d66924824995280` | the commit its annotated tag points to. Staging never ran it: `--upgrade` moves v0.4.1 to v0.4.3 directly |
 | v0.4.3 | `65194f8df59c4786439733ace07385b94a91750b` | N-1 of game day 4: the commit its annotated tag points to. The load trial of 2026-12-28 ran on it and closed the start gate, so the game day does not start on it ([record](../verification/LOAD_TRIAL_2026-12-28.md)) |
-| v0.4.4 | `TAG_COMMIT_MISSING_V044` | candidate of the next load trial and of game day 4: the commit its annotated tag points to. The runner refuses the entry while it has no commit |
+| v0.4.4 | `3b8dbb86382c324a909077b69c906515773b61af` | candidate of the next load trial and of game day 4: the commit its annotated tag points to. The runner refuses the entry while it has no commit |
 
 It refuses an `RC` or `N1` outside the table, an `N1` other than the entry right before `RC`, and a
 tag that GitHub resolves to another commit than its entry (the tag-move protection: sections 3 and

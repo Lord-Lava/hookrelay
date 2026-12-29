@@ -59,7 +59,7 @@ readonly RELEASE_TABLE=(
   v0.4.1=3a9a89e4cfa2caef36c472343b0e2232d67812ef
   v0.4.2=bc62781cbc9cf780bc4aefd88d66924824995280
   v0.4.3=65194f8df59c4786439733ace07385b94a91750b
-  v0.4.4=TAG_COMMIT_MISSING_V044
+  v0.4.4=3b8dbb86382c324a909077b69c906515773b61af
 )
 # The checkpoints that belong to one candidate (its assets, checkout, environment file, receiver and
 # deployment); every other section's result carries over to a later candidate.
