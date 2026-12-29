@@ -10,11 +10,12 @@ R9.1 hand to staging (S-A1 to S-A5 on the Compose stack and G-A1 to G-A4,
 and how the evidence file `docs/verification/GAME_DAY_<date>.md` is written from the
 [template](../verification/game-day-template.md).
 
-**Status (2026-12-29): game day 4 has not run, and it does not start on v0.4.3.** The load trial ran once,
+**Status (2026-12-29): game day 4 has not run. Its candidate is v0.4.4, its N-1 v0.4.3** ("Game day 4" below:
+preconditions). The load trial ran once,
 on 2026-12-28 with v0.4.3 ([LOAD_TRIAL_2026-12-28.md](../verification/LOAD_TRIAL_2026-12-28.md)): 20 events per
-second passed part 1, but one retry gap closed the start gate (PD-7). `R9.2-GD3-C5A-GAPS` is fixed first, in a
-new release with a new trial. Until a reviewed change names that release, the texts below keep the planned
-pair, candidate **v0.4.3** and N-1 **v0.4.2** ("Game day 4" below: preconditions).
+second passed part 1, but one retry gap closed the start gate (PD-7), so the game day does not start on v0.4.3.
+v0.4.4 has a change for `R9.2-GD3-C5A-GAPS` that has not been tried on staging. It needs a new load trial that
+opens the gate (precondition 10).
 The exercises are named GD-1 to GD-7 in every
 run; "GD-4" is always the restore exercise, never the fourth game day. The maintainer accepted eight
 decisions for it on 2026-12-28 (PD-1 to PD-8): sections 1 to 13 state them as rules, and
@@ -49,25 +50,25 @@ Production defaults do not change. Phases b and c keep their injections and tena
 second, from a second generator; phase c's drain starts smaller. Every other criterion, bound, C3,
 P7 and P11 are unchanged, and the earlier records keep their verdicts.
 
-**Game day 4.** The planned candidate, on which the game day does not start (precondition 10), is
-**v0.4.3** (`65194f8df59c4786439733ace07385b94a91750b`, the commit its
-annotated tag points to), with fixes for most of game day 3's defects; its
-[release notes](../release-notes/v0.4.3.md) say which, and that none of them has been tried on staging.
-`R9.2-GD3-C5A-GAPS` is **not** fixed. Its N-1, the rollback release of GD-6, is **v0.4.2**
-(`bc62781cbc9cf780bc4aefd88d66924824995280`), which staging never ran. The host stays as it is: `Standard_B2s_v2`
+**Game day 4.** The candidate is **v0.4.4** (`3b8dbb86382c324a909077b69c906515773b61af`, the commit its
+annotated tag points to). It contains v0.4.3's fixes for most of game day 3's defects
+([v0.4.3's notes](../release-notes/v0.4.3.md)) and a change of the retry delays for `R9.2-GD3-C5A-GAPS`
+([its own notes](../release-notes/v0.4.4.md)), which has **not** been tried on staging. Its N-1, the rollback release
+of GD-6, is **v0.4.3** (`65194f8df59c4786439733ace07385b94a91750b`), the release staging runs since the load trial.
+The host stays as it is: `Standard_B2s_v2`
 (P3) and a Standard SSD data disk of 500 IOPS, without a paid upgrade (maintainer, 2026-12-27). The
 preconditions, each recorded in the evidence file before slot 1:
 
 1. **The release table.** The runner's pinned table
-   ([staging-deployment.md, The release table](staging-deployment.md#the-release-table)) has v0.4.2 and
-   v0.4.3 as its last two entries. The maintainer confirms both against the pushed tags:
-   `git rev-parse 'v0.4.2^{commit}'` and `git rev-parse 'v0.4.3^{commit}'` print the two commits above.
-2. v0.4.3's GitHub release is published with its digest assets, and the release run of its tag push
+   ([staging-deployment.md, The release table](staging-deployment.md#the-release-table)) has v0.4.3 and
+   v0.4.4 as its last two entries. The maintainer confirms both against the pushed tags:
+   `git rev-parse 'v0.4.3^{commit}'` and `git rev-parse 'v0.4.4^{commit}'` print the two commits above.
+2. v0.4.4's GitHub release is published with its digest assets, and the release run of its tag push
    succeeded (staging-deployment.md, section 3).
 3. **Staging email (P7 as amended; PD-6).** EMAIL_PLAN.md E7 steps 1 to 10 passed on staging with v0.4.1
    ([email-staging.md](../verification/email-staging.md), 2026-12-14 to 26). Since then the release
    changed and the backend's Resend key was replaced (game day 3's record, section 1). That record counts
-   for steps 1, 2, 6, 7, 8 and 10. The others are repeated on v0.4.3 before slot 1, and the results are added
+   for steps 1, 2, 6, 7, 8 and 10. The others are repeated on the candidate, v0.4.4, before slot 1, and the results are added
    to `email-staging.md` with date and release:
    - step 3: the new key is rendered (`render-secrets: rendered resend-api-key`, a name only);
    - step 4: the egress check and the probe of `api.resend.com:443`, from the output of the upgrade
@@ -77,13 +78,16 @@ preconditions, each recorded in the evidence file before slot 1:
      accepted once. Then `gd-owner` removes the member;
    - step 9: the log check, counts only.
 
+   Step 5 sends 4 emails: the invitation, one notice that the member joined and two about the removal. They
+   count against staging's 20 per UTC day (section 6, "Emails per UTC day").
+
    If one of them fails, the game day does not start.
-4. **The upgrade.** The staging host, deployed with v0.4.1, is upgraded as
-   [From v0.4.1 to v0.4.3](staging-deployment.md#from-v041-to-v043) says, steps 1 to 6: they include the
-   mandatory steps of the [v0.4.2](../release-notes/v0.4.2.md) and [v0.4.3](../release-notes/v0.4.3.md)
-   release notes. `scripts/deploy-staging.sh --recheck 13` then prints `SECTION 13: ALL PASS` (20
+4. **The upgrade.** The staging host, deployed with v0.4.3 since the load trial, is upgraded as
+   [From v0.4.3 to v0.4.4](staging-deployment.md#from-v043-to-v044) says, steps 1 to 5. v0.4.4's
+   [release notes](../release-notes/v0.4.4.md) have no mandatory step for a host on v0.4.3.
+   `scripts/deploy-staging.sh --recheck 13` then prints `SECTION 13: ALL PASS` (20
    checks). The evidence file records each step with its UTC time.
-5. The offline rehearsal of the stop path (GD-1, before slot 3) passes on the receiver with v0.4.3's
+5. The offline rehearsal of the stop path (GD-1, before slot 3) passes on the receiver with v0.4.4's
    checkout. It stays required for every run: GD-1 does not start without it.
 6. The maintainer's written authorisation of the delegated operator (P4 as amended, section 1),
    and of a delegated conductor (P11; one authorisation may cover both roles), is recorded in the
@@ -93,36 +97,41 @@ preconditions, each recorded in the evidence file before slot 1:
    same message as the run's authorisation). All of it is new for this run: game day 3's authorisation
    covers only v0.4.1, and its run SSH key, Azure credential, mailbox credential, agent environment and
    host identity were revoked, deleted or rotated on 2026-12-27.
-7. **Keycloak, by hand, once after the upgrade:** `configure-realm.sh` with a temporary administrator
-   (step 5 of the upgrade; the runner does not do it). It gives realm `master` its frontend URL, without
-   which G-A2's admin console cannot sign in through the SSH tunnel (`R9.2-GD3-GA2-ADMIN-URL`). The
-   check on the host prints `http://localhost:8081/realms/master`:
+7. **Keycloak: realm `master` has its frontend URL.** Without it, G-A2's admin console cannot sign in through the
+   SSH tunnel (`R9.2-GD3-GA2-ADMIN-URL`). `configure-realm.sh` sets it, a step by hand that belongs to the
+   upgrade to v0.4.3. **The upgrade from v0.4.3 to v0.4.4 does not need it again:** the script and the realm files
+   are the same in both releases, the value stays in Keycloak's database, and v0.4.4's notes ask for no step.
+   Only the check is repeated, by `--recheck 13` (`keycloak-admin`) and on the host, where this prints
+   `http://localhost:8081/realms/master`. If it prints another issuer, do step 5 of
+   [the upgrade to v0.4.3](staging-deployment.md#from-v041-to-v043):
 
    ```bash
    curl -fsS http://172.30.0.30:8080/realms/master/.well-known/openid-configuration | python3 -c 'import json, sys; print(json.load(sys.stdin)["issuer"])'
    ```
 
-8. **Test users, tenants and keys are created again.** Game day 3's cleanup deleted `gd-owner` and
-   `gd-member`, deactivated `gd-tenant-a` to `gd-tenant-d` and so revoked every API key. Create both users
-   ([staging-deployment.md, section 15](staging-deployment.md#15-keycloak-realm-and-clients); with a
-   delegated conductor the maintainer creates them with addresses of the synthetic test mailbox and
-   writes their files, section 1, Delegated conductor, item 3), then, as `gd-owner`, four **new**
-   organizations with the same names, their projects, keys and endpoints
-   ([section 20](staging-deployment.md#20-synthetic-tenants-and-end-to-end-delivery-acceptance)), and pass
-   section 20's acceptance check. The old organizations are not reactivated: a reactivated one would
-   bring game day 3's endpoints, dead letters and audit entries into this run.
-9. **What game day 3 left on the host**, known and expected:
+8. **Test users and tenants exist; only the keys are new.** Game day 3's cleanup deleted `gd-owner` and
+   `gd-member` and deactivated `gd-tenant-a` to `gd-tenant-d`. For the load trial of 2026-12-28 both users and
+   four **new** organizations with the same names, their projects, keys and five endpoints were created. This
+   run uses those. **Create no third set:** GD-4 step 0 expects each name twice. The session only re-keys
+   ([section 20](staging-deployment.md#20-synthetic-tenants-and-end-to-end-delivery-acceptance), "A later session")
+   and passes section 20's acceptance check. With a delegated conductor the maintainer first **changes** both
+   users' addresses to the synthetic test mailbox and writes their files (section 1, Delegated conductor,
+   item 3). They are not deleted and recreated: HookRelay ties a member to the Keycloak user's ID, so a new
+   `gd-owner` would not see the four organizations. The deactivated organizations are not reactivated: a
+   reactivated one would bring game day 3's endpoints, dead letters and audit entries into this run.
+9. **What game day 3 and the load trial left on the host**, known and expected:
 
    | Left over | Consequence for this run |
    |---|---|
    | the four deactivated organizations with nine endpoints (`c-hold-1` to `c-hold-4` disabled) and no active API key | `organizations` holds each `gd-tenant-*` name twice (GD-4 step 0); GD-6's re-encryption also counts the nine old endpoints; `gd-owner` sees only the new organizations |
+   | the load trial's four active organizations with five endpoints, its events and deliveries, all in a final state, and its raw files on both hosts | the tenants of this run (precondition 8). Queries over the whole database count its rows too |
    | about 1,200 dead letters in the old organizations, and about 1,200 of game day 2 (the load trial counted 2,419 older than one day) | `HookRelayDeadLetterAge` (`info`, older than one day) is expected to be `firing` from the first session on: section 6 names it as the one exception (PD-8). SQL counts without a start time include them |
    | the restored volume `hookrelay-prod_postgres_data-20261227T090556Z`, which `HOOKRELAY_PG_VOLUME` names | it is GD-4's **starting** volume; the volume `hookrelay-prod_postgres_data` no longer exists |
    | the database cluster on timeline 2, and the used restore point name `gd4-tb` | GD-4 lands on timeline 3 and uses the new name `gd4-tb-r2` |
    | `SIGNING_KEY_VERSION=v3` and an empty decryption key ring (`v1` and `v2` are in escrow) | GD-6 rotates `v3` to `v4` |
    | raw evidence in the dated directories on both hosts | not touched; this run writes to directories of its own dates |
 
-10. **The load trial** ([staging-load-trial.md](staging-load-trial.md)) has run on v0.4.3, and:
+10. **The load trial** ([staging-load-trial.md](staging-load-trial.md)) has run on v0.4.4, and:
     - *the load (PD-5):* the maintainer has registered it in writing, and a reviewed change has put the value
       into section 3 ("Registered load");
     - *the start gate (PD-7):* part 2 of the trial at that load passed the **whole** C5a verdict:
@@ -135,7 +144,7 @@ preconditions, each recorded in the evidence file before slot 1:
     *State (2026-12-29): not met.* The trial of 2026-12-28 on v0.4.3
     ([LOAD_TRIAL_2026-12-28.md](../verification/LOAD_TRIAL_2026-12-28.md)) passed part 1 at 20 events per second. Part 2
     at that level had `counted_outside` `1` and `verdict_from_export` `FAIL`, so the gate is closed. The load is
-    not registered. The new release needs its own trial.
+    not registered. v0.4.4 needs its own trial, which has not run.
 11. **Game day 3's hold level (PD-1): done.** Read on 2026-12-28 at 16:07:36Z: `samples 120`, `S 1.05`, `H 41`.
     `H` is above 20 rows, so the cap would have applied to game day 3 and its level would have been `S`. The
     condition of PD-1 is met ([record](../verification/LOAD_TRIAL_2026-12-28.md); the trial's own steady state
@@ -212,7 +221,7 @@ on are merged and in every candidate since **v0.3.0, tagged on `262fa2f6` and re
 restore-from-backup.md). Metric and alert names were checked against
 [`deploy/alerts/hookrelay.rules.yml`](../../deploy/alerts/hookrelay.rules.yml) and the catalogue of
 [observability.md](../observability.md) on `main` @ `262fa2f6` (35 rules, with
-`HookRelayAlertingHeartbeat`; v0.4.3 has 43, section 9); log patterns against the code and Boot's ECS
+`HookRelayAlertingHeartbeat`; v0.4.3 and v0.4.4 have 43, section 9); log patterns against the code and Boot's ECS
 format (section 3).
 
 ## Contents
@@ -380,7 +389,7 @@ no "continue", no "skip", no changed step, and it gives no answer that fills a g
     prints organization names and counts only,
     `psql_app -c "SELECT name, count(*) FROM organizations GROUP BY name ORDER BY name"`. Its
     names must be exactly those of staging-deployment.md section 20, `gd-tenant-a` to
-    `gd-tenant-d` (each with the count 2: this run's organization and game day 3's deactivated one).
+    `gd-tenant-d` (each with the count 2: the active organization, created for the load trial, and game day 3's deactivated one).
     Any other name is an ambiguity and a stop.
   - GD-4 step 6's target is `$RP` of step 4.
 
@@ -509,7 +518,7 @@ staging store's decryption keys, and GD-6 does not reach the runbook's step 6.
       personal or operator mailbox: the test users of staging-deployment.md section 15 were created
       as aliases of the operator mailbox, which also receives ACME and auto-shutdown mail. So before
       slot 1 the maintainer changes `gd-owner`'s and `gd-member`'s email to addresses of the
-      synthetic test mailbox (or recreates them, as game day 4 needs: precondition 8), with
+      synthetic test mailbox (for game day 4 a change, not a recreation: precondition 8), with
       `emailVerified=true` and P7's evidence. For
       P7 it is then the operator's own mailbox. The agent accesses no other mailbox;
     - the test users' passwords, set by the maintainer at that change (the agent never sets one:
@@ -770,7 +779,7 @@ other decisions of that day are in the sections they change; section 14 lists al
 | P4 | **Amended by the maintainer on 2026-12-15, from game day 3 on:** the non-author operator of criterion 9 is the delegated assistant that the maintainer authorises in writing for the run, or the maintainer (section 1). The operator wrote and edited none of the runbooks it executes, before or during the run: a deviation's fix is written by someone else in a reviewed pull request and then re-run by the operator. The operator attests the deviation log. **The maintainer signs the deviation log** after the run, with name and UTC date; the signature states that the maintainer authorised this operator for this run before slot 1, has read every row of the log, agrees with the blocking or non-blocking classification of each row, and knows of no ambiguity, missing step or changed step of the runbooks executed that the log omits. A log without the signature does not meet criterion 9. (Wording of 2026-12-12: "The maintainer is the non-author operator"; game day 2's delegated operation did not meet it, and its record keeps that.) | the authorisation is recorded before slot 1 (template, section 1); the operator's attestation and the maintainer's signature close the deviation log (template, section 7), which R9.3 checks blind |
 | P5 | The 3-hour broker drill of [capacity/README.md](../capacity/README.md#5-approved-targets) runs as a separate session after the game day, recorded as a capacity follow-up | section 13; not part of the game-day criteria |
 | P6 | Live two-JVM dispatcher evidence (ADR-017's R3.5 addendum, ruling X-12) is recorded as **not executed**, citing `TwoInstanceClaimExclusivityIntegrationTest` and `CompletionTriggeredDispatchIntegrationTest` (two in-process engines on one PostgreSQL), and carried to R9.3 | the evidence file's not-executed list |
-| P7 | The two synthetic test users are created with kcadm and `emailVerified=true`, with the evidence the keycloak-operations runbook requires, and deleted at cleanup; SMTP stays off. Keycloak SMTP stays **off** on staging for the game day; the Keycloak SMTP change (v0.4.0) makes `deploy.sh` accept `KEYCLOAK_SMTP_ENABLED=true` on the beta and the staging host only and refuse it in production, and staging's bounded SMTP verification window (evidence item E7 and the keycloak-operations runbook) runs only after the game day. **Extended by the maintainer on 2026-12-13:** Keycloak SMTP stays disabled for the initial deployment and all of R9.2, although the staging store holds `keycloak-smtp-password` (a Resend key restricted to `notify.staging.hook-relay.dev`), so E7 comes only after R9.2. **Amended by the maintainer on 2026-12-15, for game day 3:** its candidate v0.4.1 refuses a console without email (CFG-21), so staging's transactional email from the backend is turned on and verified under [EMAIL_PLAN.md](../EMAIL_PLAN.md) milestone E7, steps 1 to 10, **before** game day 3 (status, precondition 3), not after R9.2. Those steps do not enable Keycloak SMTP: it stays off for game day 3, its bounded SMTP verification window (the keycloak-operations runbook) still comes only after R9.2, and the test users are still created with kcadm and `emailVerified=true`. With email on, the security notices that game-day actions cause (EMAIL_PLAN.md section 8) go to the test users' addresses on the operator's own mailbox and use staging's share; the evidence file records the email alerts that fire. **Amended by the maintainer on 2026-12-28, for game day 4 (PD-6):** the E7 record of v0.4.1 counts for steps 1, 2, 6, 7, 8 and 10; steps 3, 4, 5 (one invitation) and 9 are repeated on v0.4.3 before slot 1, as precondition 3 states | [staging-deployment.md, section 15](staging-deployment.md#15-keycloak-realm-and-clients); section 11 |
+| P7 | The two synthetic test users are created with kcadm and `emailVerified=true`, with the evidence the keycloak-operations runbook requires, and deleted at cleanup; SMTP stays off. Keycloak SMTP stays **off** on staging for the game day; the Keycloak SMTP change (v0.4.0) makes `deploy.sh` accept `KEYCLOAK_SMTP_ENABLED=true` on the beta and the staging host only and refuse it in production, and staging's bounded SMTP verification window (evidence item E7 and the keycloak-operations runbook) runs only after the game day. **Extended by the maintainer on 2026-12-13:** Keycloak SMTP stays disabled for the initial deployment and all of R9.2, although the staging store holds `keycloak-smtp-password` (a Resend key restricted to `notify.staging.hook-relay.dev`), so E7 comes only after R9.2. **Amended by the maintainer on 2026-12-15, for game day 3:** its candidate v0.4.1 refuses a console without email (CFG-21), so staging's transactional email from the backend is turned on and verified under [EMAIL_PLAN.md](../EMAIL_PLAN.md) milestone E7, steps 1 to 10, **before** game day 3 (status, precondition 3), not after R9.2. Those steps do not enable Keycloak SMTP: it stays off for game day 3, its bounded SMTP verification window (the keycloak-operations runbook) still comes only after R9.2, and the test users are still created with kcadm and `emailVerified=true`. With email on, the security notices that game-day actions cause (EMAIL_PLAN.md section 8) go to the test users' addresses on the operator's own mailbox and use staging's share; the evidence file records the email alerts that fire. **Amended by the maintainer on 2026-12-28, for game day 4 (PD-6):** the E7 record of v0.4.1 counts for steps 1, 2, 6, 7, 8 and 10; steps 3, 4, 5 (one invitation) and 9 are repeated on v0.4.3 (the candidate when this was decided; now v0.4.4) before slot 1, as precondition 3 states | [staging-deployment.md, section 15](staging-deployment.md#15-keycloak-realm-and-clients); section 11 |
 | P8 | G-A3 expects a re-sign-in: the dashboard's in-memory sessions are deliberate (ADR-037). G-A3 passes on "re-sign-in without a password prompt, a clean redirect, the Keycloak session intact"; phase-a-identity.md carries the dated amendment | section 8 |
 | P9 | A reviewed, scripted real restore, `scripts/backup/restore-host.sh` (a sibling of `restore-drill.sh` that restores into a fresh volume behind host and confirmation guards; `restore-from-backup.md` calls it), owned by R8.5/R8.6, added before the release candidate. **Merged on 2026-12-12** (pull request #97, with `scripts/backup/restore-point.sh`) | GD-4 uses both by name through the runbook; this document gives no hand-built restore commands |
 | P10 | The plan's hygiene grep matches its own command line once quoted in the evidence file | section 10 quotes an equivalent pattern that cannot match itself |
@@ -851,7 +860,7 @@ the publisher's failure WARN is `Outbox row not published` (`OutboxPublisher`); 
 `Fan-out paused; retrying consumer in` (`FanoutConsumer`); Tomcat's drain is `Commencing graceful
 shutdown. Waiting for active requests to complete` and `Graceful shutdown complete` (Boot's
 `GracefulShutdown`); Flyway 12.4.0 logs `Successfully validated <n> migrations`.
-v0.4.3 has Spring Boot 4.1.4 (v0.4.1 had 4.1.2), Spring Framework 7.0.12, HikariCP 7.0.2 and still
+v0.4.4 has the same libraries as v0.4.3: Spring Boot 4.1.4 (v0.4.1 had 4.1.2), Spring Framework 7.0.12, HikariCP 7.0.2 and still
 Flyway 12.4.0: its libraries hold the shutdown messages above and the three texts that C3 looks for
 (read in the jars on 2026-12-28), and `StructuredLoggingIntegrationTest` checks the `log` object.
 
@@ -1402,10 +1411,34 @@ deleted by SQL.
 | 9 | GD-7, then the GD-5 synthetic triggers | 60 min |
 | 10 | G-A4 summary, evidence, cleanup | 30 min |
 
-A day is about 10 hours plus credit pauses; split it after slot 5 or slot 7. A session that starts
+A day is about 10 hours plus credit pauses; split it after slot 5 or slot 7. For game day 4 the
+maintainer decided on 2026-12-29 to run it as one session without a split, if it starts early enough on its
+UTC day; if it runs late, this split applies again. No exercise, order, length or criterion changes. A session that starts
 from a deallocated VM begins with the unlock; `HookRelayHostLocked` cannot fire live there, because
 no node exporter runs to scrape the host state (ADR-040; section 9). G-A4 runs throughout
 (`resources.log`).
+
+**Emails per UTC day.** Staging's backend sends at most 20 emails per UTC day (`HOOKRELAY_EMAIL_BUDGET_DAILY`), and
+the game day's own actions cause notices to the test users. Counted from the code (`SecurityMail`, one owner per
+organization), not measured:
+
+| Action | Emails |
+|---|---|
+| the re-keying at the start of a session after a deallocation: 4 keys revoked, 4 created, 5 endpoint secrets rotated | 13 |
+| precondition 3, step 5: invitation, joined, removed (two) | 4 |
+| S-A4: invitation, joined, role changed (two), removed (two) | 6 |
+| S-A5: organization deactivated | 1 |
+| the cleanup after the last session: three deactivations, two account deletions | up to 5 |
+
+Consequences: **a second re-keying on the same UTC day goes over 20**, whether it belongs to the load trial or to
+the game day. A re-keying with S-A4 and S-A5 on the same day uses exactly 20, and the cleanup would come on top.
+Emails over the limit wait until 00:00 UTC and then count against the new day's 20; one that is still waiting 23
+hours after it was queued, for example because the VMs were deallocated, fails (`EXPIRED`) and is not sent. An invitation goes out after all waiting notices
+about keys and roles, so S-A4 and precondition 3 cannot get theirs in time once the limit is reached. With
+emails waiting and no budget left, `HookRelayEmailQuotaOrBudgetExhausted` (warning) fires after 10 minutes, later
+also `HookRelayEmailQueueAgeWarning` and `HookRelayEmailQueueAgeCritical`, and
+an exercise does not start while one of them is `firing` (above). `hookrelay_email_budget_daily_remaining` shows what is
+left.
 
 **Baseline (30 minutes).** Receiver: `gen a $half 1800 baseline & gen b $half 1800 baseline & wait`; at
 its end `systemctl show hr-gameday.slice --property=MemoryPeak` and `docker stats --no-stream`.
@@ -2567,7 +2600,7 @@ administrator password from that file inside the container).
 workstation variables):
 
 ```bash
-RC=$(git -C /opt/hookrelay describe --tags --exact-match HEAD); N1=v0.4.2; echo "RC=$RC N1=$N1"   # N1: the runner's N1 for this RC (v0.4.2 for v0.4.3)
+RC=$(git -C /opt/hookrelay describe --tags --exact-match HEAD); N1=v0.4.3; echo "RC=$RC N1=$N1"   # N1: the runner's N1 for this RC (v0.4.3 for v0.4.4)
 git -C /opt/hookrelay diff --stat "$N1".."$RC" -- backend/src/main/resources/db/migration | tail -n 1
 HOOKRELAY_IMAGE="$(cat /var/lib/hookrelay/releases/n1-image-digest.txt)" /opt/hookrelay/deploy/bin/deploy.sh </dev/null; n1_status=$?; echo "N-1 exit=$n1_status"
 mgmt /actuator/health/readiness | head -n 1
@@ -2590,7 +2623,7 @@ cat /opt/hookrelay/deploy/.last-good /opt/hookrelay/deploy/.last-good.previous
 On the workstation, the candidate's release notes:
 `gh release view "$RC" --repo Lord-Lava/hookrelay --json body --jq .body | grep -i 'no-rollback' || echo "no no-rollback label"`.
 Expected: the release notes and the migration diff say whether N-1 may run on the candidate's
-schema (the runbook's step 2; between v0.4.2 and v0.4.3 the diff is empty); record whether N-1 starts (exit status and readiness). When N-1's
+schema (the runbook's step 2; between v0.4.3 and v0.4.4 the diff is empty); record whether N-1 starts (exit status and readiness). When N-1's
 `deploy.sh` succeeded, `--rollback` rolls forward to the candidate (`.last-good` the candidate again,
 `.last-good.previous` N-1). When it failed, `--rollback` is **not** run (it would redeploy the release
 before the candidate, because a failed deployment records nothing): the plain `deploy.sh` redeploys
@@ -2601,7 +2634,7 @@ following deploy-rollback-rollforward.md's "Rollback and roll-forward procedure"
 changes the backend image only: the checkout stays the candidate's, and with it `compose.prod.yml`'s
 external PostgreSQL volume, the one `HOOKRELAY_PG_VOLUME` names (GD-4's restored volume).
 `n1-image-digest.txt` is N-1's backend image as the runner installed it (section 7 of
-staging-deployment.md; v0.4.2's for v0.4.3), so `N1` above must be the
+staging-deployment.md; v0.4.3's for v0.4.4), so `N1` above must be the
 runner's `N1`.
 Checking out `N1` itself is never done on the game day: it would change the firewall policy, the
 Compose files and the scripts the rest of the day runs from. For an N-1 before v0.3.0 it would also
@@ -2879,9 +2912,9 @@ game day; that is possible only for the rules with a live trigger above: record 
   | R9.2-D3 | `restore-from-backup.md` gives no restore command and no repository script restores into a persisted volume or to a named restore point (P9, C7) | R8.5 / R8.6 | yes for GD-4 | fixed: pull request #97, merged 2026-12-12 (`restore-host.sh`, `restore-point.sh`, the runbook); first run on a host in game day 3's GD-4: PASS, with the restore point taken while the writers were stopped |
   | R9.2-GD2-SAMPLER | Found on game day 2 (2026-12-14, deviation R9.2-V-GD2-SAMPLER): the backend sampler of section 3 printed the next `== path` marker on the line of a health body without a line feed, so its parser reported the last response's status as `readiness=`, `liveness=none` and no metrics | R9.2 | no (game day 2 kept its independent observation) | fixed by the pull request that adds `scripts/test_game_day_sampler.py` (an `echo` after each body); re-run at the start of game day 3: the codes matched |
   | R9.2-GD3-GD1-POOL | Game day 3, GD-1 after T1 and GD-3 phase b: requests queued on the project's rate-limit row behind slow commits and used up the connection pool; 8 and 115 answers `503` | R5 | yes for GD-1 | changed in v0.4.3 (pull request #234: the rate-limit write no longer waits for the disk, and readiness no longer needs a pooled connection; pull request #236: PostgreSQL writes less often); v0.4.3's notes say that some `503`s remain possible when the disk is at its limit. The load trial of 2026-12-28 had no refused request and no pool timeout at 20 events per second; it is not evidence for a criterion. Re-run: the next load trial, then GD-1 and GD-3 |
-  | R9.2-GD3-C5A-GAPS | Game day 3, GD-3 phase a: 27 retry gaps outside D-04 of class `other`; lateness p99 3.4 s | R3 | yes, for criterion 13, until a game day's GD-3 has no counted gap (PD-7, 2026-12-28; game day 3's record had it as not blocking) | **open, not fixed in v0.4.3**; the load trial's part 2 is the start gate (precondition 10). On 2026-12-28 it had one counted gap at 20 events per second (class `other`, 1.308 s late) and closed the gate: fix in a new release, then a new trial |
+  | R9.2-GD3-C5A-GAPS | Game day 3, GD-3 phase a: 27 retry gaps outside D-04 of class `other`; lateness p99 3.4 s | R3 | yes, for criterion 13, until a game day's GD-3 has no counted gap (PD-7, 2026-12-28; game day 3's record had it as not blocking) | **open**: changed in v0.4.4 (a larger start margin, ADR-018 amendment of 2026-12-29), not tried on staging; the load trial's part 2 is the start gate (precondition 10). On 2026-12-28 it had one counted gap at 20 events per second (class `other`, 1.308 s late) and closed the gate. Re-run: the load trial on v0.4.4, then GD-3 |
   | R9.2-GD3-GD4-RP-TIMEOUT | Game day 3, GD-4 step 4: `restore-point.sh` got no restore point in five attempts at 20 events per second, and writers were answered `503` | R8.5 | yes for GD-4 | fixed in v0.4.3 (pull request #236); not tried on staging. Re-run: GD-4 step 4 |
-  | R9.2-GD3-GA2-ADMIN-URL | Game day 3, G-A2: the admin console sent its sign-in to the public host, where realm `master` is `404` | A.1 / R8.3a | yes for G-A2 | fixed in v0.4.3 (pull request #236), after the manual step of precondition 7; checked locally only. Re-run: G-A2 |
+  | R9.2-GD3-GA2-ADMIN-URL | Game day 3, G-A2: the admin console sent its sign-in to the public host, where realm `master` is `404` | A.1 / R8.3a | yes for G-A2 | fixed in v0.4.3 (pull request #236), after that release's manual step (precondition 7); checked locally only. Re-run: G-A2 |
   | R9.2-GD3-SA4-SCRIPT | Game day 3, S-A4: `gd-browser.py sa4-remove` read the audit page before its rows were shown | R9.2 | no | fixed in v0.4.3 (pull request #236): it waits for the rows and for the not-found page. Re-run: S-A4 |
 
 ## 11. Cleanup
@@ -3092,7 +3125,8 @@ Every bound and formula stays (section 12 has the values).
 **PD-6, why.** In the email code between v0.4.1 and v0.4.3 only the source of the default product name changed
 (`git diff v0.4.1 v0.4.3 -- backend/src/main/java/com/hookrelay/notification`), but Spring Boot went from 4.1.2 to
 4.1.4, and the backend's Resend key was replaced after game day 3. The sending domain, its DNS records and the
-budget settings did not change. A broken key would otherwise first show in slot 6, in S-A4.
+budget settings did not change. A broken key would otherwise first show in slot 6, in S-A4. (Added 2026-12-29:
+between v0.4.3 and v0.4.4 neither that code nor Spring Boot changed.)
 
 **PD-7, why.** Game day 3 had 27 counted gaps of 5,352 (class `other`), with starts up to 4.2 s late. The cause
 is not proven. Slow commits are likely, but Azure's per-minute values do not show the disk at its limit in those

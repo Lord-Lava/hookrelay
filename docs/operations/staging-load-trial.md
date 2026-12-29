@@ -3,11 +3,12 @@
 A short trial on staging that shows which event rate the small host can carry for a long time. The
 maintainer uses it to choose the load of the next game day before that game day starts.
 
-**State (2026-12-29).** The trial has run once, on 2026-12-28 with v0.4.3
+**State (2026-12-29).** The next trial runs on **v0.4.4** (N-1 v0.4.3) and has not run yet. The
+trial has run once, on 2026-12-28 with v0.4.3
 ([LOAD_TRIAL_2026-12-28.md](../verification/LOAD_TRIAL_2026-12-28.md)). Level 20 passed part 1. Part 2 at level 20 had
 one counted retry gap, so the start gate (PD-7) is closed and the game day does not start on v0.4.3. Part 2 at
-level 15, run only to learn, had none and does not open the gate. The defect `R9.2-GD3-C5A-GAPS` is fixed in a
-new release, and this trial is then run again on it. The maintainer has not decided the load.
+level 15, run only to learn, had none and does not open the gate. v0.4.4 has a change for the
+defect `R9.2-GD3-C5A-GAPS`, so this trial is run again on it. The maintainer has not decided the load.
 
 It uses the environment of [staging-deployment.md](staging-deployment.md), the helpers of
 [staging-game-day.md, section 3](staging-game-day.md#3-session-setup), and no new script.
@@ -69,8 +70,14 @@ start gate of the game day (PD-7, accepted on 2026-12-28).
 
 ## 4. Preparation (about 30 minutes)
 
-1. The upgrade to the candidate, the manual Keycloak step, the test users and the tenants are done
-   ([preconditions 4, 7 and 8](staging-game-day.md)), and the acceptance check of section 20 passed.
+1. The upgrade to the candidate is done and its checks passed
+   ([staging-deployment.md, From v0.4.3 to v0.4.4](staging-deployment.md#from-v043-to-v044); it needs no Keycloak
+   step by hand). The test users and the four active organizations of the trial of 2026-12-28 are used again. They
+   are only re-keyed (staging-deployment.md, section 20, "A later session"), and the acceptance check of section
+   20 passes. **Create no new user and no new organization:** GD-4 step 0 expects each name exactly twice.
+   The re-keying sends 13 of the 20 emails that staging may send per UTC day, so a game-day session that needs a
+   re-keying of its own does not fit into the same UTC day
+   ([staging-game-day.md, section 6](staging-game-day.md#6-order-of-the-day-and-baseline)).
 2. Start before 13:00 UTC, or turn the 19:00 UTC auto-shutdown off for the session (staging-deployment.md,
    section 4). `CPU Credits Remaining` is above 90. No backup job runs and none is due (the timers start
    between 01:30 and 03:30 UTC; `unlock.sh` runs overdue ones first).
