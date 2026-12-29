@@ -3,7 +3,7 @@
 This record follows [`VERIFICATION_POLICY.md`](../VERIFICATION_POLICY.md) and documents the operator
 verification of [`EMAIL_PLAN.md`](../EMAIL_PLAN.md) Section 18, **E7 (Steps 0 to 11)**, and the
 Resend verification items of Section 17. It records directly observed evidence from `2026-12-14` to
-`2026-12-26` (UTC). Never recorded here: tokens, keys, email addresses, ping URLs, or third-party
+`2026-12-26` (UTC); section 6 adds the re-check of `2026-12-29`. Never recorded here: tokens, keys, email addresses, ping URLs, or third-party
 record/report/message identifiers.
 
 ## 1. Record
@@ -54,3 +54,16 @@ record/report/message identifiers.
 - **DMARC aggregate report XML inspection and `p=quarantine` transition:** The `2026-12-16` Google aggregate report attachment for `notify.staging.hook-relay.dev` was not unpacked and reviewed; `notify.staging.hook-relay.dev` remains at `p=none`.
 - **Resend GET `/domains/:id` `tls` echo:** `resend domains update --tls enforced` succeeded on `notify.staging.hook-relay.dev` and `notify.beta.hook-relay.dev`, but Resend's GET response omits the `tls` field, so enforced TLS was not independently read back from the API.
 - **Original `2026-12-16` container log lines for the revoked-key test (`15:42Z`–`15:45Z`):** Rotated out when the backend container was recreated to restore the key; Step 8 revoked-key proof relies on PostgreSQL `email_messages` rows and Prometheus TSDB history.
+
+## 6. Re-check on v0.4.4 for game day 4
+
+Steps 3, 4, 5 and 9 are repeated on `v0.4.4` (`3b8dbb86382c324a909077b69c906515773b61af`) on `hr-staging`, because the
+release changed and the backend's Resend key was replaced (staging-game-day.md, precondition 3, PD-6). Steps 3, 4
+and 9 come from the operator's report of `2026-12-29` ([load trial](LOAD_TRIAL_2026-12-29.md)).
+
+| Step | Check | Status | Evidence |
+|---|---|---|---|
+| **3** | The new key is rendered on unlock | **PASS** | `render-secrets: rendered resend-api-key` (name only), `2026-12-29T09:22:39Z` |
+| **4** | Egress check and probe from the upgrade | **PASS** | `verify-egress: every expectation met` and `api.resend.com:443: connected`, in the upgrade that ended at `2026-12-29T09:25:41Z` |
+| **5** | One invitation to `gd-tenant-c`: delivered; `spf`, `dkim`, `dmarc`; link; accepted once; member removed | **PASS** | Invited at `2026-12-29T12:15:33Z`, received at `12:15:36Z` in the synthetic test mailbox. The maintainer read the message's original source: `spf=pass`, `dkim=pass`, `dmarc=pass`, and the link starts with `https://app.staging.hook-relay.dev/` (not rewritten). Accepted once, then the member was removed. The day's email budget went from `9` to `5`, the 4 emails expected |
+| **9** | Backend log hygiene, counts only | **PASS** | `0` email addresses, `0` `#token=`, `0` Resend keys, by `2026-12-29T09:27:27Z`, before step 5, and again the same three counts at `12:39:27Z`, after it. The host was locked and started again in between, so the second count is not known to include the log lines of the invitation itself |

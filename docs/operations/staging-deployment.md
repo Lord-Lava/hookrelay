@@ -244,7 +244,7 @@ full commit its annotated tag points to:
 | v0.4.1 | `3a9a89e4cfa2caef36c472343b0e2232d67812ef` | game day 3's candidate: the commit its annotated tag points to |
 | v0.4.2 | `bc62781cbc9cf780bc4aefd88d66924824995280` | the commit its annotated tag points to. Staging never ran it: `--upgrade` moves v0.4.1 to v0.4.3 directly |
 | v0.4.3 | `65194f8df59c4786439733ace07385b94a91750b` | N-1 of game day 4: the commit its annotated tag points to. The load trial of 2026-12-28 ran on it and closed the start gate, so the game day does not start on it ([record](../verification/LOAD_TRIAL_2026-12-28.md)) |
-| v0.4.4 | `3b8dbb86382c324a909077b69c906515773b61af` | candidate of the next load trial and of game day 4: the commit its annotated tag points to. The runner refuses the entry while it has no commit |
+| v0.4.4 | `3b8dbb86382c324a909077b69c906515773b61af` | candidate of game day 4: the commit its annotated tag points to. Staging runs it since 2026-12-29. The load trial of that day opened the start gate ([record](../verification/LOAD_TRIAL_2026-12-29.md)) |
 
 It refuses an `RC` or `N1` outside the table, an `N1` other than the entry right before `RC`, and a
 tag that GitHub resolves to another commit than its entry (the tag-move protection: sections 3 and
@@ -1089,6 +1089,8 @@ Then came the test users and the tenants (sections 15 and 20) and the load trial
 
 #### From v0.4.3 to v0.4.4
 
+**Done on staging on 2026-12-29** ([record](../verification/LOAD_TRIAL_2026-12-29.md#1-session)); not repeated for game day 4.
+
 After the load trial of 2026-12-28 (v0.4.3). What the [release notes](../release-notes/v0.4.4.md) ask of a host on v0.4.3, and
 what else changes:
 
@@ -1537,13 +1539,13 @@ create a new one (paste it as above), and rotate each endpoint's signing secret,
 `GET /v1/endpoints`). Record the re-keying in the evidence file.
 
 **The state since 2026-12-28.** The database holds two sets of these four organizations: game day 3's, which are
-deactivated, and the load trial's, which are active, with their projects, keys and five endpoints. The next load
-trial and the game day use the active set and only re-key it. **Do not create a third set:** GD-4 step 0 of the
+deactivated, and the first load trial's, which are active, with their projects, keys and five endpoints. The load
+trial of 2026-12-29 used the active set and game day 4 uses it too; each session only re-keys it. **Do not create a third set:** GD-4 step 0 of the
 game day expects each name exactly twice. The endpoints exist too: of the endpoint block below run only its first
 three lines (`cd`, `API`, `R`), never `create`, and then the acceptance check.
 
 **Emails of a re-keying: 13.** Staging sends real notices: one for each revoked key (4), each new key (4) and each
-rotated secret (5), all to `gd-owner`, the only owner or admin of the four organizations (`SecurityMail`;
+rotated secret (5; a tenant with a second active key costs one more, staging-game-day.md, section 6), all to `gd-owner`, the only owner or admin of the four organizations (`SecurityMail`;
 [EMAIL_PLAN.md](../EMAIL_PLAN.md), section 8.1). `HOOKRELAY_EMAIL_BUDGET_DAILY` allows 20 per UTC day, so **a second
 re-keying on the same UTC day goes over the limit.** What is over it waits until 00:00 UTC, counts against the new
 day's 20, and fails (`EXPIRED`) 23 hours after it was queued, for example while the VMs are deallocated. The

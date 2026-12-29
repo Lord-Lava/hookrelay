@@ -393,13 +393,18 @@ Findings:
   transaction was not faster (p50 2.2 ms before, 2.3 to 3.7 ms after, within the load noise). Its
   expected gain is the flush of staging's Standard SSD data disk.
 
-**Phase a at the C5a rate (added 2026-12-29, defect R9.2-GD3-C5A-GAPS): no result recorded yet.** The
+**Phase a at the C5a rate (added 2026-12-29, defect R9.2-GD3-C5A-GAPS).** The
 scenario `hot-endpoint-phase-a-c5a` sends `a1` 4 and `b1` 10 events per second on the production
 settings, the load of the staging game day's decision C5a and of the staging load trial. Every phase-a
 run now also reports each retry's lateness (`hotRetryLatenessSeconds`: its start on the database clock
 minus the due time the scheduler returned, on the JVM's clock). It is meant to compare the code before
 and after the larger start margin (ADR-018, amendment of 2026-12-29). A laptop's disk is not staging's,
 so it cannot show that staging's lateness fits the margin.
+
+One result, from the nightly run 52453792235 of 2026-12-29 on GitHub's runner (`1af16a3b`, with the larger margin):
+5,423 gaps within D-04 and 0 outside; lateness p50 0.136 s, p99 0.373 s, maximum 0.551 s; at most 20 starts of `a1` in
+a second. There is no run of the code before the change to compare it with, and the runner's disk is not
+staging's either.
 
 Proposed, not approved: as the missing R5.4 target for one endpoint's lane, B4c's phase a on the
 candidate settings with no gap outside D-04 and the lane with the start rate lifted at no fewer
